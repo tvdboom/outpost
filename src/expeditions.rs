@@ -1,6 +1,13 @@
 use crate::battle::{Battle, Phase};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MIN_CACHE: u32 = 3;
+const MAX_CACHE: u32 = 11;
+const TECH_CHANCE: f32 = 0.61;
+const RECRUIT_CHANCE: f32 = 0.42;
+pub const RESERVE_CREW: u32 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
     Scout,
     Convoy,
@@ -47,14 +54,48 @@ impl Route {
             },
         }
     }
+
+    fn haul_scale(self, jeep: bool) -> u32 {
+        (self as u32 + 1) * if jeep { 4 } else { 3 }
+    }
+
+    fn supplies(self, cache: u32, jeep: bool) -> [u32; 3] {
+        let scale = self.haul_scale(jeep);
+        [cache * scale * 2, (cache + 3) * scale, (cache + 1) * scale]
+    }
+
+    pub fn supply_range(self, jeep: bool) -> [[u32; 3]; 2] {
+        [
+            self.supplies(MIN_CACHE, jeep),
+            self.supplies(MAX_CACHE, jeep),
+        ]
+    }
+
+    pub fn missing_chance(self, jeep: bool) -> f32 {
+        self.spec().lost * if jeep { 0.38 } else { 1. }
+    }
+
+    pub fn casualty_chance(jeep: bool) -> f32 {
+        if jeep { 0.11 } else { 0.29 }
+    }
+
+    pub fn bonus_chances() -> [f32; 2] {
+        [TECH_CHANCE, RECRUIT_CHANCE]
+    }
+
+    pub fn fuel_cost(self, jeep: bool) -> u32 {
+        self.spec().fuel + if jeep { 8 } else { 0 }
+    }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Departure {
     pub dawn: u32,
     pub crew: u32,
     pub jeep: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Debrief {
     pub route: Route,
     pub returning: u32,
@@ -64,6 +105,7 @@ pub struct Debrief {
     pub missing: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Expeditions {
     pub routes: [Option<Departure>; 3],
     pub recent: Vec<Debrief>,
@@ -105,11 +147,11 @@ impl Battle {
         let spec = route.spec();
         let jeep = self.expeditions.prefer_jeep
             && self.expeditions.available_jeeps() > 0
-            && self.fuel >= spec.fuel + 8;
-        let fuel = spec.fuel + if jeep { 8 } else { 0 };
+            && self.fuel >= route.fuel_cost(true);
+        let fuel = route.fuel_cost(jeep);
         let allowed = self.phase == Phase::Day
             && self.expeditions.routes[route as usize].is_none()
-            && self.population >= spec.crew + 4
+            && self.expedition_crew() >= spec.crew
             && self.ammo >= spec.ammo
             && self.fuel >= fuel;
         (allowed, jeep, fuel)
@@ -123,7 +165,7 @@ impl Battle {
         let spec = route.spec();
         self.ammo -= spec.ammo;
         self.fuel -= fuel;
-        self.population -= spec.crew;
+        self.send_expedition_crew(spec.crew);
         self.expeditions.routes[route as usize] = Some(Departure {
             dawn: self.night + spec.nights,
             crew: spec.crew,
@@ -158,7 +200,7 @@ impl Battle {
             let Some(departure) = slot.take() else {
                 continue;
             };
-            let missing = self.rand() < route.spec().lost * if departure.jeep { 0.38 } else { 1. };
+            let missing = self.rand() < route.missing_chance(departure.jeep);
             if missing {
                 if departure.jeep {
                     self.expeditions.jeeps = self.expeditions.jeeps.saturating_sub(1);
@@ -173,31 +215,28 @@ impl Battle {
                 });
                 continue;
             }
-            let loss = if self.rand() < if departure.jeep { 0.11 } else { 0.29 } {
+            let loss = if self.rand() < Route::casualty_chance(departure.jeep) {
                 1 + (departure.crew / 2 - 1).min((self.rand() * 3.) as u32)
             } else {
                 0
             };
             let returning = departure.crew - loss;
-            let scale = (route as u32 + 1) * if departure.jeep { 4 } else { 3 };
-            let recruits = if self.rand() < 0.42 {
+            let scale = route.haul_scale(departure.jeep);
+            let recruits = if self.rand() < RECRUIT_CHANCE {
                 1 + (self.rand() * scale as f32 * 0.53) as u32
             } else {
                 0
             };
-            let cache = (3. + self.rand() * 9.) as u32;
-            let tech = if self.rand() < 0.61 {
+            let cache =
+                (MIN_CACHE as f32 + self.rand() * (MAX_CACHE - MIN_CACHE + 1) as f32) as u32;
+            let tech = if self.rand() < TECH_CHANCE {
                 1 + (self.rand() * scale as f32 * 0.8) as u32
             } else {
                 0
             };
-            let supplies = [
-                cache * scale * 2,
-                (cache + 3) * scale,
-                (cache + 1) * scale,
-                tech,
-            ];
-            self.population += returning + recruits;
+            let [ammo, fuel, scrap] = route.supplies(cache, departure.jeep);
+            let supplies = [ammo, fuel, scrap, tech];
+            self.population = self.population.saturating_add(returning + recruits);
             self.ammo += supplies[0];
             self.fuel += supplies[1];
             self.scrap += supplies[2];

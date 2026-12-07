@@ -1,6 +1,6 @@
 # Zombo
 
-Zombo is an offline Bevy tower-defense game set at a woodland outpost. Prepare the fort during the day, then hold the wall against increasingly large waves of infected. A boss arrives near the end of each night. Survive and clear the remaining horde to reach dawn.
+Zombo is an offline Bevy tower-defense game set at a woodland outpost. Prepare the fort during the day, then hold the wall against increasingly large waves of infected. The first nights end with a single boss. From night four, boss groups attack from multiple sides. Survive and clear the remaining horde to reach dawn.
 
 ## Play on Windows
 
@@ -10,19 +10,32 @@ From the repository root, run `cargo run`. Once the dependencies are cached, `ca
 | --- | --- |
 | Mouse drag, WASD, or arrow keys | Pan the map |
 | Mouse wheel | Zoom around the cursor |
-| Home or **Focus fort** | Return to the outpost |
-| Click a mount on the map or command panel | Select a weapon or an empty slot |
-| Esc | Cancel trap placement or pause |
+| Home | Return to the outpost |
+| Hover over an enemy | View its portrait, live health, combat stats, and counters |
+| Click a mount or building | Open its controls. The Armory also lists all weapon mounts. |
+| Enter or **Begin Night** | Start the next night |
+| F during combat | Take control of a soldier or return to commanding the outpost |
+| WASD, mouse aim, and left click while controlling a soldier | Move within the fort, aim, and fire. Hold left click to keep firing. |
+| Space or the night timer's pause button | Toggle combat pause while keeping the map available for inspection |
+| Esc | Cancel placement, close a panel, or open and close the in-game menu |
+| Ctrl+Shift+↑ | Add 10,000 ammo, 10,000 fuel, 10,000 scrap, and 100 people, and raise the next night by one level |
+
+During combat, the cheat adds resources immediately and applies the extra night level at dawn.
+
+Open **Save Game** from the in-game menu to create a named local save, then use **Load Game** from the main menu to resume it. Windows stores saves in `%LOCALAPPDATA%\Zombo\Saves`.
 
 ## Defending the outpost
 
-- **Weapons.** Eight weapons use ammo or fuel and fire automatically. Set target priority, fire rate, and special loads or fuel flow by mount. Build and improve weapons during the day. Mortar shells arc above the ground and deal area damage on impact.
-- **Fortifications.** Repair and reinforce the wall or convert it from wood to stone, then metal. Build an outer fence to intercept attackers and electrify it to shock those at the perimeter using fuel. A watchtower extends weapon range. A tracking searchlight spends fuel and boosts damage against illuminated targets.
-- **Traps.** Pick a mine, pit, or fire trap from the day panel, then click clear ground outside the walls. Mines detonate once, pits injure and slow several targets before filling, and fire traps ignite nearby infected.
-- **Shelter.** New people arrive each dawn. The shelter produces ammo, fuel, and scrap based on its population and work focus. People away on expeditions do not contribute until they return.
+- **Weapons.** Wall mounts hold machine guns, cannons, rotary turrets, flamethrowers, and flak. Three camp emplacements hold mortars, artillery, and missile launchers, which can lob shots over any side of the wall. Set a weapon to **Horde density** for crowded lanes or **Most armored** to direct piercing fire at plated targets. Build and improve weapons during the day.
+- **Enemy weaknesses.** Fire hits Tinderwalkers hard. Cannons pierce Riot Husk armor. Explosives punish Blisterbacks and Ironbacks. Flak is especially effective against Shardlings.
+- **Fortifications.** Repair and reinforce the wall or convert it from wood to stone, then metal. Upgrade the outer fence from simple to tall to reinforced, electrify it, or dig a water moat to slow attackers. Use Engineering to place a watchtower and one searchlight per wall in marked wall slots. Searchlights spend fuel to reveal and slow zombies in their beams and increase weapon damage against them. Upgrade each light’s range and clarity at Engineering.
+- **Traps.** Pick a land mine, wooden stakes, a pit, a fire trap, or a shock trap from the Engineering depot. Click dry, clear ground outside the walls to place one at a time, then press Esc to finish.
+- **Shelter.** Assign survivors to Research for research points, Engineering for scrap, the Armory for ammo, Expeditions for fuel, or Soldiers for defense. The shelter previews the next dawn's production. New arrivals and returning crews join the unassigned pool.
+- **Soldiers.** Guards muster in camp, move to wall posts after dark, and rally to active breaches. Each rifle uses ammo from the outpost's stockpile. Press F at night to take control of a guard when you have at least one assigned.
 - **Expeditions.** Road scouts, salvage convoys, and deep recon take one, two, and three nights respectively. Each uses crew, ammo, and fuel. Expeditions can find resources, technology, and recruits, return with casualties, or go missing. Spend recovered technology and scrap to repair up to three jeeps. A jeep costs extra fuel on a trip and improves survival and rewards.
+- **Research.** Spend research points and scrap at the Research workshop. The tree covers weapon and sight range, fuel, scrap, and recruitment. Salvage Sorting unlocks Community Outreach, which brings two more survivors each dawn. Its Radio Network upgrade adds another three.
 
-The main wall reaching zero ends the run. The Multiplayer button is reserved for a future mode.
+Wall sections take damage independently. Nearby infected converge on an open breach, and the run ends when one makes it into the fort. The Multiplayer button is reserved for a future mode.
 
 ## Art and audio
 
@@ -30,4 +43,4 @@ The menu, loading flow, and controls are adapted from Stellarion. Zombo's scenes
 
 ## Checks
 
-Run `cargo fmt --all -- --check` and `cargo test --offline --bin zombo` after dependencies are cached.
+Run `cargo fmt --all -- --check` and `cargo test --offline` after dependencies are cached.
