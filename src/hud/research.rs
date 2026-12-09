@@ -1,296 +1,482 @@
+use crate::battle::orders::FortOrder;
 use bevy_egui::egui::{
-    self, Align, Align2, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke,
-    vec2,
+    self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    load::SizedTexture, pos2, vec2,
 };
 
+use super::{Glyph, PurchaseBlocker, currency_amount, inspector_tabs};
 use crate::{
-    battle::{Battle, Research},
-    interface::{ACCENT, BORDER, MUTED},
+    battle::{Battle, Research, ResearchBlocker},
+    interface::{BORDER, INK, MUTED, scrollbar_cursor},
 };
 
-const COMPLETE: Color32 = Color32::from_rgb(179, 205, 146);
-const SHORTFALL: Color32 = Color32::from_rgb(222, 151, 124);
-const BRANCHES: [(&str, Color32, Research); 4] = [
-    (
-        "WEAPONS & SIGHT",
-        Color32::from_rgb(150, 203, 192),
-        Research::SurveyOptics,
-    ),
-    ("FUEL PRODUCTION", ACCENT, Research::ClosedLoopStills),
-    (
-        "SCRAP PRODUCTION",
-        Color32::from_rgb(192, 190, 145),
-        Research::ReclamationBench,
-    ),
-    (
-        "RECRUITMENT",
-        Color32::from_rgb(197, 172, 217),
-        Research::RadioNetwork,
-    ),
+use Research::*;
+
+pub(crate) const COMPLETE: Color32 = Color32::from_rgb(179, 205, 146);
+pub(crate) const SHORTFALL: Color32 = Color32::from_rgb(222, 151, 124);
+pub(crate) const RESEARCH_ACCENT: Color32 = Color32::from_rgb(218, 164, 125);
+const CARD_WIDTH: f32 = 288.;
+const MIN_CARD_HEIGHT: f32 = 64.;
+const COLUMN_GAP: f32 = 24.;
+const ROW_GAP: f32 = 6.;
+const COST_GAP: f32 = 10.;
+type Node = (Research, usize, usize);
+
+const WEAPONS: &[Node] = &[
+    (CannonBlueprints, 0, 0),
+    (ExplosiveOrdnance, 1, 0),
+    (BlastEngineering, 2, 0),
+    (MortarBlueprints, 3, 0),
+    (MissileBlueprints, 4, 0),
+    (HeavyMachineGunBlueprints, 0, 1),
+    (Bazookas, 2, 1),
+    (Marines, 3, 1),
+    (PrecisionBallistics, 1, 2),
+    (HardenedCores, 2, 2),
+    (ArtilleryBlueprints, 3, 2),
+    (TurretBlueprints, 4, 2),
+    (Rangefinders, 0, 3),
+    (SurveyOptics, 1, 3),
+    (SustainedBarrage, 2, 3),
+    (AreaDenial, 1, 4),
+    (FlamethrowerBlueprints, 2, 4),
+    (FieldEmplacements, 3, 4),
+];
+
+const UTILITY: &[Node] = &[
+    (Jeep, 0, 0),
+    (RouteMapping, 1, 0),
+    (FieldRecovery, 2, 0),
+    (CommunityOutreach, 0, 1),
+    (RadioNetwork, 1, 1),
+    (BroadcastAntenna, 2, 1),
+    (SearchlightDesign, 0, 2),
+    (EfficientBallasts, 1, 2),
+    (WorkshopMethods, 0, 3),
+    (AmmunitionWorks, 1, 3),
+    (FuelRecovery, 1, 4),
+    (TrapCapacity, 2, 4),
+    (SalvageSorting, 1, 5),
+    (MetalBarriers, 2, 5),
+];
+
+#[derive(Clone, Copy)]
+enum Branch {
+    Weapons,
+    Utility,
+}
+
+const BRANCHES: [(&str, &[Node], Branch); 2] = [
+    ("Weapons", WEAPONS, Branch::Weapons),
+    ("Utility", UTILITY, Branch::Utility),
 ];
 
 pub(super) fn draw(
     view: &mut egui::Ui,
     battle: &mut Battle,
-    textures: &[Option<egui::TextureId>; Research::ALL.len()],
-    height: f32,
+    textures: &[Option<SizedTexture>; Research::ALL.len()],
 ) {
-    view.spacing_mut().item_spacing.y = 4.;
-    let completed = Research::ALL
-        .into_iter()
-        .filter(|&research| battle.researched(research))
-        .count();
-    view.horizontal(|view| {
-        view.label(
-            RichText::new(format!(
-                "{} research points   ·   {} scrap",
-                battle.research_points, battle.scrap
-            ))
-            .size(15.)
-            .color(ACCENT),
-        );
-        view.label(
-            RichText::new("Assign researchers for more points at dawn")
-                .size(12.)
-                .color(MUTED),
-        );
-        view.with_layout(Layout::right_to_left(Align::Center), |view| {
-            view.label(
-                RichText::new(format!("{completed}/{} researched", Research::ALL.len()))
-                    .monospace()
-                    .size(12.)
-                    .color(MUTED),
-            );
-        });
+    let tab = inspector_tabs(
+        view,
+        "research-branch",
+        &BRANCHES.map(|(title, _, _)| title),
+        RESEARCH_ACCENT,
+        &[
+            (
+                Glyph::Research,
+                battle.research_points.to_string(),
+                "Available research points",
+            ),
+            (Glyph::Scrap, battle.scrap.to_string(), "Available scrap"),
+        ],
+    );
+    let (_, nodes, branch) = BRANCHES[tab];
+    let columns = nodes.iter().map(|&(_, column, _)| column).max().unwrap() + 1;
+    let rows = nodes.iter().map(|&(_, _, row)| row).max().unwrap() + 1;
+    scroll_tree(view, ("research-tree", tab), columns, rows, |view, height, size| {
+        tree(view, battle, textures, nodes, branch, height, size);
     });
-    view.add_space(6.);
-
-    let art_height = ((height - 288.) / 2.).clamp(34., 122.);
-    let [_, _, salvage, recruitment] = view.columns(BRANCHES.len(), |columns| {
-        let mut foundations = [Rect::NOTHING; BRANCHES.len()];
-        for ((column, foundation_rect), (title, tint, advanced)) in
-            columns.iter_mut().zip(&mut foundations).zip(BRANCHES)
-        {
-            let foundation = advanced
-                .prerequisite()
-                .expect("Branches start with a prerequisite");
-            let (rect, _) =
-                column.allocate_exact_size(vec2(column.available_width(), 22.), Sense::hover());
-            column
-                .painter()
-                .rect_filled(rect, 4, tint.gamma_multiply(0.13));
-            column.painter().text(
-                rect.left_center() + vec2(9., 0.),
-                Align2::LEFT_CENTER,
-                title,
-                FontId::monospace(12.),
-                tint,
-            );
-            *foundation_rect = card(
-                column,
-                battle,
-                foundation,
-                textures[foundation as usize],
-                art_height,
-                tint,
-            );
-            connector(column, battle.researched(foundation), tint);
-            card(
-                column,
-                battle,
-                advanced,
-                textures[advanced as usize],
-                art_height,
-                tint,
-            );
-        }
-        foundations
-    });
-    let from = salvage.right_center();
-    let to = Pos2::new(recruitment.left(), from.y);
-    let color = if battle.researched(Research::SalvageSorting) {
-        BRANCHES[3].1
-    } else {
-        BORDER
-    };
-    arrow(view.painter(), from, to, color);
 }
 
-fn connector(view: &mut egui::Ui, unlocked: bool, tint: Color32) {
-    let (rect, _) = view.allocate_exact_size(vec2(view.available_width(), 14.), Sense::hover());
-    let color = if unlocked { tint } else { BORDER };
-    let end = rect.center_bottom();
-    let start = rect.center_top() - vec2(0., 4.);
-    arrow(view.painter(), start, end, color);
+pub(crate) fn scroll_tree(
+    view: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    columns: usize,
+    rows: usize,
+    contents: impl FnOnce(&mut egui::Ui, f32, egui::Vec2),
+) {
+    let width = CARD_WIDTH + (columns - 1) as f32 * (CARD_WIDTH + COLUMN_GAP);
+    let gaps = (rows - 1) as f32 * ROW_GAP;
+    let min_height = rows as f32 * MIN_CARD_HEIGHT + gaps;
+
+    let style = egui::style::ScrollStyle::solid();
+    let bar_size = style.allocated_width();
+    let available_width = view.available_width();
+    let visible_height = view.available_height().max(40.);
+    // A solid scrollbar reduces the space available on the other axis.
+    let scroll_y = min_height > visible_height
+        || (width > available_width && min_height + bar_size > visible_height);
+    let available_width = available_width - if scroll_y { bar_size } else { 0. };
+    let scroll_x = width > available_width;
+    let available_height = visible_height - if scroll_x { bar_size } else { 0. };
+    let card_height = ((available_height - gaps) / rows as f32).max(MIN_CARD_HEIGHT);
+    let canvas_size = vec2(width, rows as f32 * card_height + gaps);
+
+    let tree_style = view.style_mut();
+    tree_style.spacing.scroll = style;
+    tree_style.always_scroll_the_only_direction = true;
+    let output = egui::ScrollArea::new([scroll_x, scroll_y])
+        .id_salt(id)
+        .wheel_scroll_multiplier(vec2(1.35, 1.35))
+        .max_height(visible_height)
+        .auto_shrink([false, false])
+        .show(view, |view| contents(view, card_height, canvas_size));
+    scrollbar_cursor(view, output);
 }
 
-fn arrow(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5, color);
-    let direction = (to - from).normalized();
-    let base = to - direction * 4.;
-    let wing = vec2(-direction.y, direction.x) * 4.;
-    painter.line_segment([from, to], stroke);
-    painter.line(vec![base - wing, to, base + wing], stroke);
+fn tree(
+    view: &mut egui::Ui,
+    battle: &mut Battle,
+    textures: &[Option<SizedTexture>; Research::ALL.len()],
+    nodes: &[Node],
+    branch: Branch,
+    card_height: f32,
+    canvas_size: egui::Vec2,
+) {
+    let (canvas, _) = view.allocate_exact_size(canvas_size, Sense::hover());
+    let bounds = |column, row| card_bounds(canvas, card_height, column, row);
+    for &(project, column, row) in nodes {
+        let Some(previous) = project.prerequisite() else {
+            continue;
+        };
+        let &(_, parent_column, parent_row) = nodes
+            .iter()
+            .find(|&&(node, _, _)| node == previous)
+            .expect("Each project is in the same tree as its prerequisite");
+        let from = bounds(parent_column, parent_row).right_center();
+        let to = bounds(column, row).left_center();
+        draw_link(view, from, to, battle.researched(previous));
+    }
+    for &(project, column, row) in nodes {
+        card(
+            view,
+            battle,
+            project,
+            textures[project as usize],
+            bounds(column, row),
+            branch,
+        );
+    }
+}
+
+pub(crate) fn card_bounds(canvas: Rect, height: f32, column: usize, row: usize) -> Rect {
+    Rect::from_min_size(
+        pos2(
+            canvas.left() + column as f32 * (CARD_WIDTH + COLUMN_GAP),
+            canvas.top() + row as f32 * (height + ROW_GAP),
+        ),
+        vec2(CARD_WIDTH, height),
+    )
+}
+
+pub(crate) fn draw_link(view: &egui::Ui, from: Pos2, to: Pos2, complete: bool) {
+    let middle = (from.x + to.x) * 0.5;
+    let edge = if complete { RESEARCH_ACCENT } else { BORDER };
+    let stroke = Stroke::new(1.5, edge);
+    view.painter().line(
+        vec![from, Pos2::new(middle, from.y), Pos2::new(middle, to.y), to],
+        stroke,
+    );
+    view.painter()
+        .line(vec![to - vec2(5., 3.), to, to - vec2(5., -3.)], stroke);
 }
 
 fn card(
     view: &mut egui::Ui,
     battle: &mut Battle,
-    research: Research,
-    texture: Option<egui::TextureId>,
-    art_height: f32,
-    tint: Color32,
-) -> Rect {
-    let spec = research.spec();
-    let completed = battle.researched(research);
-    let missing = research
-        .prerequisite()
-        .filter(|&previous| !battle.researched(previous));
-    let can_buy = battle.can_research(research);
-    let inset = if art_height < 56. { 6 } else { 8 };
-    let edge = if completed {
-        COMPLETE
-    } else if can_buy {
-        tint
+    project: Research,
+    texture: Option<SizedTexture>,
+    rect: Rect,
+    branch: Branch,
+) {
+    let spec = project.spec();
+    let blocker = battle.research_blocker(project);
+    let ready = blocker.is_none();
+    let response = view.interact(
+        rect,
+        view.id().with(project as usize),
+        if ready {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let response = if ready {
+        response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
-        BORDER
+        response
     };
-    let width = view.available_width();
-    egui::Frame::new()
-        .fill(Color32::from_rgb(28, 35, 31))
-        .stroke(Stroke::new(1., edge))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::same(inset))
-        .show(view, |view| {
-            view.set_width(width - 2. * (f32::from(inset) + 1.));
-            illustration(view, texture, art_height, missing.is_some());
-            let title_size = if width < 180. { 15. } else { 17. };
-            view.label(RichText::new(spec.name).size(title_size).strong());
-            view.allocate_ui_with_layout(
-                vec2(view.available_width(), 31.),
-                Layout::top_down(Align::Min),
-                |view| {
-                    view.set_min_height(31.);
-                    view.label(RichText::new(spec.effect).size(13.).color(MUTED));
-                },
+    if ready && response.clicked() {
+        battle.issue_fort(FortOrder::Research(project));
+    }
+    let completed = battle.researched(project);
+    let locked = matches!(blocker, Some(ResearchBlocker::Prerequisite(_)));
+    let status = match blocker {
+        Some(ResearchBlocker::Prerequisite(parent)) => Some(PurchaseBlocker::Research(format!(
+            "Requires {}",
+            parent.spec().name
+        ))),
+        Some(ResearchBlocker::Resources { .. }) => {
+            Some(PurchaseBlocker::Resources("Not enough resources".into()))
+        }
+        Some(ResearchBlocker::Daylight) => Some(PurchaseBlocker::Unavailable(
+            "Research is available during the day",
+        )),
+        Some(ResearchBlocker::Retired) => Some(PurchaseBlocker::Unavailable("Research retired")),
+        Some(ResearchBlocker::Complete) | None => None,
+    };
+    response.widget_info(|| {
+        let mut label = format!(
+            "{} \u{b7} {} research points, {} scrap \u{b7} {}",
+            spec.name, spec.points, spec.scrap, spec.effect,
+        );
+        if let Some(status) = &status {
+            label.push_str(" \u{b7} ");
+            label.push_str(status.reason());
+        } else if completed {
+            label.push_str(" \u{b7} Researched");
+        }
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, label)
+    });
+    if response.hovered()
+        && let Some(status) = &status
+    {
+        let color = status.style().text;
+        if let Some(ResearchBlocker::Resources { scrap, points }) = blocker {
+            research_banner(
+                &response,
+                [
+                    (scrap > 0).then(|| format!("Not enough scrap \u{b7} {scrap} more needed")),
+                    (points > 0)
+                        .then(|| format!("Not enough research points \u{b7} {points} more needed")),
+                ]
+                .into_iter()
+                .flatten(),
+                color,
             );
-            view.horizontal(|view| {
-                view.set_min_height(24.);
-                view.spacing_mut().item_spacing.x = 5.;
-                if completed {
-                    view.label(RichText::new("Researched").size(13.).color(COMPLETE));
-                    return;
-                }
-                let costs = [
-                    (
-                        format!("{} RP", spec.points),
-                        battle.research_points >= spec.points,
-                    ),
-                    (format!("{} scrap", spec.scrap), battle.scrap >= spec.scrap),
-                ];
-                for (cost, affordable) in costs {
-                    view.label(RichText::new(cost).size(12.).color(
-                        if affordable || missing.is_some() {
-                            MUTED
-                        } else {
-                            SHORTFALL
-                        },
-                    ));
-                }
-                view.with_layout(Layout::right_to_left(Align::Center), |view| {
-                    let label = if missing.is_some() {
-                        "Locked"
-                    } else {
-                        "Research"
-                    };
-                    let button =
-                        egui::Button::new(RichText::new(label).size(13.)).min_size(vec2(61., 24.));
-                    let response = view.add_enabled(can_buy, button);
-                    if let Some(previous) = missing {
-                        response
-                            .on_disabled_hover_text(format!("Requires {}", previous.spec().name));
-                    } else if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        battle.complete_research(research);
-                    }
-                });
-            });
-        })
-        .response
-        .rect
+        } else {
+            research_banner(&response, [status.reason().to_owned()], color);
+        }
+    }
+
+    let (fill, edge, title_color) = if completed {
+        (Color32::from_rgb(43, 61, 43), COMPLETE, COMPLETE)
+    } else if let Some(status) = &status {
+        let style = status.style();
+        (style.fill, style.border, if locked { MUTED } else { INK })
+    } else if response.hovered() || response.has_focus() {
+        (Color32::from_rgb(55, 62, 51), RESEARCH_ACCENT, INK)
+    } else {
+        (Color32::from_rgb(38, 46, 39), RESEARCH_ACCENT, INK)
+    };
+    let painter = view.painter();
+    painter.rect(rect, 5, fill, Stroke::new(1., edge), StrokeKind::Inside);
+
+    let art = art_well(view, rect);
+    if let Some(texture) = texture {
+        let art = if matches!(project, BroadcastAntenna | MetalBarriers) {
+            let scale = (art.size() / texture.size).min_elem();
+            Rect::from_center_size(art.center(), texture.size * scale)
+        } else {
+            art
+        };
+        illustration(view, texture, art, locked);
+    }
+
+    let utility = matches!(branch, Branch::Utility);
+    let costs_below = utility && rect.height() >= 80.;
+    let right = pos2(
+        rect.right() - 8.,
+        if costs_below {
+            rect.bottom() - 13.
+        } else {
+            rect.top() + 15.
+        },
+    );
+    let cost_color = |has_enough| {
+        if completed {
+            COMPLETE
+        } else if locked {
+            MUTED
+        } else if has_enough {
+            RESEARCH_ACCENT
+        } else {
+            SHORTFALL
+        }
+    };
+    let scrap_left = currency_amount(
+        painter,
+        right,
+        Glyph::Scrap,
+        spec.scrap,
+        cost_color(battle.scrap >= spec.scrap),
+        11.5,
+    );
+    let cost_left = currency_amount(
+        painter,
+        pos2(scrap_left - COST_GAP, right.y),
+        Glyph::Research,
+        spec.points,
+        cost_color(battle.research_points >= spec.points),
+        11.5,
+    );
+
+    let left = pos2(art.right() + 8., rect.top() + 6.);
+    let title_right = if costs_below { right.x } else { cost_left - 7. };
+    let title_width = title_right - left.x;
+    let title_font = 16.;
+    let title = painter.layout_no_wrap(
+        spec.name.into(),
+        FontId::proportional(title_font),
+        title_color,
+    );
+    let title = if title.size().x > title_width {
+        painter.layout_no_wrap(
+            spec.name.into(),
+            FontId::proportional(title_font * title_width / title.size().x),
+            title_color,
+        )
+    } else {
+        title
+    };
+    let effect_offset = (rect.height() * 0.38).clamp(28., 39.);
+    let effect_offset = effect_offset + if utility { 3. } else { 0. };
+    let effect_top = pos2(left.x, rect.top() + effect_offset);
+    painter.galley(left, title, title_color);
+    let effect = painter.layout(
+        spec.effect.into(),
+        FontId::proportional(11.5),
+        MUTED,
+        right.x - left.x,
+    );
+    painter.galley(effect_top, effect, MUTED);
 }
 
-fn illustration(view: &mut egui::Ui, texture: Option<egui::TextureId>, height: f32, locked: bool) {
-    let (rect, _) = view.allocate_exact_size(vec2(view.available_width(), height), Sense::hover());
+pub(crate) fn research_banner(
+    response: &egui::Response,
+    lines: impl IntoIterator<Item = String>,
+    color: Color32,
+) {
+    egui::Tooltip::for_widget(response)
+        .at_pointer()
+        .show(|view| {
+            for line in lines {
+                view.label(RichText::new(line).color(color));
+            }
+        });
+}
+
+pub(crate) fn art_well(view: &egui::Ui, rect: Rect) -> Rect {
+    let art = rect
+        .shrink(5.)
+        .with_max_x(rect.left() + rect.height().min(92.) - 5.);
     view.painter()
-        .rect_filled(rect, 4, Color32::from_rgb(17, 25, 22));
-    if let Some(texture) = texture {
-        let aspect_ratio = rect.aspect_ratio() / 2.4;
-        let half_width = 0.5 * aspect_ratio.min(1.);
-        let half_height = 0.5 / aspect_ratio.max(1.);
-        let uv =
-            Rect::from_center_size(Pos2::new(0.5, 0.5), vec2(2. * half_width, 2. * half_height));
-        let modulation = if locked {
-            Color32::from_gray(176)
+        .rect_filled(art, 3, Color32::from_rgb(18, 24, 22));
+    art
+}
+
+pub(crate) fn illustration(view: &egui::Ui, texture: SizedTexture, art: Rect, locked: bool) {
+    let scale = (art.size() / texture.size).max_elem();
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), art.size() / (texture.size * scale));
+    egui::Image::new(texture)
+        .uv(uv)
+        .corner_radius(3)
+        .tint(if locked {
+            Color32::from_gray(166)
         } else {
             Color32::WHITE
-        };
-        view.painter().image(texture, rect, uv, modulation);
+        })
+        .paint_at(view, art);
+}
+
+#[test]
+fn utility_tree_only_shows_scrollbars_for_overflowing_axes() {
+    for (size, expected) in [
+        (vec2(1100., 560.), [false, false]),
+        (vec2(760., 560.), [true, false]),
+        (vec2(1100., 420.), [false, true]),
+        (vec2(760., 420.), [true, true]),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut battle = Battle::new(true);
+        let mut scrollbars = [false; 2];
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |view| {
+                let tab = view.make_persistent_id("research-branch");
+                view.data_mut(|data| data.insert_temp(tab, 1_usize));
+                draw(view, &mut battle, &[None; Research::ALL.len()]);
+                let scroll_area =
+                    view.make_persistent_id(egui::IdSalt::new(("research-tree", 1_usize)));
+                scrollbars = [0_usize, 1]
+                    .map(|axis| view.ctx().read_response(scroll_area.with(axis)).is_some());
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(scrollbars, expected, "{size:?}");
     }
 }
 
 #[test]
-fn all_projects_are_visible_at_the_default_and_minimum_window_sizes() {
-    use crate::{
-        fort::{FortTarget, Site},
-        interface::Interface,
-    };
-
-    let ctx = egui::Context::default();
-    let mut battle = Battle::new("Test".into(), true);
-    let target = FortTarget::Site(Site::Workshop);
-    let mut ui = Interface::default();
-    for dims in [vec2(1360., 850.), vec2(760., 570.)] {
-        let screen = Rect::from_min_size(Pos2::ZERO, dims);
-        let mut frame = || {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    ..Default::default()
-                },
-                |_| {
-                    super::inspector(&ctx, screen, &mut battle, &mut ui, target);
-                },
-            )
-        };
-        frame().textures_delta.clear();
-        let mut output = frame();
-        output.textures_delta.clear();
-        let visible = output
-            .shapes
-            .iter()
-            .filter_map(|clipped| {
-                let egui::Shape::Text(text) = &clipped.shape else {
-                    return None;
-                };
-                clipped
-                    .clip_rect
-                    .contains_rect(text.visual_bounding_rect())
-                    .then(|| text.galley.text())
-            })
-            .collect::<Vec<_>>();
-        for project in Research::ALL {
+fn the_two_trees_include_every_available_project_and_its_prerequisite() {
+    for (_, nodes, _) in BRANCHES {
+        for (index, &(project, column, row)) in nodes.iter().enumerate() {
+            assert!(project.available_in_workshop());
             assert!(
-                visible.contains(&project.spec().name),
-                "{dims:?} {visible:?}"
+                !nodes[..index]
+                    .iter()
+                    .any(|&(_, x, y)| (x, y) == (column, row))
             );
         }
+    }
+    let mut illustrations = std::collections::HashSet::new();
+    for (index, project) in Research::ALL.into_iter().enumerate() {
+        assert_eq!(project as usize, index);
+        let owners = BRANCHES
+            .iter()
+            .filter(|(_, nodes, _)| nodes.iter().any(|&(node, _, _)| node == project))
+            .collect::<Vec<_>>();
         assert_eq!(
-            visible.iter().filter(|&&label| label == "Locked").count(),
-            Research::ALL
-                .into_iter()
-                .filter(|research| research.prerequisite().is_some())
-                .count(),
-            "{dims:?} {visible:?}"
+            owners.len(),
+            usize::from(project.available_in_workshop()),
+            "{}",
+            project.spec().name
         );
+        if !project.available_in_workshop() {
+            continue;
+        }
+        let image = project.spec().image;
+        assert!(image.starts_with("art/research/"), "{image}");
+        assert!(
+            illustrations.insert(image),
+            "Duplicate illustration {image}"
+        );
+        let nodes = owners[0].1;
+        if let Some(parent) = project.prerequisite() {
+            let column = nodes
+                .iter()
+                .find(|&&(node, _, _)| node == project)
+                .unwrap()
+                .1;
+            assert!(
+                nodes
+                    .iter()
+                    .any(|&(node, parent_column, _)| node == parent && parent_column < column)
+            );
+        }
     }
 }

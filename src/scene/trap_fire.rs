@@ -10,7 +10,7 @@ use crate::{
 
 const FLAME_CELL: UVec2 = UVec2::new(80, 96);
 const ATLAS_COLUMNS: u32 = 8;
-const FLAME_FRAMES: usize = 24;
+pub(super) const FLAME_FRAMES: usize = 24;
 const SMOKE_VARIANTS: usize = 4;
 const SCORCH_GROUP: u8 = 48;
 const IGNITION_GROUP: u8 = 49;
@@ -212,7 +212,7 @@ pub(super) fn draw_burning_enemy(
     }
 }
 
-fn atlas_frame(frame: usize) -> Rect {
+pub(super) fn atlas_frame(frame: usize) -> Rect {
     rect(FLAME_CELL.x, FLAME_CELL.y, ATLAS_COLUMNS, frame)
 }
 

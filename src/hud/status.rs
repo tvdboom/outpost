@@ -1,37 +1,66 @@
+use std::{ops::RangeInclusive, sync::Arc};
+
 use bevy_egui::egui::{
-    self, Align2, Color32, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, vec2,
+    self, Align2, Color32, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect, Sense, Stroke,
+    StrokeKind, pos2, vec2,
 };
 
 use super::{Glyph, PAD, glyph};
 use crate::{
-    battle::{Battle, Phase},
+    battle::{Battle, Phase, Resupply},
     controls::HUD_SPACE,
-    interface::{ACCENT, BORDER, INK, Interface, MUTED, window_frame},
+    hive::Side,
+    interface::{ACCENT, BORDER, INK, Interface, MUTED, PANEL, SPEED_LEVELS, window_frame},
+    mobile,
 };
 
-const CELL_WIDTH: f32 = 88.;
-const MIN_CELL_WIDTH: f32 = 79.;
-const CELL_COUNT: f32 = 5.;
-const CLOCK_WIDTH: f32 = 184.;
-const OUTPOST_WIDTH: f32 = 160.;
+const MIN_STATUS_WIDTH: f32 = 320.;
+const TEXT_OFFSET: f32 = 33.;
+const MIN_READOUT_GAP: f32 = 12.;
+const READOUT_GAP: f32 = 24.;
+const CLOCK_WIDTH: f32 = 202.;
+const CLOCK_INSET: f32 = 14.;
 const ROW_HEIGHT: f32 = 52.;
 const FRAME_INSET: i8 = 12;
 
-pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &mut Interface) {
-    let room = vp.width() - 2. * PAD - HUD_SPACE - 2. * (f32::from(FRAME_INSET) + 1.);
+pub(crate) fn draw(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &Interface) {
+    let room = (vp.width() - 2. * PAD - HUD_SPACE - 2. * (f32::from(FRAME_INSET) + 1.))
+        .max(MIN_STATUS_WIDTH);
     let night = battle.phase == Phase::Night;
-    let inline_clock = night && room >= CELL_COUNT * MIN_CELL_WIDTH + CLOCK_WIDTH;
-    let show_outpost =
-        battle.phase == Phase::Day && room >= CELL_COUNT * CELL_WIDTH + OUTPOST_WIDTH;
-    let extra_width = if inline_clock {
-        CLOCK_WIDTH
-    } else if show_outpost {
-        OUTPOST_WIDTH
+    let reveal = ctx.animate_bool_with_time_and_easing(
+        Id::new("night-status-reveal"),
+        night,
+        0.28,
+        egui::emath::easing::cubic_out,
+    );
+    let phase_icon = if battle.phase == Phase::Day {
+        StatusIcon::Day
+    } else {
+        StatusIcon::Night
+    };
+    let readouts = faction_status(battle, phase_icon).map(|(icon, count, gain)| {
+        let text = Readout::new(ctx, icon.label(), count.to_string());
+        (icon, text, gain)
+    });
+    if mobile::compact(vp) || ui.touch_input {
+        draw_compact(ctx, vp, battle, ui, readouts, reveal);
+        return;
+    }
+    let text_width: f32 = readouts.iter().map(|(_, text, _)| text.width()).sum();
+    let gap_count = (readouts.len() - 1) as f32;
+    let base_width = readouts.len() as f32 * TEXT_OFFSET + MIN_READOUT_GAP;
+    let gap = ((room - base_width - text_width) / gap_count).clamp(MIN_READOUT_GAP, READOUT_GAP);
+    let fixed_width = base_width + gap_count * gap;
+    let text_scale = ((room - fixed_width) / text_width).min(1.);
+    let status_width = fixed_width + text_width * text_scale;
+    let clock_section = CLOCK_INSET + CLOCK_WIDTH;
+    let inline_clock = room >= status_width + clock_section;
+    let extra_width = if night && inline_clock {
+        clock_section * reveal
     } else {
         0.
     };
-    let cell_width = ((room - extra_width) / CELL_COUNT).clamp(64., CELL_WIDTH);
-    let status_width = CELL_COUNT * cell_width;
+    let pointer = ctx.input(|input| input.pointer.hover_pos());
 
     egui::Area::new(Id::new("outpost-status"))
         .fade_in(false)
@@ -44,88 +73,282 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &mut Inte
                         vec2(status_width + extra_width, ROW_HEIGHT),
                         Sense::hover(),
                     );
-                    let row = row.rect;
-                    let day = battle.phase == Phase::Day;
-                    let origin = row.left_center();
-                    glyph(
-                        &painter,
-                        origin + vec2(10., 0.),
-                        if day { Glyph::Sun } else { Glyph::Moon },
-                        ACCENT,
-                        1.,
-                    );
-                    readout(
-                        &painter,
-                        origin + vec2(27., 0.),
-                        cell_width - 35.,
-                        if day { "DAY" } else { "NIGHT" },
-                        battle.night.to_string(),
-                        INK,
-                    );
-                    divider(&painter, origin + vec2(cell_width - 5., 0.));
-
-                    for (index, (icon, amount)) in [
-                        (ResourceIcon::Ammo, battle.ammo),
-                        (ResourceIcon::Fuel, battle.fuel),
-                        (ResourceIcon::Scrap, battle.scrap),
-                        (ResourceIcon::People, battle.population),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let left = origin + vec2((index + 1) as f32 * cell_width, 0.);
-                        resource(&painter, left, cell_width, icon, amount);
+                    let mut left = row.rect.left_center();
+                    for (icon, text, gain) in readouts {
+                        let width = text.width() * text_scale;
+                        status_icon(&painter, left + vec2(13., 0.), &icon, 1.25);
+                        text.draw(&painter, left + vec2(TEXT_OFFSET, 0.), width, INK);
+                        resupply_gain(
+                            ctx,
+                            ui,
+                            &icon,
+                            pos2(left.x + (TEXT_OFFSET + width) / 2., row.rect.bottom()),
+                        );
+                        if let Some(gain) = gain {
+                            let cell = Rect::from_min_size(
+                                pos2(left.x, row.rect.top()),
+                                vec2(TEXT_OFFSET + width, ROW_HEIGHT),
+                            );
+                            let response = view.interact(
+                                cell,
+                                Id::new(("dawn-gain", icon.label())),
+                                Sense::hover(),
+                            );
+                            if response.hovered() && pointer.is_some_and(|pos| cell.contains(pos)) {
+                                dawn_gain_banner(ctx, vp, cell, &icon, gain);
+                            }
+                        }
+                        left.x += TEXT_OFFSET + width + gap;
+                        if matches!(icon, StatusIcon::Day | StatusIcon::Night) {
+                            divider(&painter, left - vec2(gap / 2., 0.));
+                        }
                     }
-                    let end = origin + vec2(status_width, 0.);
-                    if inline_clock || show_outpost {
-                        divider(&painter, end);
-                    }
-                    if inline_clock {
+                    if extra_width > 0. {
+                        let section_start = row.rect.left_center() + vec2(status_width, 0.);
+                        let clip =
+                            Rect::from_min_max(pos2(section_start.x, row.rect.top()), row.rect.max);
+                        let mut painter = painter.with_clip_rect(clip);
+                        painter.multiply_opacity(reveal);
+                        divider(&painter, section_start + vec2(0.5, 0.));
                         clock(
                             view,
                             &painter,
-                            end + vec2(14., 0.),
-                            CLOCK_WIDTH - 14.,
+                            section_start + vec2(CLOCK_INSET, 0.),
                             battle,
                             ui,
                         );
-                    } else if show_outpost {
-                        let left = end + vec2(14., 0.);
-                        caption(&painter, left, "OUTPOST");
-                        let mut job = egui::text::LayoutJob::simple(
-                            battle.name.clone(),
-                            FontId::proportional(19.),
-                            INK,
-                            OUTPOST_WIDTH - 14.,
-                        );
-                        job.wrap.max_rows = 1;
-                        let name = painter.layout_job(job);
-                        painter.galley(left + vec2(0., 7. - name.size().y / 2.), name, INK);
                     }
                 });
         });
 
-    if night && !inline_clock {
+    if night && !inline_clock && reveal > 0. {
         egui::Area::new(Id::new("night-timer"))
-            .anchor(Align2::RIGHT_BOTTOM, [-PAD, -PAD])
+            .anchor(Align2::RIGHT_BOTTOM, [-PAD, -PAD + 8. * (1. - reveal)])
             .fade_in(false)
             .show(ctx, |view| {
+                view.multiply_opacity(reveal);
                 window_frame()
                     .inner_margin(egui::Margin::symmetric(FRAME_INSET, 0))
                     .show(view, |view| {
                         let (row, painter) =
                             view.allocate_painter(vec2(CLOCK_WIDTH, ROW_HEIGHT), Sense::hover());
-                        clock(
-                            view,
-                            &painter,
-                            row.rect.left_center(),
-                            CLOCK_WIDTH,
-                            battle,
-                            ui,
-                        );
+                        clock(view, &painter, row.rect.left_center(), battle, ui);
                     });
             });
     }
+}
+
+fn faction_status(
+    battle: &Battle,
+    phase: StatusIcon,
+) -> [(StatusIcon, u32, Option<RangeInclusive<i64>>); 5] {
+    let phase = (phase, battle.night, None);
+    let day = battle.phase == Phase::Day;
+    let income = |value: i64| day.then_some(value..=value);
+    if battle.local_side == Side::Hive
+        && let Some(hive) = &battle.hive
+    {
+        let [biomass, resin, essence] = hive.resources;
+        let [biomass_gain, resin_gain, essence_gain] = hive.income().map(i64::from);
+        return [
+            phase,
+            (StatusIcon::Biomass, biomass, income(biomass_gain)),
+            (StatusIcon::Resin, resin, income(resin_gain)),
+            (StatusIcon::Essence, essence, income(essence_gain)),
+            (StatusIcon::Nests, hive.nests, None),
+        ];
+    }
+    let [ammo, fuel, scrap, people] = if day {
+        let [ammo, fuel, scrap] = battle.production().supplies.map(i64::from);
+        let fuel = fuel - i64::from(battle.forecast_broadcast().fuel());
+        let (min, max) = battle.next_dawn_arrivals_range().into_inner();
+        [
+            income(ammo),
+            income(fuel),
+            income(scrap),
+            Some(i64::from(min)..=i64::from(max)),
+        ]
+    } else {
+        [const { None }; 4]
+    };
+    [
+        phase,
+        (StatusIcon::Ammo, battle.ammo, ammo),
+        (StatusIcon::Fuel, battle.fuel, fuel),
+        (StatusIcon::Scrap, battle.scrap, scrap),
+        (StatusIcon::People, battle.population, people),
+    ]
+}
+
+type StatusReadout = (StatusIcon, Readout, Option<RangeInclusive<i64>>);
+
+fn draw_compact(
+    ctx: &egui::Context,
+    vp: Rect,
+    battle: &Battle,
+    ui: &Interface,
+    readouts: [StatusReadout; 5],
+    reveal: f32,
+) {
+    let inset = mobile::INSET;
+    let stacked = mobile::stack_status(vp);
+    let width = if stacked {
+        vp.width() - 2. * inset
+    } else {
+        (vp.width() - 292.).min(440.)
+    };
+    let top = if stacked {
+        mobile::TOOLBAR_BOTTOM + 6.
+    } else {
+        inset
+    };
+    egui::Area::new(Id::new("compact-outpost-status"))
+        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(pos2(
+            vp.center().x + if stacked { 0. } else { 23. },
+            vp.top() + top,
+        ))
+        .fade_in(false)
+        .show(ctx, |view| {
+            window_frame()
+                .inner_margin(egui::Margin::symmetric(4, 0))
+                .show(view, |view| {
+                    let (row, painter) = view.allocate_painter(
+                        vec2(width - 10., mobile::TAP_HEIGHT - 2.),
+                        Sense::hover(),
+                    );
+                    let cell_width = row.rect.width() / readouts.len() as f32;
+                    let gain_id = Id::new("compact-status-gain");
+                    for (index, (icon, text, gain)) in readouts.into_iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            row.rect.min + vec2(index as f32 * cell_width, 0.),
+                            vec2(cell_width, row.rect.height()),
+                        );
+                        if index > 0 {
+                            divider(&painter, cell.left_center());
+                        }
+                        let center = cell.center();
+                        let number_width = text.value.size().x * (15. / Readout::VALUE_SIZE);
+                        let number_size = 15. * ((cell_width - 6.) / number_width.max(1.)).min(1.);
+                        painter.text(
+                            center - vec2(0., 8.),
+                            Align2::CENTER_CENTER,
+                            text.value.text(),
+                            FontId::monospace(number_size),
+                            INK,
+                        );
+                        painter.text(
+                            center + vec2(0., 10.),
+                            Align2::CENTER_CENTER,
+                            icon.label(),
+                            FontId::monospace(9.),
+                            MUTED,
+                        );
+                        resupply_gain(ctx, ui, &icon, cell.center_bottom());
+                        if let Some(gain) = gain {
+                            let active = ctx.data(|data| data.get_temp::<usize>(gain_id));
+                            let response = view.interact(cell, gain_id.with(index), Sense::click());
+                            if response.clicked() {
+                                ctx.data_mut(|data| {
+                                    if active == Some(index) {
+                                        data.remove::<usize>(gain_id);
+                                    } else {
+                                        data.insert_temp(gain_id, index);
+                                    }
+                                });
+                            } else if active == Some(index)
+                                || (!ui.touch_input && response.hovered())
+                            {
+                                dawn_gain_banner(ctx, vp, cell, &icon, gain);
+                            }
+                        }
+                    }
+                });
+        });
+
+    if battle.phase == Phase::Night && reveal > 0. {
+        egui::Area::new(Id::new("compact-night-timer"))
+            .anchor(Align2::RIGHT_BOTTOM, [-inset, -inset])
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.multiply_opacity(reveal);
+                window_frame()
+                    .inner_margin(egui::Margin::symmetric(6, 0))
+                    .show(view, |view| {
+                        let (row, painter) = view.allocate_painter(
+                            vec2(CLOCK_WIDTH, mobile::TAP_HEIGHT - 2.),
+                            Sense::hover(),
+                        );
+                        clock(view, &painter, row.rect.left_center(), battle, ui);
+                    });
+            });
+    }
+}
+
+fn resupply_gain(ctx: &egui::Context, ui: &Interface, icon: &StatusIcon, anchor: Pos2) {
+    const DURATION: f64 = 0.85;
+    let supply = match icon {
+        StatusIcon::Ammo => Resupply::Ammo,
+        StatusIcon::Fuel => Resupply::Fuel,
+        _ => return,
+    };
+    let Some(start) = ui.resupply_times[supply as usize] else {
+        return;
+    };
+    let progress = ((ctx.input(|input| input.time) - start) / DURATION) as f32;
+    if progress >= 1. {
+        return;
+    }
+
+    ctx.request_repaint();
+    let mut painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("resupply-gains")));
+    painter.multiply_opacity(((1. - progress) / 0.5).clamp(0., 1.));
+    let center = anchor + vec2(0., 21. - 30. * progress);
+    let badge = Rect::from_center_size(center, vec2(58., 24.));
+    painter.rect(badge, 5, PANEL, Stroke::new(1., ACCENT), StrokeKind::Inside);
+    status_icon(&painter, badge.left_center() + vec2(12., 0.), icon, 0.82);
+    painter.text(
+        center + vec2(7., 0.),
+        Align2::CENTER_CENTER,
+        format!("+{}", Resupply::AMOUNT),
+        FontId::monospace(13.),
+        INK,
+    );
+}
+
+fn dawn_gain_banner(
+    ctx: &egui::Context,
+    vp: Rect,
+    cell: Rect,
+    icon: &StatusIcon,
+    gain: RangeInclusive<i64>,
+) {
+    let (min, max) = gain.into_inner();
+    let amount = if min == max {
+        format!("{min:+}")
+    } else {
+        format!("+{min}–{max}")
+    };
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("dawn-gain-banner")));
+    let amount = painter.layout_no_wrap(amount, FontId::monospace(13.), INK);
+    let size = vec2(32. + amount.size().x, 26.);
+    let left = (cell.center().x - size.x / 2.)
+        .min(vp.right() - size.x)
+        .max(vp.left());
+    let banner = Rect::from_min_size(pos2(left, cell.bottom() + 4.), size);
+    painter.rect(
+        banner,
+        5,
+        PANEL,
+        Stroke::new(1., BORDER),
+        StrokeKind::Inside,
+    );
+    status_icon(&painter, banner.left_center() + vec2(15., 0.), icon, 0.85);
+    painter.galley(
+        banner.left_center() + vec2(25., -amount.size().y / 2.),
+        amount,
+        INK,
+    );
 }
 
 fn divider(painter: &Painter, center: Pos2) {
@@ -135,260 +358,468 @@ fn divider(painter: &Painter, center: Pos2) {
     );
 }
 
-fn caption(painter: &Painter, left: Pos2, label: &str) {
-    painter.text(
-        left - vec2(0., 10.),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::monospace(11.),
-        MUTED,
-    );
+struct Readout {
+    label: Arc<Galley>,
+    value: Arc<Galley>,
 }
 
-fn readout(painter: &Painter, left: Pos2, width: f32, label: &str, value: String, color: Color32) {
-    caption(painter, left, label);
-    let size = 19.;
-    let mut value = painter.layout_no_wrap(value, FontId::monospace(size), color);
-    if value.size().x > width {
-        value = painter.layout_no_wrap(
-            value.text().to_owned(),
-            FontId::monospace(size * width / value.size().x),
-            color,
-        );
+impl Readout {
+    const LABEL_SIZE: f32 = 11.;
+    const VALUE_SIZE: f32 = 19.;
+
+    fn new(ctx: &egui::Context, label: &str, value: String) -> Self {
+        ctx.fonts_mut(|fonts| Self {
+            label: fonts.layout_no_wrap(
+                label.to_owned(),
+                FontId::monospace(Self::LABEL_SIZE),
+                MUTED,
+            ),
+            value: fonts.layout_no_wrap(
+                value,
+                FontId::monospace(Self::VALUE_SIZE),
+                Color32::PLACEHOLDER,
+            ),
+        })
     }
-    let top = left + vec2(0., 7. - value.size().y / 2.);
-    painter.galley(top, value, color);
+
+    fn width(&self) -> f32 {
+        self.label.size().x.max(self.value.size().x)
+    }
+
+    fn draw(self, painter: &Painter, left: Pos2, width: f32, color: Color32) {
+        for (mut text, size, offset, color) in [
+            (self.label, Self::LABEL_SIZE, -10., MUTED),
+            (self.value, Self::VALUE_SIZE, 7., color),
+        ] {
+            if text.size().x > width {
+                text = painter.layout_no_wrap(
+                    text.text().to_owned(),
+                    FontId::monospace(size * width / text.size().x),
+                    color,
+                );
+            }
+            let top = left + vec2(0., offset - text.size().y / 2.);
+            painter.galley(top, text, color);
+        }
+    }
 }
 
-fn clock(
-    view: &egui::Ui,
-    painter: &Painter,
-    left: Pos2,
-    width: f32,
-    battle: &Battle,
-    ui: &mut Interface,
-) {
-    let enabled = !ui.gameplay_blocked() && ui.reveal <= 0.18;
-    let pause = Rect::from_center_size(left + vec2(86., 7.), vec2(27., 23.));
-    if enabled {
-        let label = if ui.paused {
-            "Unpause  [Space]"
-        } else {
-            "Pause  [Space]"
-        };
-        let response = view.interact(pause, Id::new("night-pause"), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-        if response.hovered() || response.has_focus() {
-            painter.rect_filled(pause, 4, Color32::from_rgb(63, 54, 38));
-        }
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(label);
-        // The game handles Space before the egui pass.
-        if response.clicked() && !view.input(|input| input.key_pressed(egui::Key::Space)) {
-            ui.paused = !ui.paused;
-        }
-    }
-    painter.rect_stroke(pause, 4, Stroke::new(1., BORDER), StrokeKind::Inside);
-    let color = if enabled { ACCENT } else { MUTED };
-    let center = pause.center();
-    if ui.paused {
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                center + vec2(-3., -5.),
-                center + vec2(5., 0.),
-                center + vec2(-3., 5.),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-    } else {
-        for offset in [-2.5, 2.5] {
-            painter.line_segment(
-                [center + vec2(offset, -5.), center + vec2(offset, 5.)],
-                Stroke::new(2., color),
-            );
-        }
-    }
-
+fn clock(view: &egui::Ui, painter: &Painter, left: Pos2, battle: &Battle, ui: &Interface) {
     let remaining = (battle.duration - battle.time).max(0.);
     let seconds = remaining.ceil() as u32;
-    let label = if ui.paused {
-        "PAUSED"
-    } else if seconds > 0 {
-        "UNTIL DAWN"
-    } else {
-        "CLEAR THE FIELD"
-    };
-    let color = if seconds > 0 { ACCENT } else { MUTED };
-    let hostile_offset = 114.;
-    readout(
-        painter,
-        left,
-        hostile_offset - 8.,
-        label,
-        format!("{:02}:{:02}", seconds / 60, seconds % 60),
-        color,
+    glyph(painter, left + vec2(13., 0.), Glyph::Clock, ACCENT, 1.25);
+    let timer = left + vec2(TEXT_OFFSET, 0.);
+    let speed = Rect::from_min_size(timer + vec2(0., 11.), vec2(57., 4.));
+    painter.text(
+        pos2(speed.center().x, timer.y - 5.),
+        Align2::CENTER_CENTER,
+        format!("{seconds}s"),
+        FontId::monospace(Readout::VALUE_SIZE),
+        ACCENT,
     );
-    let visible_hostiles = battle
-        .enemies
-        .iter()
-        .filter(|enemy| enemy.inspectable() && battle.can_see(enemy.pos))
-        .count();
-    readout(
+
+    let hostiles = pos2(speed.right() + READOUT_GAP, left.y);
+    glyph(
         painter,
-        left + vec2(hostile_offset, 0.),
-        width - hostile_offset,
-        "IN SIGHT",
-        visible_hostiles.to_string(),
+        hostiles + vec2(13., 0.),
+        Glyph::Ant,
+        ACCENT,
+        1.25,
+    );
+    let hive = battle.local_side == Side::Hive;
+    let enemy_count = if remaining > 0. && !hive {
+        battle
+            .enemies
+            .iter()
+            .filter(|enemy| enemy.inspectable() && battle.can_see(enemy.pos))
+            .count()
+    } else {
+        battle.hostiles()
+    };
+    Readout::new(
+        painter.ctx(),
+        if hive { "BROOD" } else { "ENEMIES" },
+        enemy_count.to_string(),
+    )
+    .draw(
+        painter,
+        hostiles + vec2(TEXT_OFFSET, 0.),
+        CLOCK_WIDTH - (hostiles.x - left.x) - TEXT_OFFSET,
         INK,
     );
-    if remaining > 0. {
-        let track = Rect::from_min_size(left + vec2(0., 21.), vec2(width, 2.));
-        let fraction = (remaining / battle.duration).clamp(0., 1.);
-        painter.rect_filled(track, 1, ACCENT.gamma_multiply(0.23));
-        painter.rect_filled(
-            Rect::from_min_size(track.min, vec2(track.width() * fraction, track.height())),
-            1,
-            ACCENT,
+
+    if battle.lan {
+        painter.text(
+            speed.center(),
+            Align2::CENTER_CENTER,
+            "LIVE",
+            FontId::monospace(9.),
+            MUTED,
         );
+        return;
+    }
+
+    let gap = 2.;
+    let bar_width = (speed.width() - gap * (SPEED_LEVELS - 1) as f32) / SPEED_LEVELS as f32;
+    let active = ui.active_speed_levels();
+    for index in 0..SPEED_LEVELS {
+        let bar = Rect::from_min_size(
+            speed.min + vec2(index as f32 * (bar_width + gap), 0.),
+            vec2(bar_width, speed.height()),
+        );
+        let fill = if index < active { ACCENT } else { BORDER };
+        painter.rect_filled(bar, 0.5, fill);
+    }
+    let hover_rect = speed.expand(2.).intersect(painter.clip_rect());
+    if hover_rect.is_positive() {
+        view.interact(hover_rect, Id::new("night-speed"), Sense::hover())
+            .on_hover_text(format!(
+                "{}\u{00d7} speed  [Ctrl+Left / Right]",
+                ui.speed_multiplier()
+            ));
     }
 }
 
-enum ResourceIcon {
+pub(super) enum StatusIcon {
+    Day,
+    Night,
     Ammo,
     Fuel,
     Scrap,
     People,
+    Biomass,
+    Resin,
+    Essence,
+    Nests,
+}
+
+impl StatusIcon {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Day => "DAY",
+            Self::Night => "NIGHT",
+            Self::Ammo => "AMMO",
+            Self::Fuel => "FUEL",
+            Self::Scrap => "SCRAP",
+            Self::People => "SURVIVORS",
+            Self::Biomass => "BIOMASS",
+            Self::Resin => "RESIN",
+            Self::Essence => "ESSENCE",
+            Self::Nests => "NESTS",
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, Modifiers, PointerButton, RawInput};
+    use crate::battle::Job;
+    use egui::{Event, RawInput};
 
     #[test]
-    fn pause_button_toggles_the_night_clock_at_both_layout_widths() {
-        let mut battle = Battle::new("Test".into(), false);
-        battle.start_night();
-        for width in [1360., 700.] {
+    fn hive_and_outpost_share_the_top_left_night_readout() {
+        fn captions(battle: &Battle, names: &[&str]) -> Vec<Pos2> {
             let ctx = egui::Context::default();
-            let mut ui = Interface::default();
-            let mut frame = |events| {
+            let ui = Interface::default();
+            let mut shown = Vec::new();
+            for frame in 0..4 {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
+                        time: Some(f64::from(frame) * 0.15),
+                        ..Default::default()
+                    },
+                    |view| draw(view.ctx(), view.ctx().content_rect(), battle, &ui),
+                );
+                output.textures_delta.clear();
+                shown = names
+                    .iter()
+                    .filter_map(|name| {
+                        output
+                            .shapes
+                            .iter()
+                            .find_map(|clipped| match &clipped.shape {
+                                egui::Shape::Text(text) if text.galley.text() == *name => {
+                                    Some(text.pos)
+                                }
+                                _ => None,
+                            })
+                    })
+                    .collect();
+            }
+            shown
+        }
+
+        let mut outpost = Battle::siege(Side::Outpost);
+        outpost.start_night();
+        let human = captions(
+            &outpost,
+            &["NIGHT", "AMMO", "FUEL", "SCRAP", "SURVIVORS", "ENEMIES"],
+        );
+        let mut hive = Battle::siege(Side::Hive);
+        hive.start_night();
+        let brood = captions(
+            &hive,
+            &["NIGHT", "BIOMASS", "RESIN", "ESSENCE", "NESTS", "BROOD"],
+        );
+        assert_eq!(human.len(), 6);
+        assert_eq!(brood.len(), 6);
+        assert_eq!(brood[0], human[0]);
+        assert!(brood[0].x < 100. && brood[0].y < 70.);
+        assert!(brood.iter().zip(human).all(|(a, b)| a.y == b.y));
+    }
+
+    #[test]
+    fn resource_readouts_keep_their_gap_as_counts_grow() {
+        let labels = ["AMMO", "FUEL", "SCRAP", "SURVIVORS"];
+        for (width, counts, expected_gap) in [
+            (1360., [7, 80, 146, 9], 24.),
+            (760., [7, 80, 146, 9], 24.),
+            (1360., [89_698, 90_026, 88_642, 916], 24.),
+            (
+                760.,
+                [u32::MAX, 4_000_000_000, 3_000_000_000, 2_000_000_000],
+                12.,
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let ui = Interface::default();
+            let mut battle = Battle::new(false);
+            [battle.ammo, battle.fuel, battle.scrap, battle.population] = counts;
+            let frame = || {
                 let mut output = ctx.run_ui(
                     RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 850.))),
-                        events,
                         ..Default::default()
                     },
-                    |view| draw(view.ctx(), view.ctx().content_rect(), &battle, &mut ui),
+                    |view| draw(view.ctx(), view.ctx().content_rect(), &battle, &ui),
                 );
                 output.textures_delta.clear();
-                (ui.paused, ui.game_menu_open)
+                output.shapes
             };
-            frame(vec![]);
-            frame(vec![]);
-            frame(vec![]);
-            let pos = ctx
-                .read_response(Id::new("night-pause"))
-                .unwrap()
-                .rect
-                .center();
-            frame(vec![Event::PointerMoved(pos)]);
-            for expected in [true, false] {
-                let click = |pressed| Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                };
-                frame(vec![click(true)]);
-                assert_eq!(frame(vec![click(false)]), (expected, false));
+            frame();
+            let shapes = frame();
+            let text = |value: &str| {
+                shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == value => Some(text),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing HUD text {value}"))
+            };
+            for (index, (label, count)) in labels.into_iter().zip(counts).enumerate() {
+                let caption = text(label);
+                let value = text(&count.to_string());
+                let right = caption.pos.x + caption.galley.size().x.max(value.galley.size().x);
+                if let Some(next) = labels.get(index + 1) {
+                    let gap = text(next).pos.x - TEXT_OFFSET - right;
+                    assert!((gap - expected_gap).abs() <= 2., "{label} gap: {gap}");
+                }
+                assert!(right <= width - PAD - HUD_SPACE);
             }
         }
+    }
+
+    #[test]
+    fn night_hud_reveals_the_timer_with_speed_and_enemies() {
+        for width in [1360., 760.] {
+            let ctx = egui::Context::default();
+            let mut ui = Interface::default();
+            ui.paused = true;
+            let mut battle = Battle::new(false);
+            let mut time = 0.;
+            let mut frame = |battle: &Battle| {
+                time += 1. / 60.;
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 850.))),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |view| draw(view.ctx(), view.ctx().content_rect(), battle, &ui),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let panel_width = || {
+                ctx.memory(|memory| memory.area_rect(Id::new("outpost-status")).unwrap().width())
+            };
+            frame(&battle);
+            frame(&battle);
+            let day_width = panel_width();
+            battle.start_night();
+            frame(&battle);
+            let opening_width = panel_width();
+            for _ in 0..20 {
+                frame(&battle);
+            }
+            let shapes = frame(&battle);
+
+            let find_text = |label| {
+                shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                    _ => None,
+                })
+            };
+            for label in ["ENEMIES", "SURVIVORS"] {
+                assert!(find_text(label).is_some(), "missing {label}");
+            }
+            for label in ["PAUSED", "UNTIL DAWN"] {
+                assert!(find_text(label).is_none(), "unexpected {label}");
+            }
+            assert!(ctx.read_response(Id::new("night-pause")).is_none());
+            let speed = ctx.read_response(Id::new("night-speed")).unwrap();
+            let enemies = find_text("ENEMIES").unwrap();
+            let enemy_gap = enemies.pos.x - TEXT_OFFSET - speed.rect.shrink(2.).right();
+            assert!(
+                (enemy_gap - READOUT_GAP).abs() <= 1.,
+                "enemy counter gap: {enemy_gap}"
+            );
+            let panel = if width == 1360. {
+                Id::new("outpost-status")
+            } else {
+                Id::new("night-timer")
+            };
+            let panel_right = ctx.memory(|memory| memory.area_rect(panel).unwrap().right());
+            let right_inset = panel_right - enemies.pos.x - enemies.galley.size().x;
+            assert!(
+                right_inset >= 18.,
+                "enemy counter right inset: {right_inset}"
+            );
+            if width == 1360. {
+                assert!(day_width < opening_width && opening_width < panel_width());
+                assert!(speed.rect.center().y < 100.);
+            } else {
+                assert!(speed.rect.center().y > 750.);
+            }
+
+            battle.tick(0.16);
+            assert_eq!(battle.hostiles(), 1);
+            assert!(!battle.can_see(battle.enemies[0].pos));
+            battle.time = battle.duration;
+            let end_shapes = frame(&battle);
+            for (label, frame_shapes) in [("40s", &shapes), ("0s", &end_shapes)] {
+                assert!(
+                    frame_shapes.iter().any(|clipped| matches!(
+                        &clipped.shape,
+                        egui::Shape::Text(text) if text.galley.text() == label
+                            && (text.pos.x + text.galley.size().x / 2. - speed.rect.center().x).abs() <= 1.
+                    )),
+                    "missing centered timer {label}"
+                );
+            }
+            assert!(end_shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(text) if text.galley.text() == "1" && text.pos.x == enemies.pos.x
+            )));
+        }
+    }
+
+    #[test]
+    fn daytime_banners_show_live_dawn_gains_immediately_below_the_readouts() {
+        let ctx = egui::Context::default();
+        let ui = Interface::default();
+        let mut battle = Battle::new(false);
+        let mut time = 0.;
+        let mut frame = |battle: &Battle, events| {
+            time += 1. / 60.;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |view| draw(view.ctx(), view.ctx().content_rect(), battle, &ui),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        frame(&battle, vec![]);
+        frame(&battle, vec![]);
+        let [ammo, fuel, scrap] = battle.production().supplies;
+        for (resource, expected) in [
+            ("AMMO", format!("+{ammo}")),
+            ("FUEL", format!("+{fuel}")),
+            ("SCRAP", format!("+{scrap}")),
+            ("SURVIVORS", "+2–4".to_owned()),
+        ] {
+            let cell = ctx
+                .read_response(Id::new(("dawn-gain", resource)))
+                .unwrap()
+                .rect;
+            let shapes = frame(&battle, vec![Event::PointerMoved(cell.center())]);
+            let gains: Vec<_> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with('+') => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gains.len(), 1, "expected one banner for {resource}");
+            let text = gains[0];
+            assert_eq!(text.galley.text(), expected);
+            assert!(text.pos.y > cell.bottom());
+            assert!(
+                shapes.iter().any(|clipped| matches!(
+                    clipped.shape,
+                    egui::Shape::Path(_) | egui::Shape::LineSegment { .. }
+                ) && {
+                    let icon = clipped.shape.visual_bounding_rect();
+                    icon.top() > cell.bottom() && icon.right() < text.pos.x
+                }),
+                "missing icon next to {resource} gain"
+            );
+        }
+
+        battle.population = 144;
+        assert!(frame(&battle, vec![]).iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.text() == "+2–4"
+        )));
+
+        let ammo_cell = ctx
+            .read_response(Id::new(("dawn-gain", "AMMO")))
+            .unwrap()
+            .rect;
+        frame(&battle, vec![Event::PointerMoved(ammo_cell.center())]);
+        battle.assign(Job::Armory, battle.assigned(Job::Armory) - 1);
+        let new_ammo = battle.production().supplies[0];
+        assert_ne!(ammo, new_ammo);
+        let expected = format!("+{new_ammo}");
+        assert!(frame(&battle, vec![]).iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Text(text) if text.galley.text() == expected
+        )));
+
+        let shows_gain = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().any(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Text(text) if text.galley.text().starts_with('+')
+                )
+            })
+        };
+        assert!(!shows_gain(&frame(&battle, vec![Event::PointerGone])));
+        frame(&battle, vec![Event::PointerMoved(ammo_cell.center())]);
+        battle.start_night();
+        assert!(!shows_gain(&frame(&battle, vec![])));
     }
 }
 
-fn resource(painter: &Painter, left: Pos2, width: f32, icon: ResourceIcon, amount: u32) {
-    let (label, color) = match icon {
-        ResourceIcon::Ammo => ("AMMO", Color32::from_rgb(203, 172, 118)),
-        ResourceIcon::Fuel => ("FUEL", ACCENT),
-        ResourceIcon::Scrap => ("SCRAP", Color32::from_rgb(160, 183, 183)),
-        ResourceIcon::People => ("PEOPLE", Color32::from_rgb(184, 197, 149)),
+pub(super) fn status_icon(painter: &Painter, center: Pos2, icon: &StatusIcon, scale: f32) {
+    let (icon, scale) = match icon {
+        StatusIcon::Day => (Glyph::Sun, 1.28),
+        StatusIcon::Night => (Glyph::Moon, 1.28),
+        StatusIcon::Ammo => (Glyph::Ammo, scale),
+        StatusIcon::Fuel => (Glyph::Fuel, scale),
+        StatusIcon::Scrap => (Glyph::Scrap, scale),
+        StatusIcon::People => (Glyph::Survivors, scale),
+        StatusIcon::Biomass => (Glyph::Biomass, scale),
+        StatusIcon::Resin => (Glyph::Resin, scale),
+        StatusIcon::Essence => (Glyph::Essence, scale),
+        StatusIcon::Nests => (Glyph::Nest, scale),
     };
-    let center = left + vec2(13., 0.);
-    let at = |x, y| center + egui::vec2(x, y);
-    let outline = Stroke::new(1.55, color);
-    let line = |points: &[(f32, f32)]| {
-        painter.add(egui::Shape::line(
-            points.iter().map(|&(x, y)| at(x, y)).collect(),
-            outline,
-        ));
-    };
-    match icon {
-        ResourceIcon::Ammo => {
-            for x in [-5., 2.] {
-                line(&[
-                    (x, 7.),
-                    (x, -3.),
-                    (x + 2., -8.),
-                    (x + 4., -3.),
-                    (x + 4., 7.),
-                    (x, 7.),
-                ]);
-                line(&[(x, 4.), (x + 4., 4.)]);
-            }
-        }
-        ResourceIcon::Fuel => {
-            line(&[
-                (-6., 7.),
-                (-6., -4.),
-                (-2., -8.),
-                (5., -8.),
-                (7., -4.),
-                (7., 7.),
-                (-6., 7.),
-            ]);
-            line(&[(-1., -8.), (-1., -4.), (4., -4.), (4., -8.)]);
-            line(&[(-2., -1.), (4., 4.)]);
-            line(&[(4., -1.), (-2., 4.)]);
-        }
-        ResourceIcon::Scrap => {
-            line(&[
-                (-8., 2.),
-                (-3., -3.),
-                (7., -3.),
-                (2., 2.),
-                (-8., 2.),
-                (-8., 6.),
-                (2., 6.),
-                (7., 1.),
-                (7., -3.),
-            ]);
-            line(&[(-4., -5.), (-1., -8.), (8., -8.), (5., -5.)]);
-        }
-        ResourceIcon::People => {
-            painter.circle_stroke(at(0., -5.), 2.8, outline);
-            painter.circle_filled(at(-6., -1.), 1.65, color);
-            painter.circle_filled(at(6., -1.), 1.65, color);
-            line(&[
-                (-4.5, 7.),
-                (-4.5, 4.),
-                (-2., 1.),
-                (2., 1.),
-                (4.5, 4.),
-                (4.5, 7.),
-            ]);
-            line(&[(-9., 7.), (-9., 4.), (-6., 2.)]);
-            line(&[(9., 7.), (9., 4.), (6., 2.)]);
-        }
-    }
-    readout(
-        painter,
-        left + vec2(30., 0.),
-        width - 34.,
-        label,
-        amount.to_string(),
-        INK,
-    );
+    glyph(painter, center, icon, ACCENT, scale);
 }

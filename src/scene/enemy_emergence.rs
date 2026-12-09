@@ -93,7 +93,7 @@ pub(super) fn draw_settling_ground(p: &mut Painter, art: &Art, fx: &Fx, light: f
     );
 }
 
-fn draw_ground(
+pub(super) fn draw_ground(
     p: &mut Painter,
     art: &Art,
     id: u64,

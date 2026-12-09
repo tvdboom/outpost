@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#161b18">
+  <title>Outpost</title>
+  <link rel="icon" href="./assets/outpost.ico">
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #161b18; }
+    body { color: #e1e4db; font: 16px system-ui, sans-serif; }
+    #field {
+      position: fixed;
+      inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      overflow: hidden;
+    }
+    #outpost { display: block; width: 100% !important; height: 100% !important; touch-action: none; user-select: none; outline: none; }
+    #launch {
+      position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
+      gap: 20px; padding: 18px; text-align: center;
+      background: linear-gradient(#0005, #111b), url("./assets/art/menu.jpg") center / cover, #161b18;
+    }
+    #launch[hidden] { display: none; }
+    #launch img { width: min(320px, 72vw); max-height: 28vh; object-fit: contain; }
+    #launch button {
+      min-width: 180px; min-height: 48px; padding: 0 16px; border: 1px solid #bb9565;
+      border-radius: 6px; background: #4f4632; color: inherit; font: inherit; cursor: pointer;
+    }
+    #launch button:disabled { opacity: .7; cursor: wait; }
+    #launch p { max-width: 36ch; margin: 0; }
+  </style>
+</head>
+<body>
+  <main id="field">
+    <canvas id="outpost" tabindex="0" aria-label="Outpost game"></canvas>
+    <div id="launch">
+      <img src="./assets/art/menu-wordmark.png" alt="Outpost">
+      <button id="play" disabled>Loading…</button>
+      <p id="message" role="status" hidden></p>
+    </div>
+  </main>
+  <script type="module">
+    const launch = document.querySelector("#launch");
+    const play = document.querySelector("#play");
+    const canvas = document.querySelector("#outpost");
+    const message = document.querySelector("#message");
+
+    function unavailable(error) {
+      console.error(error);
+      launch.hidden = false;
+      play.hidden = true;
+      message.hidden = false;
+      message.textContent = "Outpost could not start. Reload the page to try again.";
+    }
+
+    try {
+      const { default: init, play_outpost } = await import("./pkg/outpost.js");
+      await init();
+      play.disabled = false;
+      play.textContent = "Play Outpost";
+      play.addEventListener("click", () => {
+        launch.hidden = true;
+        canvas.focus({ preventScroll: true });
+        try {
+          // Start in the tap handler so the browser can unlock audio.
+          play_outpost();
+        } catch (error) {
+          // Winit starts its browser event loop by unwinding out of main.
+          if (!String(error).includes("Using exceptions for control flow")) unavailable(error);
+        }
+      }, { once: true });
+    } catch (error) {
+      unavailable(error);
+    }
+  </script>
+</body>
+</html>

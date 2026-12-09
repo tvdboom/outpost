@@ -1,8 +1,8 @@
 [package]
-name = "zombo"
+name = "outpost"
 version = "0.1.0"
 edition = "2024"
-description = "Offline zombie siege defense"
+description = "Asymmetric woodland siege with solo and LAN play"
 
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = [
@@ -13,12 +13,26 @@ bevy = { version = "0.19.1", default-features = false, features = [
 ] }
 bevy_egui = { version = "0.42.0", default-features = false, features = ["bevy_ui", "default_fonts", "manage_clipboard", "picking", "render"] }
 bevy_kira_audio = "0.26.0"
+ciborium = "0.2.2"
 fastrand = "2"
+image = { version = "0.25", default-features = false }
 ron = "0.12.2"
 serde = { version = "1", features = ["derive"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = "0.18.0"
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+base64 = "0.22"
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "MediaQueryList", "Navigator", "Storage", "Window"] }
 
 [build-dependencies]
 embed-resource = "3"

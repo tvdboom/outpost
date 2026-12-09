@@ -1,16 +1,13 @@
-use bevy::{app::AppExit, prelude::*};
 use bevy_egui::egui::{
     self, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, RichText, Stroke, StrokeKind,
 };
 
 use crate::{
-    Screen,
     audio::{AudioMode, AudioSettings},
-    battle::Battle,
-    save_ui::{Outcome, SaveBrowser},
+    battle::Phase,
+    mobile,
 };
 
-pub(crate) const TITLE: &str = "Z O M B O";
 const CREATOR_CREDIT: &str = "Created by Mavs";
 const ACTION_WIDTH: f32 = 308.;
 const FORM_WIDTH: f32 = 452.;
@@ -25,191 +22,170 @@ const LABEL: Color32 = Color32::from_rgb(218, 210, 194);
 const MUTED: Color32 = Color32::from_rgb(184, 187, 180);
 
 pub(crate) enum GameMenuAction {
+    Resume,
     Save,
     Settings,
     MainMenu,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-enum Page {
-    #[default]
-    Home,
-    Setup(bool),
+#[derive(Clone, Copy)]
+pub(crate) enum MainMenuAction {
+    SelectSide,
+    #[cfg(not(target_arch = "wasm32"))]
+    Multiplayer,
     Load,
+    #[cfg(target_arch = "wasm32")]
+    LoadAutosave,
+    #[cfg(target_arch = "wasm32")]
+    LoadBrowserSave(usize),
+    Settings,
+    #[cfg(not(target_arch = "wasm32"))]
+    Quit,
 }
 
 #[derive(Default)]
 pub(crate) struct Menu {
-    page: Page,
-    player: String,
-    saves: Option<SaveBrowser>,
     pub audio: AudioSettings,
     pub settings_open: bool,
+    pub autosave: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub has_autosave: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_saves: Vec<crate::save::BrowserSave>,
 }
 
 impl Menu {
-    pub(crate) fn go_home(&mut self) {
-        self.page = Page::Home;
-        self.saves = None;
-    }
-
     pub(crate) fn draw(
-        &mut self,
+        &self,
         ctx: &egui::Context,
         vp: Rect,
         wordmark: Option<(egui::TextureId, egui::Vec2)>,
-        next: &mut NextState<Screen>,
-        commands: &mut Commands,
-        exit: &mut MessageWriter<AppExit>,
-    ) -> bool {
-        egui::Area::new(Id::new("menu-footer"))
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(vp.right_bottom() - egui::vec2(24., 18.))
-            .order(egui::Order::Foreground)
-            .fade_in(false)
-            .interactable(false)
-            .show(ctx, |view| {
-                view.label(RichText::new(CREATOR_CREDIT).size(17.).color(MUTED));
-            });
-        let compact = vp.height() < 660.;
+    ) -> Option<MainMenuAction> {
+        if !mobile::compact(vp) || vp.height() >= 500. {
+            egui::Area::new(Id::new("menu-footer"))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .fixed_pos(vp.right_bottom() - egui::vec2(24., 18.))
+                .order(egui::Order::Foreground)
+                .fade_in(false)
+                .interactable(false)
+                .show(ctx, |view| {
+                    view.label(RichText::new(CREATOR_CREDIT).size(17.).color(MUTED));
+                });
+        }
         let (size, text_size) = navigation_metrics(vp);
-        if self.page == Page::Home {
-            return self.home(ctx, vp, wordmark, size, text_size, exit);
-        }
-
-        let page = self.page;
-        if !self.settings_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.go_home();
-            return true;
-        }
-        if page == Page::Load {
-            return match self
-                .saves
-                .get_or_insert_with(|| SaveBrowser::open(None))
-                .show(ctx, vp, None)
-            {
-                Outcome::Stay => false,
-                Outcome::Back => {
-                    self.go_home();
-                    true
-                }
-                Outcome::Load(battle) => {
-                    self.go_home();
-                    commands.insert_resource(*battle);
-                    next.set(Screen::Loading);
-                    true
-                }
-            };
-        }
-        let heading = match page {
-            Page::Home | Page::Load => unreachable!(),
-            Page::Setup(true) => "Local Practice",
-            Page::Setup(false) => "Single Player",
-        };
-        egui::Area::new(Id::new(("menu-form", page)))
-            .pivot(Align2::CENTER_CENTER)
-            .fixed_pos(vp.center() - egui::vec2(0., 24.))
-            .fade_in(false)
-            .show(ctx, |view| {
-                view.set_width(FORM_WIDTH.min(vp.width() - 40.));
-                apply_style(view);
-                view.vertical_centered(|view| {
-                    view.spacing_mut().item_spacing.y = 0.;
-                    view.heading(RichText::new(heading).size(if compact { 32. } else { 38. }));
-                    view.add_space(28.);
-                    match page {
-                        Page::Home | Page::Load => unreachable!(),
-                        Page::Setup(practice) => {
-                            let (back, start) =
-                                player_setup(view, &mut self.player, practice, size, text_size);
-                            if back {
-                                self.go_home();
-                            } else if start {
-                                commands.insert_resource(Battle::new(
-                                    self.player.trim().to_owned(),
-                                    practice,
-                                ));
-                                next.set(Screen::Loading);
-                            }
-                            back || start
-                        }
-                    }
-                })
-                .inner
-            })
-            .inner
-    }
-
-    fn home(
-        &mut self,
-        ctx: &egui::Context,
-        vp: Rect,
-        wordmark: Option<(egui::TextureId, egui::Vec2)>,
-        size: egui::Vec2,
-        text_size: f32,
-        exit: &mut MessageWriter<AppExit>,
-    ) -> bool {
-        let actions = [
-            ("Single Player", Some(Page::Setup(false))),
-            ("Load Game", Some(Page::Load)),
-            ("Multiplayer", None),
-            ("Local Practice", Some(Page::Setup(true))),
+        let mut actions = vec![
+            ("Single Player", Some(MainMenuAction::SelectSide)),
+            #[cfg(not(target_arch = "wasm32"))]
+            ("Multiplayer", Some(MainMenuAction::Multiplayer)),
+            ("Load Game", Some(MainMenuAction::Load)),
+            ("Settings", Some(MainMenuAction::Settings)),
         ];
+        #[cfg(not(target_arch = "wasm32"))]
+        actions.push(("Quit", Some(MainMenuAction::Quit)));
+        #[cfg(target_arch = "wasm32")]
+        if self.has_autosave {
+            actions.insert(2, ("Load Autosave", Some(MainMenuAction::LoadAutosave)));
+        }
         let gap = navigation_gap(vp);
-        let actions_height = 2. * size.y + gap + (size.y + gap) * actions.len() as f32;
-        let available_top = vp.bottom() - 65. - actions_height;
-        let top = (vp.top() + vp.height() * 0.365).min(available_top);
-
-        let title_area = Rect::from_min_max(
-            vp.left_top() + egui::vec2(0., 16.),
-            Pos2::new(vp.right(), top - 24.),
-        );
-        let title_height = title_area.height().min(vp.height() * 0.21);
-        let title_width = (vp.width() * 0.52).min(620.);
+        let columns = if vp.height() < 500. && vp.width() >= 500. {
+            2
+        } else {
+            1
+        };
+        let rows = actions.len().div_ceil(columns);
+        #[cfg(target_arch = "wasm32")]
+        let rows = rows + usize::from(!self.browser_saves.is_empty());
+        let width = size
+            .x
+            .min((vp.width() - 2. * mobile::INSET - gap * (columns - 1) as f32) / columns as f32);
+        let group_width = width * columns as f32 + gap * (columns - 1) as f32;
+        let height = (size.y + gap) * rows as f32 - gap;
+        let available_top = vp.bottom() - if vp.height() < 500. { 18. } else { 65. } - height;
+        let top = (vp.top() + vp.height() * 0.365)
+            .min(available_top)
+            .max(vp.top() + mobile::INSET);
+        let title_area = Rect::from_min_max(vp.left_top(), Pos2::new(vp.right(), top - 8.));
+        let title_height = title_area.height().min(vp.height() * 0.24);
+        let title_width = (vp.width() * if mobile::compact(vp) { 0.76 } else { 0.52 }).min(620.);
         if title_height > 0. {
             let painter = ctx.layer_painter(egui::LayerId::background());
-            if let Some((texture, source)) = wordmark {
-                let fit = (title_width / source.x).min(title_height / source.y);
-                painter.image(
-                    texture,
-                    Rect::from_center_size(title_area.center(), source * fit),
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                    Color32::WHITE,
-                );
-            } else {
-                painter.text(
-                    title_area.center(),
-                    Align2::CENTER_CENTER,
-                    "ZOMBO",
-                    FontId::proportional((title_height * 0.65).min(title_width * 0.26)),
-                    Color32::from_rgb(231, 179, 118),
-                );
-            }
+            paint_wordmark(
+                &painter,
+                title_area.center(),
+                wordmark,
+                egui::vec2(title_width, title_height),
+            );
         }
 
         egui::Area::new(Id::new("main-actions"))
             .fade_in(false)
-            .fixed_pos(Pos2::new(vp.center().x - size.x / 2., top))
+            .fixed_pos(Pos2::new(vp.center().x - group_width / 2., top))
             .show(ctx, |view| {
-                view.spacing_mut().item_spacing.y = gap;
-                for (title, destination) in actions {
-                    if menu_action(view, title, destination.is_some(), false, size, text_size)
-                        && let Some(page) = destination
-                    {
-                        self.page = page;
-                    }
-                }
-                let settings = menu_action(view, "Settings", true, false, size, text_size);
-                if settings {
-                    self.settings_open = true;
-                }
-                let quit = menu_action(view, "Quit", true, false, size, text_size);
-                if quit {
-                    exit.write(AppExit::Success);
-                }
-                self.page != Page::Home || settings || quit
+                view.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                let output = egui::ScrollArea::vertical()
+                    .max_height(vp.bottom() - top - mobile::INSET)
+                    .show(view, |view| {
+                        let mut action = None;
+                        for row in actions.chunks(columns) {
+                            view.horizontal(|view| {
+                                for &(title, destination) in row {
+                                    if menu_action(
+                                        view,
+                                        title,
+                                        destination.is_some(),
+                                        false,
+                                        egui::vec2(width, size.y),
+                                        text_size,
+                                    ) {
+                                        action = destination;
+                                    }
+                                }
+                            });
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        if !self.browser_saves.is_empty() {
+                            egui::ComboBox::from_id_salt("older-browser-saves")
+                                .selected_text("Older Browser Saves")
+                                .width(group_width)
+                                .show_ui(view, |view| {
+                                    for (index, save) in self.browser_saves.iter().enumerate() {
+                                        if view.button(&save.label).clicked() {
+                                            action = Some(MainMenuAction::LoadBrowserSave(index));
+                                            view.close();
+                                        }
+                                    }
+                                });
+                        }
+                        action
+                    });
+                output.inner
             })
             .inner
+    }
+}
+
+pub(crate) fn paint_wordmark(
+    painter: &egui::Painter,
+    center: Pos2,
+    wordmark: Option<(egui::TextureId, egui::Vec2)>,
+    bounds: egui::Vec2,
+) {
+    if let Some((texture, source)) = wordmark {
+        let fit = (bounds.x / source.x).min(bounds.y / source.y);
+        painter.image(
+            texture,
+            Rect::from_center_size(center, source * fit),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            Color32::WHITE,
+        );
+    } else {
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            "OUTPOST",
+            FontId::proportional((bounds.y * 0.65).min(bounds.x * 0.21)),
+            Color32::from_rgb(231, 179, 118),
+        );
     }
 }
 
@@ -221,18 +197,25 @@ pub(crate) fn overlay(id: &'static str) -> egui::Modal {
         .backdrop_color(Color32::from_black_alpha(155))
 }
 
-pub(crate) fn draw_game_menu(ctx: &egui::Context, vp: Rect) -> Option<GameMenuAction> {
+pub(crate) fn draw_game_menu(
+    ctx: &egui::Context,
+    vp: Rect,
+    touch: bool,
+    phase: Phase,
+) -> Option<GameMenuAction> {
     let (size, text) = navigation_metrics(vp);
     overlay("game-menu")
         .show(ctx, |view| {
             view.spacing_mut().item_spacing.y = navigation_gap(vp);
-            let mut action = None;
-            for (name, destination) in [
-                ("Save Game", GameMenuAction::Save),
-                ("Settings", GameMenuAction::Settings),
-                ("Return to Main Menu", GameMenuAction::MainMenu),
+            let mut action = ((touch || mobile::compact(vp))
+                && menu_action(view, "Resume", true, false, size, text))
+            .then_some(GameMenuAction::Resume);
+            for (name, destination, enabled) in [
+                ("Save Game", GameMenuAction::Save, phase == Phase::Day),
+                ("Settings", GameMenuAction::Settings, true),
+                ("Return to Main Menu", GameMenuAction::MainMenu, true),
             ] {
-                if menu_action(view, name, true, false, size, text) {
+                if menu_action(view, name, enabled, false, size, text) {
                     action = Some(destination);
                 }
             }
@@ -241,88 +224,59 @@ pub(crate) fn draw_game_menu(ctx: &egui::Context, vp: Rect) -> Option<GameMenuAc
         .inner
 }
 
-fn player_setup(
-    ui: &mut egui::Ui,
-    player: &mut String,
-    practice: bool,
-    size: egui::Vec2,
-    text_size: f32,
-) -> (bool, bool) {
-    let response = form_card(
-        ui,
-        "Player name",
-        if practice {
-            "Choose a name for your practice run. Practice has shorter nights and extra starting scrap."
-        } else {
-            "Choose the name displayed during your defense of the outpost."
-        },
-        |ui| {
-            ui.add_sized(
-                [ui.available_width(), CONTROL_HEIGHT],
-                egui::TextEdit::singleline(player)
-                    .id_salt("player-name")
-                    .char_limit(24)
-                    .horizontal_align(egui::Align::Center)
-                    .vertical_align(egui::Align::Center)
-                    .font(FontId::proportional(20.))
-                    .hint_text(RichText::new("Enter player name").size(20.))
-                    .margin(egui::vec2(12., 6.)),
-            )
-        },
-    );
-    let submit = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    let valid_name = !player.trim().is_empty();
-    ui.add_space(24.);
-    let width = ui.available_width();
-    let half = egui::vec2((width - CARD_GAP) / 2., size.y);
-    ui.allocate_ui_with_layout(
-        [width, size.y].into(),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = CARD_GAP;
-            let back = menu_action(ui, "Back", true, false, half, text_size);
-            let start = menu_action(
-                ui,
-                if practice {
-                    "Start Practice"
-                } else {
-                    "Start Game"
-                },
-                valid_name,
-                true,
-                half,
-                text_size,
-            );
-            (back, valid_name && (start || submit))
-        },
-    )
-    .inner
-}
-
-pub(crate) fn draw_settings(
-    ui: &mut egui::Ui,
-    vp: Rect,
-    audio: &mut AudioSettings,
-) -> (bool, bool) {
-    let (size, text_size) = navigation_metrics(vp);
-    ui.set_width(FORM_WIDTH.min(vp.width() - 40.));
+pub(crate) fn draw_settings(ui: &mut egui::Ui, vp: Rect, menu: &mut Menu) -> (bool, bool) {
+    let short = vp.height() < 430.;
+    let compact_cards = vp.height() < 540.;
+    let (size, text_size) = back_button_metrics(vp);
+    let (heading_gap, back_gap) = if short {
+        (4., 4.)
+    } else if mobile::compact(vp) {
+        (14., 14.)
+    } else {
+        (28., 24.)
+    };
+    let heading_size = if short {
+        24.
+    } else if vp.height() < 660. {
+        32.
+    } else {
+        38.
+    };
+    ui.set_width(FORM_WIDTH.min(vp.width() - 2. * mobile::INSET));
+    ui.set_max_height(vp.height() - 2. * mobile::INSET);
     apply_style(ui);
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 0.;
-        let heading_size = if vp.height() < 660. { 32. } else { 38. };
         ui.heading(RichText::new("Settings").size(heading_size));
-        ui.add_space(28.);
-        let feedback = audio_settings(ui, audio);
-        ui.add_space(24.);
+        ui.add_space(heading_gap);
+        let feedback = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .max_height((ui.available_height() - back_gap - size.y).max(0.))
+            .show(ui, |ui| {
+                let audio_feedback = audio_settings(ui, &mut menu.audio, compact_cards);
+                ui.add_space(if compact_cards { 4. } else { CARD_GAP });
+                let autosave_changed = autosave_settings(ui, &mut menu.autosave, compact_cards);
+                audio_feedback || autosave_changed
+            })
+            .inner;
+        ui.add_space(back_gap);
         let back = menu_action(ui, "Back", true, false, size, text_size);
         (back, feedback)
     })
     .inner
 }
 
+pub(crate) fn back_button_metrics(vp: Rect) -> (egui::Vec2, f32) {
+    let (mut size, text_size) = navigation_metrics(vp);
+    if vp.height() < 430. {
+        size.y = 34.;
+    }
+    (size, text_size)
+}
+
 fn navigation_metrics(vp: Rect) -> (egui::Vec2, f32) {
     let (height, text) = if vp.height() < 660. {
-        (43., 19.)
+        (44., 19.)
     } else {
         (55., 23.)
     };
@@ -333,48 +287,44 @@ fn navigation_gap(vp: Rect) -> f32 {
     if vp.height() < 660. { 8. } else { CARD_GAP }
 }
 
-fn audio_settings(ui: &mut egui::Ui, audio: &mut AudioSettings) -> bool {
+fn audio_settings(ui: &mut egui::Ui, audio: &mut AudioSettings, short: bool) -> bool {
+    let gap = if short { 4. } else { CARD_GAP };
     let mode_clicked = form_card(
         ui,
+        short,
         "Audio",
         "Muted silences both channels. Effects plays sound effects only. Music plays music and sound effects.",
         |ui| {
-            let mut clicked = false;
-            ui.horizontal(|ui| {
-                let gap = 8.;
-                ui.spacing_mut().item_spacing.x = gap;
-                let width = (ui.available_width() - 2. * gap) / 3.;
-                for (mode, title) in [
+            if let Some(mode) = settings_options(
+                ui,
+                short,
+                audio.mode(),
+                &[
                     (AudioMode::Muted, "Muted"),
                     (AudioMode::Effects, "Effects"),
                     (AudioMode::Music, "Music"),
-                ] {
-                    let selected = audio.mode() == mode;
-                    let response =
-                        button_surface(ui, egui::vec2(width, CONTROL_HEIGHT), true, selected);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, title)
-                    });
-                    paint_mode_label(ui, response.rect, mode, title);
-                    if response.clicked() {
-                        audio.set_mode(mode);
-                        clicked = true;
-                    }
-                }
-            });
-            clicked
+                ],
+                paint_audio_icon,
+            ) {
+                audio.set_mode(mode);
+                true
+            } else {
+                false
+            }
         },
     );
-    ui.add_space(CARD_GAP);
+    ui.add_space(gap);
     let effects_changed = volume_card(
         ui,
+        short,
         "Sound volume",
         "Adjusts menu clicks and battlefield sound effects.",
         &mut audio.effects,
     );
-    ui.add_space(CARD_GAP);
+    ui.add_space(gap);
     volume_card(
         ui,
+        short,
         "Music volume",
         "Adjusts the background music in the menu and during gameplay.",
         &mut audio.music,
@@ -382,18 +332,79 @@ fn audio_settings(ui: &mut egui::Ui, audio: &mut AudioSettings) -> bool {
     mode_clicked || effects_changed
 }
 
-fn volume_card(ui: &mut egui::Ui, title: &str, help: &str, volume: &mut f32) -> bool {
-    form_card(ui, title, help, |ui| {
+fn autosave_settings(ui: &mut egui::Ui, enabled: &mut bool, short: bool) -> bool {
+    let choice = form_card(
+        ui,
+        short,
+        "Autosave",
+        "Save automatically at the start of each day.",
+        |ui| {
+            settings_options(
+                ui,
+                short,
+                *enabled,
+                &[(true, "Enabled"), (false, "Disabled")],
+                paint_autosave_icon,
+            )
+        },
+    );
+    if let Some(choice) = choice {
+        return std::mem::replace(enabled, choice) != choice;
+    }
+    false
+}
+
+fn settings_options<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    short: bool,
+    current: T,
+    options: &[(T, &str)],
+    paint_icon: impl Fn(&egui::Painter, Pos2, T),
+) -> Option<T> {
+    ui.horizontal(|ui| {
+        let gap = 8.;
+        ui.spacing_mut().item_spacing.x = gap;
+        let count = options.len() as f32;
+        let width = (ui.available_width() - (count - 1.) * gap) / count;
+        let height = if short { 28. } else { CONTROL_HEIGHT };
+        let mut choice = None;
+        for &(value, title) in options {
+            let selected = current == value;
+            let response = button_surface(ui, egui::vec2(width, height), true, selected);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, title)
+            });
+            let painter = ui.painter();
+            let text_size = if width < 90. { 16. } else { 20. };
+            let color = Color32::WHITE;
+            let label =
+                painter.layout_no_wrap(title.to_owned(), FontId::proportional(text_size), color);
+            let origin = response.rect.center() - egui::vec2((label.size().x + 23.) / 2. - 8., 0.);
+            paint_icon(painter, origin, value);
+            painter.galley(origin + egui::vec2(15., -label.size().y / 2.), label, color);
+            if response.clicked() {
+                choice = Some(value);
+            }
+        }
+        choice
+    })
+    .inner
+}
+
+fn volume_card(ui: &mut egui::Ui, short: bool, title: &str, help: &str, volume: &mut f32) -> bool {
+    form_card(ui, short, title, help, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = ui.available_width() - 60.;
             ui.spacing_mut().slider_rail_height = 6.;
-            ui.spacing_mut().interact_size.y = 26.;
-            let response = ui.add(
-                egui::Slider::new(volume, 0.0..=1.0)
-                    .step_by(0.01)
-                    .show_value(false)
-                    .trailing_fill(true),
-            );
+            ui.spacing_mut().interact_size.y = if short { 24. } else { 26. };
+            let response = ui
+                .add(
+                    egui::Slider::new(volume, 0.0..=1.0)
+                        .step_by(0.01)
+                        .show_value(false)
+                        .trailing_fill(true),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             response.widget_info(|| egui::WidgetInfo::slider(true, (*volume).into(), title));
             ui.label(
                 RichText::new(format!("{:.0}%", *volume * 100.))
@@ -408,6 +419,7 @@ fn volume_card(ui: &mut egui::Ui, title: &str, help: &str, volume: &mut f32) -> 
 
 fn form_card<R>(
     ui: &mut egui::Ui,
+    short: bool,
     label: &str,
     help: &str,
     content: impl FnOnce(&mut egui::Ui) -> R,
@@ -416,7 +428,7 @@ fn form_card<R>(
         .fill(Color32::from_rgba_unmultiplied(25, 27, 25, 246))
         .stroke(Stroke::new(1., BORDER))
         .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(18, 12));
+        .inner_margin(egui::Margin::symmetric(18, if short { 4 } else { 12 }));
     let width = ui.available_width() - frame.total_margin().sum().x;
     frame
         .show(ui, |ui| {
@@ -434,7 +446,7 @@ fn form_card<R>(
                     });
                 });
             });
-            ui.add_space(12.);
+            ui.add_space(if short { 2. } else { 12. });
             content(ui)
         })
         .inner
@@ -531,7 +543,7 @@ fn button_surface(
     }
 }
 
-fn menu_action(
+pub(crate) fn menu_action(
     ui: &mut egui::Ui,
     title: &str,
     enabled: bool,
@@ -556,11 +568,8 @@ fn menu_action(
     response.clicked()
 }
 
-fn paint_mode_label(ui: &egui::Ui, rect: Rect, mode: AudioMode, title: &str) {
-    let painter = ui.painter();
+fn paint_audio_icon(painter: &egui::Painter, origin: Pos2, mode: AudioMode) {
     let color = Color32::WHITE;
-    let label = painter.layout_no_wrap(title.to_owned(), FontId::proportional(20.), color);
-    let origin = rect.center() - egui::vec2((label.size().x + 23.) / 2. - 8., 0.);
     let p = |x, y| origin + egui::vec2(x, y);
     let stroke = Stroke::new(1.6, color);
     match mode {
@@ -595,7 +604,20 @@ fn paint_mode_label(ui: &egui::Ui, rect: Rect, mode: AudioMode, title: &str) {
             }
         }
     }
-    painter.galley(origin + egui::vec2(15., -label.size().y / 2.), label, color);
+}
+
+fn paint_autosave_icon(painter: &egui::Painter, origin: Pos2, enabled: bool) {
+    let p = |x, y| origin + egui::vec2(x, y);
+    let stroke = Stroke::new(1.6, Color32::WHITE);
+    if enabled {
+        painter.add(egui::Shape::line(
+            vec![p(-5., 0.), p(-1., 4.), p(7., -4.)],
+            stroke,
+        ));
+    } else {
+        painter.line_segment([p(-3., -4.), p(5., 4.)], stroke);
+        painter.line_segment([p(-3., 4.), p(5., -4.)], stroke);
+    }
 }
 
 #[cfg(test)]
@@ -604,10 +626,103 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
+    fn settings_controls_and_back_are_clickable() {
+        for (width, height) in [
+            (783., 558.),
+            (1360., 850.),
+            (390., 740.),
+            (615., 464.),
+            (640., 430.),
+            (300., 280.),
+        ] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height));
+            let mut menu = Menu::default();
+            let mut frame = |events| {
+                let mut close = false;
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        events,
+                        ..Default::default()
+                    },
+                    |view| {
+                        close = overlay("settings-panel")
+                            .show(view.ctx(), |ui| draw_settings(ui, vp, &mut menu))
+                            .inner
+                            .0;
+                    },
+                );
+                output.textures_delta.clear();
+                (output, close, menu.autosave)
+            };
+
+            frame(vec![]);
+            let (mut output, _, _) = frame(vec![]);
+            let visible_label = |output: &egui::FullOutput, label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let rect = text.visual_bounding_rect();
+                            clipped
+                                .clip_rect
+                                .intersect(vp)
+                                .contains_rect(rect)
+                                .then_some(rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{label} is clipped at {width} x {height}"))
+            };
+            for label in [
+                "Settings", "Muted", "Effects", "Music", "58%", "65%", "Back",
+            ] {
+                visible_label(&output, label);
+            }
+            if height == 280. {
+                frame(vec![
+                    Event::PointerMoved(vp.center()),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -600.),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                output = frame(vec![]).0;
+            }
+            visible_label(&output, "AUTOSAVE");
+            let click = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for (label, enabled) in [("Enabled", true), ("Disabled", false)] {
+                let pos = visible_label(&output, label).center();
+                frame(vec![Event::PointerMoved(pos), click(pos, true)]);
+                assert_eq!(
+                    frame(vec![click(pos, false)]).2,
+                    enabled,
+                    "{label} at {width} x {height}"
+                );
+            }
+            let pos = visible_label(&output, "Back").center();
+            frame(vec![Event::PointerMoved(pos), click(pos, true)]);
+            assert!(
+                frame(vec![click(pos, false)]).1,
+                "Back at {width} x {height}"
+            );
+        }
+    }
+
+    #[test]
     fn game_menu_actions_use_a_centered_stack() {
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 850.));
-        let frame = |events| {
+        let frame = |events, phase| {
             let mut action = None;
             let mut output = ctx.run_ui(
                 RawInput {
@@ -615,13 +730,13 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |view| action = draw_game_menu(view.ctx(), vp),
+                |view| action = draw_game_menu(view.ctx(), vp, false, phase),
             );
             output.textures_delta.clear();
             action
         };
-        frame(vec![]);
-        frame(vec![]);
+        frame(vec![], Phase::Day);
+        frame(vec![], Phase::Day);
         let (size, _) = navigation_metrics(vp);
         for index in -1..=1 {
             let pos = vp.center() + egui::vec2(0., index as f32 * (size.y + navigation_gap(vp)));
@@ -631,13 +746,23 @@ mod tests {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            frame(vec![Event::PointerMoved(pos), click(true)]);
+            frame(vec![Event::PointerMoved(pos), click(true)], Phase::Day);
             assert!(matches!(
-                (index, frame(vec![click(false)])),
+                (index, frame(vec![click(false)], Phase::Day)),
                 (-1, Some(GameMenuAction::Save))
                     | (0, Some(GameMenuAction::Settings))
                     | (1, Some(GameMenuAction::MainMenu))
             ));
         }
+
+        let pos = vp.center() - egui::vec2(0., size.y + navigation_gap(vp));
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), click(true)], Phase::Night);
+        assert!(frame(vec![click(false)], Phase::Night).is_none());
     }
 }

@@ -1,9 +1,11 @@
 use bevy::prelude::*;
 
-use super::{MOAT_INNER, MOAT_OUTER};
+use super::{FORT_SCALE, MOAT_INNER, MOAT_OUTER};
 
-// The original clearing is blended over the wider terrain. Its baked-in
-// woodland, wrecks and old fence are left outside the four approach lanes.
+mod navigation;
+pub(super) use navigation::Navigation;
+
+// The original clearing is blended over the wider terrain.
 pub(crate) const CLEARING_HALF: f32 = 800.;
 pub(crate) const CLEARING_CENTER: Vec2 = Vec2::new(0., -40.);
 
@@ -27,7 +29,7 @@ impl Prop {
     const fn new(kind: PropKind, x: f32, y: f32, width: f32, radius: f32, angle: f32) -> Self {
         Self {
             kind,
-            pos: Vec2::new(x, y),
+            pos: Vec2::new(x * FORT_SCALE, y * FORT_SCALE),
             width,
             radius,
             angle,
@@ -89,8 +91,59 @@ pub(crate) fn props(hidden: u64) -> impl Iterator<Item = (usize, &'static Prop)>
         .filter(move |(index, _)| hidden & (1 << index) == 0)
 }
 
-pub(super) fn overlaps(hidden: u64, pos: Vec2, clearance: f32) -> bool {
-    props(hidden).any(|(_, prop)| prop.overlaps(pos, clearance))
+// Ground footprints for the old fence, wrecks, and trees painted into the clearing.
+// The fence corners use overlapping circles to cover the continuous rails.
+const CLEARING_OBSTACLES: &[(f32, f32, f32)] = &[
+    (-715., 363., 53.),
+    (-656., 409., 48.),
+    (-615., 470., 48.),
+    (-555., 515., 49.),
+    (-504., 552., 44.),
+    (-447., 588., 57.),
+    (-366., 619., 53.),
+    (-681., 613., 101.),
+    (-530., 679., 77.),
+    (292., 589., 46.),
+    (365., 623., 52.),
+    (439., 576., 54.),
+    (510., 534., 47.),
+    (572., 476., 53.),
+    (627., 412., 47.),
+    (672., 342., 49.),
+    (647., 555., 89.),
+    (562., 637., 86.),
+    (-715., -364., 54.),
+    (-672., -438., 52.),
+    (-643., -503., 56.),
+    (-588., -559., 53.),
+    (-519., -594., 43.),
+    (-464., -629., 74.),
+    (-592., -655., 70.),
+    (-702., -629., 83.),
+    (-318., -674., 45.),
+    (679., -304., 58.),
+    (654., -402., 52.),
+    (621., -474., 49.),
+    (651., -541., 52.),
+    (655., -630., 76.),
+    (496., -660., 77.),
+    (360., -723., 61.),
+];
+
+fn footprints(hidden: u64) -> impl Iterator<Item = (Vec2, f32)> {
+    props(hidden)
+        .filter(|(_, prop)| prop.radius > 0.)
+        .map(|(_, prop)| (prop.pos, prop.radius))
+        .chain(
+            CLEARING_OBSTACLES
+                .iter()
+                .map(|&(x, y, radius)| (Vec2::new(x, y), radius)),
+        )
+}
+
+pub(crate) fn overlaps(hidden: u64, pos: Vec2, clearance: f32) -> bool {
+    footprints(hidden)
+        .any(|(center, radius)| pos.distance_squared(center) < (radius + clearance).powi(2))
 }
 
 pub(super) fn hide_at(hidden: u64, pos: Vec2, clearance: f32) -> u64 {
@@ -115,21 +168,20 @@ fn first_hit(
     direction: Vec2,
     reach: f32,
     clearance: f32,
-) -> Option<(f32, &'static Prop)> {
-    props(hidden)
-        .filter(|(_, prop)| prop.radius > 0.)
-        .filter_map(|(_, prop)| {
-            let offset = prop.pos - origin;
+) -> Option<(f32, Vec2, f32)> {
+    footprints(hidden)
+        .filter_map(|(center, radius)| {
+            let offset = center - origin;
             let along = offset.dot(direction);
             let across = offset.perp_dot(direction);
-            let radius = prop.radius + clearance;
-            if along <= 0. || across.abs() >= radius {
+            let radius = radius + clearance;
+            if along <= 0. || along - radius >= reach || across.abs() >= radius {
                 return None;
             }
             let entry = (along - (radius * radius - across * across).sqrt()).max(0.);
-            (entry < reach).then_some((entry, prop))
+            (entry < reach).then_some((entry, offset, radius))
         })
-        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 pub(super) fn walk_step(
@@ -139,39 +191,41 @@ pub(super) fn walk_step(
     budget: f32,
     clearance: f32,
 ) -> Vec2 {
-    // A save from before scenery was added can start inside a new footprint.
-    // Step out on the nearest side before resuming the route.
-    if let Some((_, prop)) = props(hidden).find(|(_, prop)| prop.overlaps(origin, clearance)) {
-        let outward = (origin - prop.pos).try_normalize().unwrap_or(Vec2::X);
+    // Older saves can have enemies standing inside footprints added later.
+    if let Some((center, _)) = footprints(hidden)
+        .find(|&(center, radius)| origin.distance_squared(center) < (radius + clearance).powi(2))
+    {
+        let outward = (origin - center).try_normalize().unwrap_or(Vec2::X);
         return outward * budget;
     }
 
     let delta = target - origin;
     let distance = delta.length();
-    let mut direction = delta.normalize_or_zero();
-    let mut step = budget.min(distance);
-    if let Some((_, prop)) = first_hit(
-        hidden,
-        origin,
-        direction,
-        (budget + 42.).min(distance),
-        clearance + 3.,
-    ) {
-        let center = prop.pos - origin;
-        // Take the tangent on the same side as the direct route, with a little
-        // extra room to keep the feet clear while the sprite turns.
-        let side = center.perp_dot(direction).signum();
-        let tangent = ((prop.radius + clearance + 5.) / center.length())
-            .min(1.)
-            .asin();
-        direction = center
-            .normalize()
-            .rotate(Vec2::from_angle(side * (tangent + 0.03)));
-        if let Some((entry, _)) = first_hit(hidden, origin, direction, step, clearance) {
-            step = (entry - 0.01).max(0.);
+    let step = budget.min(distance);
+    if step <= 0. {
+        return Vec2::ZERO;
+    }
+    let direction = delta / distance;
+    let lookahead = (budget + 42.).min(distance);
+    let Some((_, center, radius)) = first_hit(hidden, origin, direction, lookahead, clearance + 3.)
+    else {
+        return direction * step;
+    };
+
+    let side = center.perp_dot(direction).signum();
+    let tangent = (radius / center.length()).min(1.).asin() + 0.04;
+    let toward_center = center.normalize();
+    // Try the closer tangent first and check it against every obstacle in the step.
+    for sign in [side, -side] {
+        let detour = toward_center.rotate(Vec2::from_angle(sign * tangent));
+        if first_hit(hidden, origin, detour, step, clearance).is_none() {
+            return detour * step;
         }
     }
-    direction * step
+
+    let (entry, _, _) =
+        first_hit(hidden, origin, direction, step, clearance).unwrap_or((step, Vec2::ZERO, 0.));
+    direction * (entry - 0.02).max(0.)
 }
 
 #[cfg(test)]
@@ -214,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_legacy_trap_keeps_its_ground_clear() {
-        let pos = Vec2::new(124., 583.);
+        let pos = Vec2::new(124., 583.) * FORT_SCALE;
         assert!(overlaps(0, pos, 24.));
         assert!(!overlaps(hide_at(0, pos, 24.), pos, 24.));
     }

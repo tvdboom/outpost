@@ -8,21 +8,51 @@ use std::time::Duration;
 use crate::{
     Screen,
     assets::{Art, Covers},
-    battle::{Battle, Gun, Phase, Sound},
-    interface::Interface,
+    battle::{Battle, Gun, Phase, Resupply, Sound},
+    interface::{Interface, PHASE_TRANSITION},
 };
 
+const MAX_EFFECT_VOICES: usize = 24;
+const MAX_BATTLE_VOICES: usize = 16;
+const MAX_VOICES_PER_EFFECT: usize = 5;
+const BATTLE_HEADROOM_DB: f32 = 6.;
+
 #[derive(Resource)]
-pub(crate) struct Music;
+pub(crate) struct DayMusic;
+
+#[derive(Resource)]
+pub(crate) struct NightMusic;
+
+#[derive(Resource)]
+pub(crate) struct PhaseCue;
+
+#[derive(Default)]
+pub(crate) struct MusicPlayback {
+    day_instance: Option<Handle<AudioInstance>>,
+    night_instance: Option<Handle<AudioInstance>>,
+    last_gain: Option<f32>,
+    last_phase: Option<Phase>,
+    last_cue_gain: Option<f32>,
+    phase_crossfade: bool,
+}
 
 #[derive(Default, Resource)]
-pub(crate) struct EffectsPlayback(Vec<(Handle<AudioInstance>, f32)>);
+pub(crate) struct EffectsPlayback {
+    voices: Vec<EffectVoice>,
+}
+
+struct EffectVoice {
+    source: AssetId<AudioSource>,
+    instance: Handle<AudioInstance>,
+    base: f32,
+    applied_gain: f32,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AudioMode {
     Muted,
-    Effects,
     #[default]
+    Effects,
     Music,
 }
 
@@ -37,8 +67,8 @@ pub(crate) struct AudioSettings {
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
-            mode: AudioMode::Music,
-            unmuted_mode: AudioMode::Music,
+            mode: AudioMode::default(),
+            unmuted_mode: AudioMode::default(),
             master: 1.,
             effects: 0.58,
             music: 0.65,
@@ -113,14 +143,32 @@ impl EffectsPlayback {
         level: f32,
         rate: f64,
     ) {
-        if level > 0. {
-            let handle = audio
-                .play(source.clone())
-                .with_volume(gain(base, level))
-                .with_playback_rate(rate)
-                .handle();
-            self.0.push((handle, base));
+        if level <= 0. || self.voices.len() >= MAX_EFFECT_VOICES {
+            return;
         }
+        let copies = self
+            .voices
+            .iter()
+            .filter(|voice| voice.source == source.id())
+            .count();
+        if copies >= MAX_VOICES_PER_EFFECT {
+            return;
+        }
+
+        // Soften additional copies of a clip as they stack up.
+        let base = base - 10. * ((copies + 1) as f32).log10();
+        let applied_gain = gain(base, level);
+        let instance = audio
+            .play(source.clone())
+            .with_volume(applied_gain)
+            .with_playback_rate(rate)
+            .handle();
+        self.voices.push(EffectVoice {
+            source: source.id(),
+            instance,
+            base,
+            applied_gain,
+        });
     }
 
     pub(crate) fn menu_click(&mut self, settings: &AudioSettings, covers: &Covers, audio: &Audio) {
@@ -134,7 +182,7 @@ impl EffectsPlayback {
     }
 
     pub(crate) fn defeat(&mut self, settings: &AudioSettings, art: &Art, audio: &Audio) {
-        self.play(audio, &art.defeat, -4., settings.effects_level(), 1.);
+        self.play(audio, &art.defeat, -2., settings.effects_level(), 1.);
     }
 
     pub(crate) fn expedition(
@@ -151,71 +199,162 @@ impl EffectsPlayback {
         };
         self.play(audio, source, -3., settings.effects_level(), 1.);
     }
+
+    pub(crate) fn expedition_return(&mut self, settings: &AudioSettings, art: &Art, audio: &Audio) {
+        self.play(
+            audio,
+            &art.expedition_return,
+            -6.,
+            settings.effects_level(),
+            1.,
+        );
+    }
 }
 
 pub(crate) fn update_effects_volume(
     ui: Res<Interface>,
+    audio: Res<Audio>,
     mut effects: ResMut<EffectsPlayback>,
     mut instances: ResMut<Assets<AudioInstance>>,
-    mut last_level: Local<f32>,
 ) {
     let level = ui.menu.audio.effects_level();
-    effects.0.retain(|(handle, base)| {
-        if !instances
-            .get(handle)
-            .is_some_and(|instance| instance.state() != PlaybackState::Stopped)
-        {
+    effects.voices.retain_mut(|voice| {
+        let Some(mut instance) = instances.get_mut(&voice.instance) else {
+            // Commands awaiting a loaded asset still occupy a voice slot.
+            return audio.state(&voice.instance) == PlaybackState::Queued;
+        };
+        if instance.state() == PlaybackState::Stopped {
             return false;
         }
-        if *last_level != level
-            && let Some(mut instance) = instances.get_mut(handle)
-        {
-            instance.set_decibels(gain(*base, level), AudioTween::default());
+        let target_gain = gain(voice.base, level);
+        if voice.applied_gain != target_gain {
+            instance.set_decibels(target_gain, AudioTween::default());
+            voice.applied_gain = target_gain;
         }
         true
     });
-    *last_level = level;
 }
 
 pub(crate) fn update_music(
     screen: Res<State<Screen>>,
-    battle: Option<Res<Battle>>,
     covers: Res<Covers>,
+    art: Option<Res<Art>>,
     ui: Res<Interface>,
-    music: Res<AudioChannel<Music>>,
-    mut playing: Local<Option<AssetId<AudioSource>>>,
-    mut last_gain: Local<Option<f32>>,
+    day_music: Res<AudioChannel<DayMusic>>,
+    night_music: Res<AudioChannel<NightMusic>>,
+    phase_cue: Res<AudioChannel<PhaseCue>>,
+    sources: Res<Assets<AudioSource>>,
+    mut instances: ResMut<Assets<AudioInstance>>,
+    mut playback: Local<MusicPlayback>,
 ) {
-    let phase = battle.as_deref().map(|battle| battle.phase);
-    let track = match (screen.get(), phase) {
-        (Screen::Menu, _) | (Screen::Playing, Some(Phase::Day)) => Some(&covers.menu_music),
-        (Screen::Playing, Some(Phase::Night)) => Some(&covers.night_music),
-        (Screen::Loading, _) | (Screen::Playing, Some(Phase::Lost) | None) => None,
+    let phase = if *screen.get() == Screen::Playing {
+        ui.presented_phase()
+    } else {
+        None
     };
-    let gain = ui.menu.audio.music_gain();
-    let track_id = track.map(Handle::id);
-    if *playing != track_id {
-        let fade = Duration::from_millis(700);
-        // Ease the decibel ramps so both tracks stay audible through the crossfade.
-        if playing.is_some() {
-            music
-                .stop()
-                .fade_out(AudioTween::new(fade, AudioEasing::InPowi(4)));
+    let day = *screen.get() == Screen::Menu || phase == Some(Phase::Day);
+    let night = phase == Some(Phase::Night);
+    let cue = art
+        .as_deref()
+        .and_then(|art| match (playback.last_phase, phase) {
+            (Some(Phase::Day), Some(Phase::Night)) => Some(&art.dusk_cue),
+            (Some(Phase::Night), Some(Phase::Day)) => Some(&art.dawn_cue),
+            _ => None,
+        });
+    let cue_gain = gain(-5., ui.menu.audio.effects_level());
+    if playback.last_cue_gain != Some(cue_gain) {
+        phase_cue.set_volume(cue_gain);
+        playback.last_cue_gain = Some(cue_gain);
+    }
+    if playback.last_phase != phase {
+        phase_cue
+            .stop()
+            .fade_out(AudioTween::linear(Duration::from_millis(100)));
+        if let Some(cue) = cue {
+            phase_cue.play(cue.clone());
         }
-        if let Some(track) = track {
-            music
+        playback.phase_crossfade = cue.is_some();
+        playback.last_phase = phase;
+    }
+
+    let gain = ui.menu.audio.music_gain();
+    if playback.last_gain != Some(gain) {
+        let tween = AudioTween::linear(Duration::from_millis(90));
+        day_music.set_volume(gain).fade_in(tween.clone());
+        night_music.set_volume(gain).fade_in(tween);
+        playback.last_gain = Some(gain);
+    }
+    let crossfade = if playback.phase_crossfade {
+        PHASE_TRANSITION
+    } else {
+        Duration::from_millis(700)
+    };
+    let night_fade_out = if phase == Some(Phase::Lost) {
+        Duration::from_millis(160)
+    } else {
+        crossfade
+    };
+    update_music_track(
+        &day_music,
+        sources
+            .contains(&covers.menu_music)
+            .then_some(&covers.menu_music),
+        day,
+        &mut playback.day_instance,
+        &mut instances,
+        (crossfade, crossfade),
+    );
+    update_music_track(
+        &night_music,
+        sources
+            .contains(&covers.night_music)
+            .then_some(&covers.night_music),
+        night,
+        &mut playback.night_instance,
+        &mut instances,
+        (crossfade, night_fade_out),
+    );
+}
+
+fn update_music_track<T: Resource>(
+    channel: &AudioChannel<T>,
+    track: Option<&Handle<AudioSource>>,
+    active: bool,
+    handle: &mut Option<Handle<AudioInstance>>,
+    instances: &mut Assets<AudioInstance>,
+    (fade_in, fade_out): (Duration, Duration),
+) {
+    // Ease the decibel ramps so both tracks stay audible through the crossfade.
+    let fade_in = AudioTween::new(fade_in, AudioEasing::OutPowi(4));
+    if let Some(mut instance) = handle.as_ref().and_then(|handle| instances.get_mut(handle))
+        && let state = instance.state()
+        && state != PlaybackState::Stopped
+    {
+        match (active, state) {
+            (true, PlaybackState::Paused { .. } | PlaybackState::Pausing { .. }) => {
+                instance.resume(fade_in);
+            }
+            (false, PlaybackState::Playing { .. } | PlaybackState::Resuming { .. }) => {
+                instance.pause(AudioTween::new(fade_out, AudioEasing::InPowi(4)));
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    if active
+        && let Some(track) = track
+        && handle
+            .as_ref()
+            .is_none_or(|handle| channel.state(handle) == PlaybackState::Stopped)
+    {
+        *handle = Some(
+            channel
                 .play(track.clone())
                 .looped()
-                .with_volume(gain)
-                .fade_in(AudioTween::new(fade, AudioEasing::OutPowi(4)));
-        }
-        *playing = track_id;
-    }
-    if *last_gain != Some(gain) {
-        music
-            .set_volume(gain)
-            .fade_in(AudioTween::linear(Duration::from_millis(90)));
-        *last_gain = Some(gain);
+                .fade_in(fade_in)
+                .handle(),
+        );
     }
 }
 
@@ -227,13 +366,37 @@ pub(crate) fn play_battle_sounds(
     mut effects: ResMut<EffectsPlayback>,
 ) {
     let level = ui.menu.audio.effects_level();
-    for event in battle.sounds.drain(..).take(6) {
+    let sounds = battle.sounds.drain(..);
+    if level <= 0. {
+        return;
+    }
+    for event in sounds {
         let (source, base, rate) = match event {
+            Sound::Construction(construction) => {
+                effects.play(
+                    &audio,
+                    art.construction.source(construction),
+                    -7.,
+                    level,
+                    1.,
+                );
+                continue;
+            }
+            Sound::Resupply(supply) => {
+                let source = match supply {
+                    Resupply::Ammo => &art.resupply_ammo,
+                    Resupply::Fuel => &art.resupply_fuel,
+                };
+                effects.play(&audio, source, -5., level, 1.);
+                continue;
+            }
+            // Leave room for purchase and menu cues during heavy combat.
+            _ if effects.voices.len() >= MAX_BATTLE_VOICES => continue,
             Sound::Fire(gun) => {
                 let base = match gun {
-                    Gun::MachineGun | Gun::Flak => -10.,
+                    Gun::MachineGun | Gun::HeavyMachineGun => -10.,
                     Gun::Cannon | Gun::Mortar | Gun::Missile => -8.,
-                    Gun::Rotary => -12.,
+                    Gun::Turret => -12.,
                     Gun::Flamethrower => -9.,
                     Gun::Artillery => -7.,
                 };
@@ -245,6 +408,63 @@ pub(crate) fn play_battle_sounds(
             }
             Sound::Blast => (&art.explosion, 20. * 0.32_f32.log10(), 1.),
         };
-        effects.play(&audio, source, base, level, rate);
+        effects.play(&audio, source, base - BATTLE_HEADROOM_DB, level, rate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn rapid_bazooka_launches_and_impacts_stay_within_their_voice_limits() {
+        let mut world = World::new();
+        world.init_resource::<Interface>();
+        world.init_resource::<Audio>();
+        world.init_resource::<Assets<AudioInstance>>();
+        world.init_resource::<EffectsPlayback>();
+        let sources = Assets::<AudioSource>::default();
+        let launch = sources.reserve_handle();
+        let impact = sources.reserve_handle();
+
+        for _ in 0..10 {
+            world.resource_scope(|world, mut effects: Mut<EffectsPlayback>| {
+                let audio = world.resource::<Audio>();
+                for _ in 0..10 {
+                    effects.play(audio, &launch, -14., 1., 1.);
+                    effects.play(audio, &impact, -16., 1., 1.);
+                }
+            });
+            world.run_system_once(update_effects_volume).unwrap();
+        }
+
+        let effects = world.resource::<EffectsPlayback>();
+        let audio = world.resource::<Audio>();
+        for source in [launch, impact] {
+            let voices: Vec<_> = effects
+                .voices
+                .iter()
+                .filter(|voice| voice.source == source.id())
+                .collect();
+            assert_eq!(voices.len(), 5);
+            assert!(voices.windows(2).all(|pair| pair[0].base > pair[1].base));
+            assert!(
+                voices
+                    .iter()
+                    .all(|voice| audio.state(&voice.instance) == PlaybackState::Queued)
+            );
+        }
+    }
+
+    #[test]
+    fn distinct_effects_share_a_voice_limit() {
+        let audio = Audio::default();
+        let sources = Assets::<AudioSource>::default();
+        let mut effects = EffectsPlayback::default();
+        for _ in 0..100 {
+            effects.play(&audio, &sources.reserve_handle(), -10., 1., 1.);
+        }
+        assert_eq!(effects.voices.len(), MAX_EFFECT_VOICES);
     }
 }

@@ -1,8 +1,11 @@
+use crate::battle::orders::FortOrder;
+mod brood;
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
     input::{ButtonState, mouse::MouseScrollUnit},
     prelude::*,
+    time::Real,
     window::{
         CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow, SystemCursorIcon, WindowEvent,
         WindowFocused,
@@ -13,21 +16,31 @@ use bevy_egui::{EguiContexts, egui};
 use crate::{
     assets::{Art, UnitArt},
     battle::{
-        ATTACK_IMPACT, Battle, DeathOrigin, Enemy, EnemyState, FIELD, FORT, FxKind, GuardInput,
-        Gun, HIT_TIME, HOME, Kind, LAND_HALF, Material, Phase, WALL_COLLAPSE_TIME, WALL_SIDES,
-        WallEquipment,
+        ATTACK_IMPACT, Battle, DeathOrigin, Enemy, EnemyLeap, EnemyState, FIELD, FORT, FORT_SCALE,
+        FxKind, Gun, HIT_TIME, HOME, Kind, LAND_HALF, Phase, Research, SPIT_RELEASE, Shot,
+        WALL_COLLAPSE_TIME, moat_clearance,
     },
-    fort::{FORT_GATE_CLOSE, FortTarget, JEEP_POS, JEEP_SIZE, Site},
-    interface::{Interface, Placement},
+    fort::{
+        ANTENNA_FOOTING, ANTENNA_FOOTING_SIZE, ANTENNA_POS, ANTENNA_SIZE, FORT_GATE_CLOSE,
+        FortTarget, JEEP_POS, JEEP_SIZE, Site,
+    },
+    interface::Interface,
 };
 
 mod enemy_death;
 mod enemy_emergence;
+mod enemy_water;
 mod engineering;
-mod expedition;
+pub(crate) mod expedition;
+mod flamethrower;
 pub(crate) mod fog;
 mod guards;
+pub(crate) mod moat;
+pub(crate) mod terrain;
+mod touch;
 mod trap_fire;
+
+use touch::{Gesture, MapTouch};
 mod wall;
 mod woodland;
 
@@ -39,13 +52,15 @@ pub struct Drag {
     last: Option<Vec2>,
     button: Option<MouseButton>,
     pending: Vec2,
-    shooting: bool,
     pub(crate) panning: bool,
+    touch: MapTouch,
+    viewport: Vec2,
 }
 
 #[derive(Resource)]
 pub(crate) struct GameCursors {
     arrow: CursorIcon,
+    click: CursorIcon,
     map_pan: CursorIcon,
 }
 
@@ -56,14 +71,35 @@ pub struct Scenery;
 pub struct DrawCache(HashMap<(u8, u64), Entity>);
 
 fn farthest_zoom(viewport: Vec2) -> f32 {
-    ((2. * LAND_HALF - 12.) / viewport.max_element().max(1.)).min(2.45)
+    let max = if crate::mobile::compact_size(viewport.x, viewport.y) {
+        4.25
+    } else {
+        2.45
+    };
+    ((2. * LAND_HALF - 12.) / viewport.max_element().max(1.)).min(max)
 }
 
-fn fort_zoom(height: f32, phase: Phase) -> f32 {
-    if phase == Phase::Day {
-        (534. / (height - 150.).max(1.)).clamp(0.65, 1.30)
+fn fort_zoom(viewport: Vec2, phase: Phase) -> f32 {
+    if crate::mobile::compact_size(viewport.x, viewport.y) {
+        let usable = viewport.x - 26.;
+        let usable = usable
+            .min(viewport.y - 115. - 2. * home_offset(viewport))
+            .max(125.);
+        ((FORT * 2. + wall::DEPTH + 20.) / usable)
+            .max(0.65)
+            .min(farthest_zoom(viewport))
+    } else if phase == Phase::Day {
+        ((FORT * 2. + wall::DEPTH) / (viewport.y - 150.).max(1.)).clamp(0.65, 1.30)
     } else {
         1.07
+    }
+}
+
+fn home_offset(viewport: Vec2) -> f32 {
+    if viewport.x < crate::mobile::STATUS_STACK_WIDTH && viewport.y < 500. {
+        25.
+    } else {
+        0.
     }
 }
 
@@ -105,9 +141,14 @@ pub fn setup_camera(
         }))
     };
     let arrow = cursor("art/arrow-cursor.png", (1, 1));
+    let click = cursor("art/click-cursor.png", (8, 1));
     let map_pan = cursor("art/map-pan-cursor.png", (12, 12));
     commands.entity(*window).insert(arrow.clone());
-    commands.insert_resource(GameCursors { arrow, map_pan });
+    commands.insert_resource(GameCursors {
+        arrow,
+        click,
+        map_pan,
+    });
 }
 
 pub(crate) fn apply_game_cursor(
@@ -120,6 +161,7 @@ pub(crate) fn apply_game_cursor(
     // Egui updates the window cursor when its requested icon changes.
     **cursor = match **cursor {
         CursorIcon::System(SystemCursorIcon::Default) => cursors.arrow.clone(),
+        CursorIcon::System(SystemCursorIcon::Pointer) => cursors.click.clone(),
         CursorIcon::System(SystemCursorIcon::Grabbing) => cursors.map_pan.clone(),
         _ => return,
     };
@@ -134,7 +176,10 @@ pub fn reset_camera(
     camera.0.translation.x = HOME.x;
     camera.0.translation.y = HOME.y;
     if let Projection::Orthographic(projection) = &mut *camera.1 {
-        projection.scale = fort_zoom(window.height(), battle.phase);
+        let viewport = Vec2::new(window.width(), window.height());
+        let scale = fort_zoom(viewport, battle.phase);
+        projection.scale = scale;
+        camera.0.translation.y += home_offset(viewport) * scale;
     }
     *drag = Drag::default();
 }
@@ -153,6 +198,7 @@ pub fn camera_input(
     mut events: MessageReader<WindowEvent>,
     time: Res<Time>,
     mut drag: ResMut<Drag>,
+    mut s_used_to_close: Local<bool>,
     mut ui: ResMut<Interface>,
     mut battle: ResMut<Battle>,
 ) {
@@ -169,21 +215,30 @@ pub fn camera_input(
         })
     };
     let dt = time.delta_secs();
-    battle.guard_input = None;
-    if battle.phase != Phase::Night || battle.guards.is_empty() {
-        ui.guard_control = false;
-        drag.shooting = false;
-    }
     let viewport = Vec2::new(window.width(), window.height());
     let farthest = farthest_zoom(viewport);
     let nearest = 0.52_f32.min(farthest);
     let mut position = transform.translation.truncate();
     projection.scale = projection.scale.clamp(nearest, farthest);
+    *s_used_to_close &= keyboard.pressed(KeyCode::KeyS);
     if ui.reveal <= 0.18 {
+        let close_overview = ui.enemy_overview_open && keyboard.just_pressed(KeyCode::KeyS);
         if keyboard.just_pressed(KeyCode::Escape) {
             ui.escape(battle.phase);
         } else if !ui.gameplay_blocked()
+            && battle.phase != Phase::Lost
+            && (keyboard.just_pressed(KeyCode::KeyM) || close_overview)
+        {
+            ui.enemy_overview_open = !ui.enemy_overview_open;
+            *s_used_to_close |= close_overview;
+            if ui.enemy_overview_open {
+                ui.selected = None;
+                ui.clear_touch_inspection();
+            }
+        } else if !ui.gameplay_blocked()
+            && !ui.enemy_overview_open
             && battle.phase == Phase::Night
+            && !battle.lan
             && keyboard.just_pressed(KeyCode::Space)
         {
             ui.paused = !ui.paused;
@@ -191,23 +246,42 @@ pub fn camera_input(
             ui.begin_night(&mut battle);
         }
     }
-    let cheat_shortcut = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    if battle.winner().is_some()
+        || (battle.local_side == crate::hive::Side::Hive && battle.phase == Phase::Day)
+    {
+        return;
+    }
+    let speed_shortcut = control && battle.phase == Phase::Night && !battle.lan;
     let lost = battle.phase == Phase::Lost;
     let spectating = lost && ui.spectating();
-    if !lost && cheat_shortcut && !ui.game_paused() && keyboard.just_pressed(KeyCode::ArrowUp) {
-        battle.apply_cheat();
+    if !battle.lan
+        && !lost
+        && control
+        && !ui.game_paused(battle.phase)
+        && keyboard.just_pressed(KeyCode::ArrowUp)
+    {
+        let shift = keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        battle.apply_cheat(shift);
     }
     if battle.phase != Phase::Day {
         ui.placement = None;
     }
     if ui
         .selected
-        .is_some_and(|target| !target.accessible(battle.phase))
+        .is_some_and(|target| !target.accessible(&battle))
     {
         ui.selected = None;
     }
-    if ui.gameplay_blocked() || ui.reveal > 0.18 || (lost && !spectating) {
+    let map_available = !ui.gameplay_blocked() && ui.reveal <= 0.18 && (!lost || spectating);
+    if speed_shortcut && map_available && !ui.enemy_overview_open {
+        if keyboard.just_pressed(KeyCode::ArrowLeft) {
+            ui.change_speed(-1);
+        } else if keyboard.just_pressed(KeyCode::ArrowRight) {
+            ui.change_speed(1);
+        }
+    }
+    if !map_available || ui.enemy_overview_open {
         events.clear();
         *drag = Drag::default();
         ui.hovered = None;
@@ -220,41 +294,59 @@ pub fn camera_input(
         ui.map_scale = projection.scale;
         return;
     }
-    if keyboard.just_pressed(KeyCode::Home) {
-        position = HOME;
-        projection.scale = fort_zoom(viewport.y, battle.phase);
-    }
-    if battle.phase == Phase::Night
-        && !battle.guards.is_empty()
-        && keyboard.just_pressed(KeyCode::KeyF)
+    let resized = drag.viewport != Vec2::ZERO && drag.viewport != viewport;
+    let previous_home_scale = fort_zoom(drag.viewport, battle.phase);
+    if keyboard.just_pressed(KeyCode::Home)
+        || std::mem::take(&mut ui.recenter_map)
+        || (resized && (projection.scale - previous_home_scale).abs() < 0.02)
     {
-        ui.guard_control = !ui.guard_control;
-        drag.button = None;
-        drag.panning = false;
-        drag.shooting = false;
-        if ui.guard_control {
-            ui.selected = None;
-            position = HOME;
-            projection.scale = fort_zoom(viewport.y, battle.phase);
-        }
+        projection.scale = fort_zoom(viewport, battle.phase).clamp(nearest, farthest);
+        position = HOME + Vec2::Y * home_offset(viewport) * projection.scale;
     }
-    let direction = |keys| if keyboard.any_pressed(keys) { 1. } else { 0. };
-    let x = direction([KeyCode::KeyD, KeyCode::ArrowRight])
-        - direction([KeyCode::KeyA, KeyCode::ArrowLeft]);
+    if resized {
+        drag.touch = MapTouch::default();
+    }
+    drag.viewport = viewport;
+    let right = keyboard.pressed(KeyCode::KeyD)
+        || (!speed_shortcut && keyboard.pressed(KeyCode::ArrowRight));
+    let left = keyboard.pressed(KeyCode::KeyA)
+        || (!speed_shortcut && keyboard.pressed(KeyCode::ArrowLeft));
+    let x = f32::from(u8::from(right)) - f32::from(u8::from(left));
     let move_up =
-        keyboard.pressed(KeyCode::KeyW) || (!cheat_shortcut && keyboard.pressed(KeyCode::ArrowUp));
-    let y = (if move_up { 1. } else { 0. }) - direction([KeyCode::KeyS, KeyCode::ArrowDown]);
+        keyboard.pressed(KeyCode::KeyW) || (!control && keyboard.pressed(KeyCode::ArrowUp));
+    let move_down = (!*s_used_to_close && keyboard.pressed(KeyCode::KeyS))
+        || keyboard.pressed(KeyCode::ArrowDown);
+    let y = f32::from(u8::from(move_up)) - f32::from(u8::from(move_down));
     let movement = Vec2::new(x, y).normalize_or_zero();
-    if !ui.guard_control {
-        position += movement * 480. * dt * projection.scale;
-    }
+    position += movement * 480. * dt * projection.scale;
 
     // WindowEvent preserves cursor/button order even when a short drag fits in one frame.
     let mut pointer = drag.last.or_else(|| window.cursor_position());
-    let mut fire_pressed = false;
     for event in events.read() {
         match event {
+            WindowEvent::TouchInput(event) => {
+                ui.touch_input = true;
+                pointer = None;
+                drag.button = None;
+                drag.panning = false;
+                match drag.touch.update(event, over_ui(event.position)) {
+                    Gesture::None => {}
+                    Gesture::Tap(point) => {
+                        let world = world_point(point, viewport, position, projection.scale);
+                        activate_map(&mut battle, &mut ui, world, true);
+                    }
+                    Gesture::Move { from, to, factor } => {
+                        let anchor = world_point(from, viewport, position, projection.scale);
+                        projection.scale = (projection.scale * factor).clamp(nearest, farthest);
+                        position =
+                            anchor - (to - viewport * 0.5) * Vec2::new(1., -1.) * projection.scale;
+                        ui.clear_touch_inspection();
+                    }
+                }
+            }
             WindowEvent::CursorMoved(event) => {
+                ui.touch_input = false;
+                ui.clear_touch_inspection();
                 if let Some(previous) = pointer
                     && drag.button.is_some()
                 {
@@ -273,13 +365,6 @@ pub fn camera_input(
                 pointer = Some(event.position);
             }
             WindowEvent::MouseButtonInput(event)
-                if ui.guard_control && event.button == MouseButton::Left =>
-            {
-                drag.shooting = event.state == ButtonState::Pressed
-                    && pointer.is_some_and(|point| !over_ui(point));
-                fire_pressed |= drag.shooting;
-            }
-            WindowEvent::MouseButtonInput(event)
                 if matches!(
                     event.button,
                     MouseButton::Left | MouseButton::Middle | MouseButton::Right
@@ -294,34 +379,13 @@ pub fn camera_input(
                 } else if event.state == ButtonState::Released && drag.button == Some(event.button)
                 {
                     if !lost
-                        && !drag.panning
                         && event.button == MouseButton::Left
+                        && !drag.panning
                         && let Some(pointer) = pointer
                         && !over_ui(pointer)
                     {
                         let world = world_point(pointer, viewport, position, projection.scale);
-                        match ui.placement {
-                            Some(Placement::Trap(trap)) => {
-                                let placed = battle.place_trap(trap, world);
-                                ui.placement_hint = if !battle.can_build_trap(trap) {
-                                    "Out of supplies or trap slots. Press Esc to finish."
-                                } else if placed {
-                                    "Placed. Click another spot, or press Esc to finish."
-                                } else {
-                                    "Use dry, clear ground outside the fort, away from other traps."
-                                };
-                            }
-                            Some(Placement::Wall(equipment)) => {
-                                if WallEquipment::tile_at(world).is_some_and(|tile| {
-                                    battle.place_wall_equipment(equipment, tile)
-                                }) {
-                                    ui.placement = None;
-                                } else {
-                                    ui.placement_hint = "Choose an open, intact slot on the wall.";
-                                }
-                            }
-                            None => ui.selected = FortTarget::at(&battle, world),
-                        }
+                        activate_map(&mut battle, &mut ui, world, false);
                     }
                     drag.button = None;
                     drag.panning = false;
@@ -344,28 +408,37 @@ pub fn camera_input(
             | WindowEvent::WindowFocused(WindowFocused { focused: false, .. }) => {
                 pointer = None;
                 drag.button = None;
+                if matches!(event, WindowEvent::WindowFocused(_)) {
+                    drag.touch = MapTouch::default();
+                }
                 drag.panning = false;
-                drag.shooting = false;
             }
             _ => {}
         }
     }
     drag.last = pointer;
-    if let Some(departure) = ui.departures.front()
-        && departure.elapsed < 0.95
+    if let Some(animation) = ui.expedition_animations.front()
+        && (if animation.movement.returning() {
+            (1.55..2.5).contains(&animation.path_time(animation.elapsed))
+        } else {
+            animation.elapsed < 0.95
+        })
+        && !ui.gameplay_blocked()
         && !drag.panning
+        && !drag.touch.moving()
         && movement == Vec2::ZERO
-        && !ui.guard_control
         && ui.selected.is_none()
+        && ui.placement.is_none()
+        && !ui.enemy_overview_open
     {
         let follow = 1. - (-6.5 * dt).exp();
         position = position.lerp(Vec2::new(53., -127.), follow);
-        projection.scale += (fort_zoom(viewport.y, Phase::Day) - projection.scale) * follow;
+        projection.scale += (fort_zoom(viewport, Phase::Day) - projection.scale) * follow;
     }
     let screen = viewport * projection.scale;
     let limit = (Vec2::splat(FIELD + 75.) - screen * 0.37).max(Vec2::splat(75.));
     let bounded = position.clamp(-limit, limit);
-    if drag.panning {
+    if drag.panning || drag.touch.moving() {
         position = bounded + (position - bounded).clamp(-screen * 0.16, screen * 0.16);
     } else {
         position = position.lerp(bounded, 1. - (-14. * dt).exp());
@@ -376,43 +449,90 @@ pub fn camera_input(
     ui.map_center = center;
     ui.map_scale = projection.scale;
     let world = pointer
-        .filter(|&point| !over_ui(point) && !drag.panning)
+        .filter(|&point| !ui.touch_input && !over_ui(point) && !drag.panning)
         .map(|point| world_point(point, viewport, center, projection.scale));
-    if ui.guard_control && !ui.paused {
-        battle.guard_input = Some(GuardInput {
-            movement,
-            aim: world,
-            fire: fire_pressed || drag.shooting,
-        });
-    }
     ui.placement_preview = world.filter(|_| ui.placement.is_some());
-    ui.hovered = world
-        .filter(|_| ui.placement.is_none() && !ui.guard_control)
-        .and_then(|point| {
-            if spectating {
-                FortTarget::weapon_at(&battle, point)
+    ui.hovered = world.filter(|_| ui.placement.is_none()).and_then(|point| {
+        if spectating {
+            FortTarget::weapon_at(&battle, point)
+        } else {
+            FortTarget::at(&battle, point, ui.show_parked_jeep(&battle))
+        }
+    });
+    ui.hovered_enemy = if ui.touch_input {
+        ui.hovered = ui.tapped_mount.map(FortTarget::Mount);
+        ui.tapped_enemy
+    } else {
+        world
+            .filter(|_| battle.phase == Phase::Night || spectating)
+            .and_then(|point| enemy_at(&battle, point))
+    };
+}
+
+fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: bool) {
+    ui.clear_touch_inspection();
+    ui.battle_controls_open = false;
+    match ui.placement {
+        Some(trap) => {
+            let placed = battle.issue_fort(FortOrder::PlaceTrap(trap, world));
+            ui.placement_hint = if !battle.can_build_trap(trap) {
+                if touch {
+                    "Out of supplies or trap slots."
+                } else {
+                    "Out of supplies or trap slots. Press Esc to finish."
+                }
+            } else if placed {
+                if touch {
+                    "Placed. Tap another spot to place again."
+                } else {
+                    "Placed. Click another spot, or press Esc to finish."
+                }
             } else {
-                FortTarget::at(&battle, point)
+                "Use visible, dry ground. Keep gates, the bridge, and other defenses clear."
+            };
+        }
+        None => {
+            let target = if battle.phase == Phase::Lost {
+                FortTarget::weapon_at(battle, world)
+            } else {
+                FortTarget::at(battle, world, ui.show_parked_jeep(battle))
+            };
+            ui.selected = target.filter(|target| match target {
+                FortTarget::Site(_) | FortTarget::Antenna | FortTarget::Repair(_) => true,
+                FortTarget::Searchlight(_)
+                | FortTarget::WallBuild(_)
+                | FortTarget::Watchtower(_) => touch,
+                FortTarget::Mount(_) => false,
+            });
+            if touch {
+                if let Some(FortTarget::Mount(slot)) = target {
+                    ui.tapped_mount = Some(slot);
+                } else if target.is_none() && battle.phase != Phase::Day {
+                    ui.tapped_enemy = enemy_at(battle, world);
+                }
             }
-        });
-    ui.hovered_enemy = world
-        .filter(|_| !ui.guard_control)
-        .filter(|_| battle.phase == Phase::Night || spectating)
-        .and_then(|point| {
-            battle
-                .enemies
-                .iter()
-                .filter(|enemy| enemy.inspectable() && battle.can_see(enemy.pos))
-                .filter_map(|enemy| {
-                    let offset = (point - enemy.pos) / enemy.size();
-                    let along = enemy.facing.dot(offset) / 0.43;
-                    let across = enemy.facing.perp_dot(offset) / 0.31;
-                    let distance = along * along + across * across;
-                    (distance <= 1.).then_some((enemy.id, distance))
-                })
-                .min_by(|(_, a), (_, b)| a.total_cmp(b))
-                .map(|(id, _)| id)
-        });
+        }
+    }
+}
+
+fn enemy_at(battle: &Battle, point: Vec2) -> Option<u64> {
+    battle
+        .enemies
+        .iter()
+        .filter(|enemy| enemy.inspectable() && battle.can_see(enemy.pos))
+        .filter_map(|enemy| {
+            let visual_pos = match enemy.state {
+                EnemyState::Leap(leap) => enemy.pos + leap_pose(enemy, leap).1,
+                _ => enemy.pos,
+            };
+            let offset = (point - visual_pos) / enemy.size();
+            let along = enemy.facing.dot(offset) / 0.43;
+            let across = enemy.facing.perp_dot(offset) / 0.31;
+            let distance = along * along + across * across;
+            (distance <= 1.).then_some((enemy.id, distance))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(id, _)| id)
 }
 
 struct Painter<'a, 'w, 's> {
@@ -465,6 +585,67 @@ impl Painter<'_, '_, '_> {
         self.sprite(group, id, Sprite::from_color(color, size), pos, z, 0.);
     }
 
+    fn enemy_health(&mut self, enemy: &Enemy, position: Vec2, scale: f32, hovered: bool) {
+        if !enemy.available()
+            || enemy.life <= 0.
+            || (enemy.life >= enemy.max_life && !hovered && !enemy.boss)
+        {
+            return;
+        }
+
+        let width = if enemy.boss {
+            62_f32.max(34. * scale)
+        } else {
+            (enemy.size() * 0.49).clamp(35., 54.).max(24. * scale)
+        };
+        let height = 5. * scale;
+        let fill = width * (enemy.life / enemy.max_life).clamp(0., 1.);
+        let z = fog::FOG_Z + 1. + enemy_depth(position.y) + if hovered { 0.2 } else { 0. };
+        self.solid(
+            10,
+            enemy.id,
+            Color::srgb_u8(234, 213, 200),
+            Vec2::new(width + 2. * scale, height + 2. * scale),
+            position,
+            z,
+        );
+        self.solid(
+            11,
+            enemy.id,
+            Color::srgb_u8(34, 20, 22),
+            Vec2::new(width, height),
+            position,
+            z + 0.001,
+        );
+        self.solid(
+            12,
+            enemy.id,
+            Color::srgb_u8(249, 86, 73),
+            Vec2::new(fill, height),
+            position - Vec2::X * ((width - fill) * 0.5),
+            z + 0.002,
+        );
+    }
+
+    fn slot_glow(&mut self, group: u8, id: u64, art: &Art, pos: Vec2) {
+        self.image(
+            group,
+            id,
+            &art.glow,
+            Vec2::splat(90.),
+            pos,
+            5.,
+            0.,
+            Color::srgba(1., 0.73, 0.38, 0.56),
+        );
+    }
+
+    fn slot_plus(&mut self, group: u8, id: u64, pos: Vec2) {
+        let color = Color::srgba(0.82, 0.80, 0.71, 0.76);
+        self.solid(group, id, color, Vec2::new(11., 2.), pos, 5.3);
+        self.solid(group, id + 1, color, Vec2::new(2., 11.), pos, 5.3);
+    }
+
     fn expire(self) {
         self.cache.0.retain(|key, entity| {
             if self.used.contains(key) {
@@ -505,44 +686,112 @@ fn hit_frame(flash: f32) -> usize {
     12 + ((1. - flash / HIT_TIME) * 6.).clamp(0., 5.) as usize
 }
 
-fn attack_pose(enemy: &Enemy, time: f32) -> (usize, Vec2, f32, Vec2) {
-    let progress = (time / enemy.kind.spec().interval).clamp(0., 0.999);
-    let windup = 0.31;
-    let pose = if progress < windup {
-        -(progress / windup).powi(2)
-    } else if progress < ATTACK_IMPACT {
-        2.15 * ((progress - windup) / (ATTACK_IMPACT - windup)).powi(2) - 1.
-    } else {
-        1.15 * (1. - (progress - ATTACK_IMPACT) / 0.37).max(0.).powi(2)
-    };
-    let recoil = match enemy.kind {
-        Kind::Spitter => 0.035,
-        Kind::Hound | Kind::Ravager | Kind::Feral => 0.23,
-        Kind::Bear | Kind::Ogre | Kind::Mauler => 0.16,
-        _ => 0.14,
-    };
-    // The strike cels already extend the paws and hands to the contact point.
-    // Limit added translation and stretch so the anchored body stays outside the wall.
-    let reach = if pose < 0. {
-        recoil
-    } else {
-        match enemy.kind {
-            Kind::Bear | Kind::Ogre => 0.004,
-            Kind::Hound | Kind::Ravager => 0.025,
-            Kind::Spitter => 0.035,
-            _ => 0.012,
+fn enemy_frame(unit: &UnitArt, index: usize) -> Rect {
+    rect(unit.frame_size, unit.frame_size, 6, index)
+}
+
+fn attack_frame(kind: Kind, time: f32) -> usize {
+    let interval = kind.spec().interval;
+    let impact = interval * ATTACK_IMPACT;
+    if time >= impact {
+        let recovery = (time - impact) / (interval - impact);
+        return 6 + ((recovery * 6.) as usize).min(5);
+    }
+    if kind == Kind::Spitter {
+        // The spit starts in frame 4 and reaches the target at the damage frame.
+        let release = interval * SPIT_RELEASE;
+        if time < release {
+            return ((time / release * 4.) as usize).min(3);
         }
-    };
-    let swing = if enemy.id.is_multiple_of(2) { 1. } else { -1. };
-    let offset = enemy.facing * enemy.size() * reach * pose;
-    let turn = swing * pose * reach * 0.82;
-    let scale = Vec2::new(1. - reach * pose * 0.22, 1. + reach * pose * 0.58);
-    let frame = if progress < ATTACK_IMPACT {
-        (progress / ATTACK_IMPACT * 6.) as usize
+        let flight = (time - release) / (impact - release);
+        return 4 + ((flight * 2.) as usize).min(1);
+    }
+    ((time / impact * 6.) as usize).min(5)
+}
+
+fn attack_pose(enemy: &Enemy, time: f32) -> (usize, Vec2, Vec2) {
+    let progress = (time / enemy.kind.spec().interval).clamp(0., 1.);
+    let frame = attack_frame(enemy.kind, time);
+    let release = if enemy.kind == Kind::Spitter {
+        SPIT_RELEASE
     } else {
-        6 + ((progress - ATTACK_IMPACT) / (1. - ATTACK_IMPACT) * 6.) as usize
+        ATTACK_IMPACT
     };
-    (frame, offset, turn, scale)
+    let brace = release * 0.65;
+    let lean = if progress < brace {
+        -enemy_death::smooth(progress / brace)
+    } else if progress < release {
+        2. * ((progress - brace) / (release - brace)).powi(2) - 1.
+    } else {
+        1. - enemy_death::smooth((progress - release) / (1. - release))
+    };
+    let stretch = lean
+        * match enemy.kind {
+            // The skeleton already has a planted stance and forward reach in its cels.
+            Kind::Husk => 0.,
+            Kind::Spitter
+            | Kind::Bear
+            | Kind::Ogre
+            | Kind::Blisterback
+            | Kind::RiotHusk
+            | Kind::Ironback
+            | Kind::GraveTitan
+            | Kind::DreadBear => 0.07,
+            Kind::DreadHound | Kind::Razorback => 0.09,
+            Kind::Hound | Kind::Ravager => 0.18,
+            _ => 0.12,
+        };
+    // Stretch from the rear of the stance to keep the feet and the attack heading steady.
+    let offset = enemy.facing * (enemy.size() * 0.26 * stretch);
+    let scale = Vec2::new(1. - 0.22 * stretch, 1. + stretch);
+    (frame, offset, scale)
+}
+
+fn leap_pose(enemy: &Enemy, leap: EnemyLeap) -> (usize, Vec2, Vec2) {
+    let height = leap.height();
+    let windup = enemy_death::smooth(leap.progress / 0.12)
+        * (1. - enemy_death::smooth((leap.progress - 0.12) / 0.12));
+    let landing = enemy_death::smooth((leap.progress - 0.74) / 0.1)
+        * (1. - enemy_death::smooth((leap.progress - 0.84) / 0.16));
+    let crouch = windup + landing;
+    let scale = Vec2::new(
+        1. + 0.08 * crouch + 0.04 * height,
+        1. - 0.12 * crouch + 0.06 * height,
+    );
+    let frame = if enemy.kind == Kind::GraveTitan {
+        // The five leap cels follow the Titan's collapse sequence in the action atlas.
+        match leap.progress {
+            progress if progress < EnemyLeap::TAKEOFF * 0.5 => 36,
+            progress if progress < EnemyLeap::TAKEOFF => 37,
+            progress if progress < EnemyLeap::LANDING - 0.04 => 38,
+            progress if progress < EnemyLeap::LANDING + 0.10 => 39,
+            _ => 40,
+        }
+    } else {
+        2 + (8. * leap.air_progress()) as usize
+    };
+    // A small screen-space lift separates the body from its ground shadow.
+    (frame, Vec2::Y * (height * enemy.size() * 0.17), scale)
+}
+
+fn death_source_pose<'a>(
+    unit: &'a UnitArt,
+    enemy: &Enemy,
+) -> (&'a Handle<Image>, usize, Vec2, Vec2) {
+    let (frame, offset, scale) = match enemy.death_origin {
+        DeathOrigin::Moving => {
+            return (
+                &unit.movement,
+                (enemy.stride * 24.) as usize,
+                Vec2::ZERO,
+                Vec2::ONE,
+            );
+        }
+        DeathOrigin::Hit(flash) => (hit_frame(flash), Vec2::ZERO, Vec2::ONE),
+        DeathOrigin::Attack(time) => attack_pose(enemy, time),
+        DeathOrigin::Leap(leap) => leap_pose(enemy, leap),
+    };
+    (&unit.actions, frame, offset, scale)
 }
 
 fn draw_enemy_death(
@@ -557,24 +806,19 @@ fn draw_enemy_death(
     let facing = north_angle(enemy.facing);
     let moving = !matches!(enemy.death_origin, DeathOrigin::Attack(_));
     let pose = enemy_death::sample(enemy.kind, enemy.id, time, moving);
+    let corpse_opacity = enemy_death::corpse_opacity(time, enemy.corpse_lifetime());
     let world_offset = |offset: Vec2| offset.rotate(Vec2::from_angle(facing)) * size;
-    let mut pos = enemy.pos + world_offset(pose.offset);
-    let mut angle = facing + pose.turn;
-    let mut scale = pose.scale;
-    let z = 3.2 - 2. * pose.fall;
-
-    let source = match enemy.death_origin {
-        DeathOrigin::Moving => (&unit.movement, (enemy.stride * 24.) as usize),
-        DeathOrigin::Hit(flash) => (&unit.actions, hit_frame(flash)),
-        DeathOrigin::Attack(time) => {
-            let (frame, offset, turn, attack_scale) = attack_pose(enemy, time);
-            let follow_through = 1. - enemy_death::smooth(pose.fall.sqrt());
-            pos += offset * follow_through;
-            angle += turn * follow_through;
-            scale *= Vec2::ONE.lerp(attack_scale, follow_through);
-            (&unit.actions, frame)
-        }
+    let (source, source_frame, offset, scale) = death_source_pose(unit, enemy);
+    let follow_through = 1. - enemy_death::smooth(pose.fall.sqrt());
+    let pos = enemy.pos + world_offset(pose.offset) + offset * follow_through;
+    let shadow_pos = if matches!(enemy.death_origin, DeathOrigin::Leap(_)) {
+        pos - offset * follow_through
+    } else {
+        pos
     };
+    let angle = facing + pose.turn;
+    let scale = pose.scale * Vec2::ONE.lerp(scale, follow_through);
+    let z = 3.2 + enemy_depth(enemy.pos.y) - 2. * pose.fall;
 
     if pose.impact_age > 0. {
         let spread = enemy_death::smooth(pose.impact_age / 0.95);
@@ -585,8 +829,8 @@ fn draw_enemy_death(
             Vec2::new(0.56, 0.80) * size * (0.50 + 0.50 * spread),
             enemy.pos + world_offset(pose.resting_offset),
             0.5,
-            facing,
-            Color::srgba(0.51, 0.29, 0.24, pose.opacity * 0.39 * spread),
+            angle,
+            Color::srgba(0.51, 0.29, 0.24, corpse_opacity * 0.39 * spread),
         );
         if enemy.kind != Kind::Bloater && pose.impact_age < 0.30 {
             let dust = pose.impact_age / 0.30;
@@ -609,44 +853,124 @@ fn draw_enemy_death(
         enemy.id,
         &art.shadow,
         pose.shadow_scale * size,
-        pos + pose.shadow_offset.rotate(Vec2::from_angle(angle)) * size
-            - Vec2::new(3., 5.).lerp(Vec2::new(0., 1.), pose.fall),
+        shadow_pos + Vec2::new(-3., -5.).lerp(Vec2::NEG_Y, pose.fall),
         z - 0.2,
         angle,
-        Color::srgba(0., 0., 0., pose.opacity * (0.57 - 0.04 * pose.fall)),
+        Color::srgba(0., 0., 0., corpse_opacity * (0.57 - 0.07 * pose.fall)),
     );
 
-    if pose.source_mix < 1. {
-        p.sprite(
+    // The fall cels reach the corpse pose at contact. The Titan holds its final action cel.
+    let (front_image, front_frame, front_mix, front_flip) =
+        if pose.impact_age >= 0. && enemy.kind != Kind::GraveTitan {
+            (
+                &art.corpses,
+                rect(256, 256, 6, enemy.kind as usize),
+                1.,
+                pose.flip,
+            )
+        } else {
+            (
+                source,
+                enemy_frame(unit, source_frame),
+                pose.source_mix,
+                false,
+            )
+        };
+    for (group, image, frame_rect, opacity, flip, depth) in [
+        (
+            27,
+            &unit.actions,
+            enemy_frame(unit, pose.frame),
+            1. - front_mix,
+            pose.flip,
+            z,
+        ),
+        (
             9,
+            front_image,
+            front_frame,
+            front_mix,
+            front_flip,
+            z + 0.001,
+        ),
+    ] {
+        if opacity <= 0. {
+            continue;
+        }
+        p.sprite(
+            group,
             enemy.id,
             Sprite {
-                image: unit.actions.clone(),
-                rect: Some(rect(256, 256, 6, pose.frame)),
+                image: image.clone(),
+                rect: Some(frame_rect),
                 custom_size: Some(scale * size),
-                color: lighting(light, 0.79, pose.opacity * (1. - pose.source_mix)),
-                flip_x: pose.flip,
+                color: lighting(light, 0.79, corpse_opacity * opacity),
+                flip_x: flip,
                 ..default()
             },
             pos,
-            z,
+            depth,
             angle,
         );
     }
-    if pose.source_mix > 0. {
-        p.sprite(
-            27,
-            enemy.id,
-            Sprite {
-                image: source.0.clone(),
-                rect: Some(rect(256, 256, 6, source.1)),
-                custom_size: Some(scale * size),
-                color: lighting(light, 0.79, pose.opacity * pose.source_mix),
-                ..default()
-            },
-            pos,
-            z + 0.001,
-            angle,
+}
+
+fn draw_projectile_trail(
+    p: &mut Painter,
+    art: &Art,
+    shot: &Shot,
+    pos: Vec2,
+    angle: f32,
+    size: Vec2,
+) {
+    const MAX_PUFFS: u64 = 6;
+    let missile = shot.gun == Gun::Missile && shot.arc > 0.;
+    let puff_count = if missile { MAX_PUFFS } else { 3 };
+    let id = shot.id * (MAX_PUFFS + 1);
+    let rear = size.x * 0.5;
+    let flicker = 0.85 + 0.15 * (shot.elapsed * 85. + (shot.id % 7) as f32).sin();
+    let glow_size = if shot.gun == Gun::MachineGun {
+        size.y
+    } else {
+        size.y.max(6.)
+    };
+    let flame = glow_size * flicker;
+    p.image(
+        14,
+        id,
+        &art.glow,
+        Vec2::new(2.1, 1.) * flame,
+        pos - Vec2::from_angle(angle) * (rear + flame * 0.45),
+        8.8,
+        angle,
+        Color::srgba(1., 0.59, 0.22, 0.9),
+    );
+
+    let interval = if missile {
+        0.045
+    } else if shot.arc > 0. {
+        0.04
+    } else {
+        0.014
+    };
+    let newest_age = shot.elapsed % interval;
+    for puff in 0..puff_count {
+        let age = newest_age + puff as f32 * interval;
+        if age >= shot.elapsed {
+            break;
+        }
+        let (point, heading) = shot.screen_flight(age / shot.duration);
+        let progress = age / (puff_count as f32 * interval);
+        let width = glow_size * (0.75 + progress * 1.15);
+        p.image(
+            14,
+            id + 1 + puff,
+            &art.glow,
+            Vec2::splat(width),
+            point - Vec2::from_angle(heading) * rear + Vec2::Y * (age * 24.),
+            8.7 - puff as f32 * 0.01,
+            0.,
+            Color::srgba(0.68, 0.65, 0.61, 0.55 * (1. - progress).powi(2)),
         );
     }
 }
@@ -656,43 +980,22 @@ pub fn draw_world(
     mut cache: ResMut<DrawCache>,
     battle: Res<Battle>,
     art: Res<Art>,
+    time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     ui: Res<Interface>,
     mut fog: ResMut<fog::Fog>,
+    mut wall_fractures: Local<wall::Fractures>,
+    outskirts: Local<woodland::Outskirts>,
+    window: Single<&Window>,
 ) {
     let mut p = Painter {
         commands: &mut commands,
         cache: &mut cache,
         used: HashSet::new(),
     };
-    let ground = lighting(battle.light, 0.54, 1.);
+    let ground = terrain::ground_tint(battle.light);
     let detail = lighting(battle.light, 0.76, 1.);
     let wall_art = wall::WallArt::new(&art, &images, battle.material);
-    let post_art = match battle.material {
-        Material::Wood => &art.post,
-        Material::Stone => &art.stone_post,
-        Material::Metal => &art.metal_post,
-    };
-    p.image(
-        0,
-        0,
-        &art.wilderness,
-        Vec2::splat(LAND_HALF * 2.),
-        Vec2::ZERO,
-        -21.,
-        0.,
-        ground,
-    );
-    p.image(
-        0,
-        1,
-        &art.terrain,
-        Vec2::splat(FIELD * 2.),
-        Vec2::ZERO,
-        -20.,
-        0.,
-        ground,
-    );
     p.image(
         0,
         2,
@@ -713,36 +1016,25 @@ pub fn draw_world(
         0.,
         ground,
     );
-    woodland::draw(&mut p, &art, &images, &battle);
+    let view = Rect::from_center_size(
+        ui.map_center,
+        Vec2::new(window.width(), window.height()) * ui.map_scale,
+    );
+    woodland::draw(&mut p, &art, &images, &battle, &outskirts, view);
     engineering::draw(&mut p, &art, &battle, &ui, detail);
-    let departure = ui.departures.front();
-    let gate_open = departure.map_or(0., |departure| departure.gate_open(FORT_GATE_CLOSE));
+    let travel = ui.expedition_animations.front();
+    let gate_open = travel.map_or(0., |animation| animation.gate_open(FORT_GATE_CLOSE));
     expedition::approach(&mut p, &art, &battle, detail);
-    wall_art.draw(&mut p, &art, &battle, detail, gate_open);
-    for (side, dir) in WALL_SIDES.into_iter().enumerate() {
-        let tangent = Vec2::new(dir.y, -dir.x);
-        let pos = dir * FORT + tangent * FORT;
-        p.image(
-            2,
-            side as u64,
-            post_art,
-            Vec2::splat(32.),
-            pos,
-            4.4,
-            north_angle(dir),
-            detail,
-        );
-        p.image(
-            3,
-            side as u64,
-            &art.glow,
-            Vec2::splat(157.),
-            pos - dir * 20.,
-            4.6,
-            0.,
-            Color::srgba(1., 0.68, 0.37, 0.08 + (1. - battle.light) * 0.27),
-        );
-    }
+    wall_art.draw(
+        &mut p,
+        &art,
+        &battle,
+        &mut images,
+        &mut wall_fractures,
+        detail,
+        gate_open,
+    );
+    wall_art.corners(&mut p, &art, &battle, detail);
     let camp = [
         (Vec2::new(-97., -168.), Vec2::new(65., 23.), 0.04),
         (Vec2::new(176., -98.), Vec2::new(39., 27.), 0.10),
@@ -750,10 +1042,10 @@ pub fn draw_world(
         (Vec2::new(-179., -133.), Vec2::new(42., 37.), 0.13),
         (Vec2::new(-165., 153.), Vec2::new(31., 27.), -0.12),
         (Vec2::new(171., 154.), Vec2::new(43., 30.), 0.09),
-        (Vec2::new(-183., 2.), Vec2::new(48., 47.), 0.02),
         (Vec2::new(41., 19.), Vec2::new(42., 33.), 0.04),
     ];
     for (i, (pos, dims, angle)) in camp.into_iter().enumerate() {
+        let pos = pos * FORT_SCALE;
         p.image(
             21,
             i as u64 * 2,
@@ -777,11 +1069,7 @@ pub fn draw_world(
     }
     for (index, building) in Site::ALL.into_iter().chain([Site::Garage]).enumerate() {
         let jeep = index == Site::ALL.len();
-        if jeep
-            && battle.expeditions.jeeps > 0
-            && (battle.expeditions.available_jeeps() == 0
-                || departure.is_some_and(|departure| departure.jeep && departure.elapsed < 1.2))
-        {
+        if jeep && !ui.show_parked_jeep(&battle) {
             continue;
         }
         let (pos, dims, sprite) = if jeep {
@@ -815,14 +1103,22 @@ pub fn draw_world(
                 Color::srgba(1., 0.66, 0.33, 0.36),
             );
         }
+        let image = if highlighted {
+            &sprite.lit
+        } else {
+            &sprite.idle
+        };
+        if building == Site::Armory {
+            let opening = battle.armory_door_opening();
+            if opening > 0. {
+                guards::draw_open_armory(&mut p, image, detail, opening);
+                continue;
+            }
+        }
         p.image(
             34,
             id,
-            if highlighted {
-                &sprite.lit
-            } else {
-                &sprite.idle
-            },
+            image,
             dims,
             pos,
             1.05,
@@ -830,20 +1126,76 @@ pub fn draw_world(
             detail,
         );
     }
-    if let Some(departure) = departure {
-        expedition::draw(&mut p, &art, departure, detail);
+    if battle.has_broadcast_antenna() {
+        let id = (Site::ALL.len() + 1) as u64;
+        p.image(
+            32,
+            id,
+            &art.shadow,
+            ANTENNA_FOOTING_SIZE * 1.65,
+            ANTENNA_FOOTING - Vec2::new(1., 3.),
+            0.28,
+            0.,
+            Color::srgba(0.06, 0.05, 0.04, 0.83),
+        );
+        if ui.hovered == Some(FortTarget::Antenna)
+            || ui.selected == Some(FortTarget::Antenna)
+            || ui.antenna_popover.is_some()
+        {
+            p.image(
+                33,
+                id,
+                &art.glow,
+                ANTENNA_FOOTING_SIZE * 2.2,
+                ANTENNA_FOOTING,
+                0.51,
+                0.,
+                Color::srgba(1., 0.66, 0.33, 0.55),
+            );
+        }
+        p.image(
+            34,
+            id,
+            &art.broadcast_antenna,
+            ANTENNA_SIZE,
+            ANTENNA_POS,
+            1.05,
+            0.,
+            detail,
+        );
+        if battle.phase != Phase::Lost {
+            engineering::draw_antenna_spark(
+                &mut p,
+                &art,
+                battle.broadcast_power(),
+                time.elapsed_secs_f64(),
+            );
+        }
+    }
+    if let Some(animation) = travel {
+        expedition::draw(
+            &mut p,
+            &art,
+            animation,
+            detail,
+            fog::south_edge(&battle),
+            battle.researched(Research::Marines),
+        );
     }
     p.image(
         21,
         20,
         &art.glow,
         Vec2::splat(145.),
-        Vec2::new(65., 12.),
+        Vec2::new(65., 12.) * FORT_SCALE,
         0.7,
         0.,
         Color::srgba(1., 0.73, 0.47, 0.08 + (1. - battle.light) * 0.18),
     );
     for (index, mount) in battle.mounts.iter().enumerate() {
+        if !mount.visible_in(&battle) {
+            continue;
+        }
         let id = index as u64;
         let support = mount.wall_tile().map(|tile| battle.wall_section(tile));
         if support.is_some_and(|section| section.open()) {
@@ -852,11 +1204,11 @@ pub fn draw_world(
         let fall = support
             .filter(|section| section.integrity == 0.)
             .map_or(0., |section| 1. - section.collapse / WALL_COLLAPSE_TIME);
-        let in_camp = support.is_none();
+        let ground_mount = support.is_none();
         let pos = mount.pos - mount.outward * (fall * 31.);
         let detail = detail.with_alpha((1. - fall).powi(2));
         let target = FortTarget::Mount(index);
-        if in_camp {
+        if ground_mount {
             p.image(
                 5,
                 id * 2 + 1,
@@ -869,26 +1221,14 @@ pub fn draw_world(
             );
         }
         if fall == 0. && (ui.hovered == Some(target) || ui.selected == Some(target)) {
-            p.image(
-                4,
-                id,
-                &art.glow,
-                Vec2::splat(90.),
-                mount.pos,
-                5.,
-                0.,
-                Color::srgba(1., 0.73, 0.38, 0.56),
-            );
-            p.solid(
-                19,
-                id,
-                Color::srgb(0.93, 0.73, 0.45),
-                Vec2::new(14., 2.),
-                mount.pos - mount.outward * 23.,
-                5.4,
-            );
+            p.slot_glow(4, id, &art, mount.pos);
         }
-        let color = if mount.gun.is_some() {
+        let platform_size = if mount.in_camp() { 50. } else { 42. };
+        let mut platform_angle = north_angle(mount.outward) + fall * 0.45;
+        if mount.in_field() {
+            platform_angle += std::f32::consts::FRAC_PI_4;
+        }
+        let platform_color = if mount.gun.is_some() {
             detail
         } else {
             Color::srgba(0.79, 0.80, 0.78, 0.78 * (1. - fall))
@@ -897,76 +1237,104 @@ pub fn draw_world(
             5,
             id * 2,
             &art.mount,
-            Vec2::splat(if in_camp { 50. } else { 42. }),
+            Vec2::splat(platform_size),
             pos,
             5.1,
-            north_angle(mount.outward) + fall * 0.45,
-            color,
+            platform_angle,
+            platform_color,
         );
         if let Some(gun) = mount.gun {
-            let angle = north_angle(mount.aim);
-            let dimensions = match gun {
-                Gun::MachineGun => Vec2::new(47., 49.),
-                Gun::Cannon => Vec2::new(36., 59.),
-                Gun::Mortar => Vec2::new(48., 50.),
-                _ => Vec2::new(49., 61.),
+            const WEAPON_SCALE: f32 = 0.9;
+            let angle = north_angle(mount.aim) + fall * 0.6;
+            // The cropped sprites use offsets to keep their barrels aligned with the mount.
+            let (dimensions, offset) = match gun {
+                Gun::MachineGun => (Vec2::new(47., 49.), Vec2::ZERO),
+                Gun::Cannon => (Vec2::new(36., 59.), Vec2::ZERO),
+                Gun::Flamethrower => (Vec2::new(49., 61.), Vec2::ZERO),
+                Gun::Artillery => (Vec2::new(25., 56.), Vec2::new(0., 2.5)),
+                Gun::HeavyMachineGun => (Vec2::new(25., 61.), Vec2::new(3.5, 0.)),
+                Gun::Mortar => (Vec2::new(48., 50.), Vec2::ZERO),
+                Gun::Missile => (Vec2::new(34., 36.), Vec2::new(0., 1.)),
+                Gun::Turret => (Vec2::new(36., 60.), Vec2::ZERO),
             };
+            let offset = Vec2::from_angle(angle).rotate(offset) - mount.aim * mount.recoil * 5.2;
             p.image(
                 6,
                 id,
                 &art.guns[gun as usize],
-                dimensions,
-                pos - mount.aim * mount.recoil * 5.2,
+                dimensions * WEAPON_SCALE,
+                pos + offset * WEAPON_SCALE,
                 6.,
-                angle + fall * 0.6,
+                angle,
                 detail,
             );
         } else if fall == 0. {
-            p.solid(
-                20,
-                id * 2,
-                Color::srgba(0.82, 0.80, 0.71, 0.76),
-                Vec2::new(11., 2.),
-                mount.pos,
-                5.3,
-            );
-            p.solid(
-                20,
-                id * 2 + 1,
-                Color::srgba(0.82, 0.80, 0.71, 0.76),
-                Vec2::new(2., 11.),
-                mount.pos,
-                5.3,
-            );
+            p.slot_plus(20, id * 2, mount.pos);
         }
     }
 
-    guards::draw(&mut p, &art, &battle, ui.guard_control);
+    guards::draw(&mut p, &art, &battle);
     for enemy in &battle.enemies {
         if !battle.can_see(enemy.pos) {
             continue;
         }
+        if let Some(index) = enemy.kind.brood_index() {
+            brood::draw(
+                &mut p,
+                &art,
+                &battle,
+                enemy,
+                index,
+                ui.map_scale,
+                ui.hovered_enemy == Some(enemy.id),
+            );
+            continue;
+        }
         let art_unit = &art.units[enemy.kind as usize];
+        let water = if matches!(enemy.state, EnemyState::Leap(_)) {
+            None
+        } else {
+            moat_clearance(battle.moat, enemy.pos)
+        };
+        let lit = battle.searchlight_clarity(enemy.pos).is_some();
+        let light = if lit { 1. } else { battle.light };
         let size = enemy.size();
-        let mut angle = north_angle(enemy.facing);
+        let angle = north_angle(enemy.facing);
+        let mut lift = 0.;
         let mut pos = enemy.pos;
         let mut dimensions = Vec2::splat(size);
         let (image, frame, opacity, z) = match enemy.state {
-            EnemyState::Advance | EnemyState::Breach { .. } if enemy.damage_flash > 0. => {
-                (&art_unit.actions, hit_frame(enemy.damage_flash), 1., 3.2)
-            }
-            EnemyState::Advance | EnemyState::Breach { .. } => {
-                (&art_unit.movement, (enemy.stride * 24.) as usize, 1., 3.2)
-            }
-            EnemyState::Attack { time, .. } => {
-                let (frame, offset, turn, scale) = attack_pose(enemy, time);
+            EnemyState::Attack { time, .. }
+            | EnemyState::Assault {
+                attack: Some(time), ..
+            } => {
+                let (frame, offset, scale) = attack_pose(enemy, time);
                 pos += offset;
-                angle += turn;
                 dimensions *= scale;
                 (&art_unit.actions, frame, 1., 3.3)
             }
+            EnemyState::Leap(leap) => {
+                let (frame, offset, scale) = leap_pose(enemy, leap);
+                lift = offset.y;
+                pos += offset;
+                dimensions *= scale;
+                (&art_unit.actions, frame, 1., 3.2)
+            }
+            EnemyState::Advance | EnemyState::Breach { .. } | EnemyState::Assault { .. } => {
+                if enemy.damage_flash > 0. && enemy.kind.uses_moving_hit_pose() {
+                    (&art_unit.actions, hit_frame(enemy.damage_flash), 1., 3.2)
+                } else {
+                    (&art_unit.movement, (enemy.stride * 24.) as usize, 1., 3.2)
+                }
+            }
             EnemyState::Dead(time) => {
-                draw_enemy_death(&mut p, &art, art_unit, enemy, time, battle.light);
+                if let Some(clearance) = water {
+                    enemy_water::draw_drowning(
+                        &mut p, &art, art_unit, enemy, time, clearance, light,
+                    );
+                } else {
+                    draw_enemy_death(&mut p, &art, art_unit, enemy, time, light);
+                }
                 continue;
             }
             EnemyState::Emerging(time) => {
@@ -975,18 +1343,6 @@ pub fn draw_world(
             }
         };
         let z = z + enemy_depth(enemy.pos.y);
-        p.image(
-            8,
-            enemy.id,
-            &art.shadow,
-            Vec2::new(size * 0.61, size * 0.49),
-            pos - Vec2::new(3., 5.),
-            z - 0.2,
-            angle,
-            Color::srgba(0., 0., 0., opacity * 0.57),
-        );
-        let lit = battle.searchlight_clarity(enemy.pos).is_some();
-        let light = if lit { 1. } else { battle.light };
         let color = if enemy.damage_flash > 0. && enemy.life > 0. {
             let level = lighting(light, 0.79, 1.).to_srgba().red;
             let hit = enemy.damage_flash / HIT_TIME;
@@ -1001,99 +1357,75 @@ pub fn draw_world(
         } else {
             lighting(light, 0.79, opacity)
         };
-        p.sprite(
-            9,
-            enemy.id,
-            Sprite {
-                image: image.clone(),
-                rect: Some(rect(256, 256, 6, frame)),
-                custom_size: Some(dimensions),
-                color,
-                ..default()
-            },
-            pos,
-            z,
-            angle,
-        );
+        let sprite = Sprite {
+            image: image.clone(),
+            rect: Some(enemy_frame(art_unit, frame)),
+            custom_size: Some(dimensions),
+            color,
+            ..default()
+        };
+        if let Some(clearance) = water {
+            enemy_water::draw_wading(&mut p, &art, enemy, sprite, pos, z, angle, clearance, light);
+        } else {
+            p.image(
+                8,
+                enemy.id,
+                &art.shadow,
+                Vec2::new(size * 0.61 - lift * 0.22, size * 0.49 - lift * 0.16),
+                enemy.pos - Vec2::new(3., 5.),
+                z - 0.2,
+                angle,
+                Color::srgba(0., 0., 0., opacity * 0.57 * (1. - lift / size)),
+            );
+            p.sprite(9, enemy.id, sprite, pos, z + lift * 0.048, angle);
+        }
         if enemy.burn > 0. {
             trap_fire::draw_burning_enemy(&mut p, &art, enemy, pos, z, battle.total_time);
         }
-        if enemy.available()
-            && (enemy.life < enemy.max_life || ui.hovered_enemy == Some(enemy.id) || enemy.boss)
-        {
-            let width = if enemy.boss {
-                59.
-            } else {
-                (size * 0.53).clamp(27., 46.)
-            };
-            let fraction = enemy.life / enemy.max_life;
-            let bar = enemy.pos + Vec2::new(0., size * 0.43 + 4.);
-            p.solid(
-                10,
-                enemy.id,
-                Color::srgba(0.07, 0.07, 0.065, 0.92),
-                Vec2::new(width + 2., 6.),
-                bar,
-                12.,
-            );
-            p.solid(
-                11,
-                enemy.id,
-                if enemy.boss {
-                    Color::srgb(0.91, 0.54, 0.30)
-                } else if enemy.kind.armor() > 0. {
-                    Color::srgb(0.46, 0.68, 0.82)
-                } else {
-                    Color::srgb(0.74, 0.27, 0.23)
-                },
-                Vec2::new(width * fraction, 3.),
-                bar + Vec2::new(-width * (1. - fraction) * 0.5, 0.),
-                12.1,
-            );
-        }
+        p.enemy_health(
+            enemy,
+            pos + Vec2::Y * (size * 0.43 + 4.),
+            ui.map_scale,
+            ui.hovered_enemy == Some(enemy.id),
+        );
     }
 
     for shot in &battle.shots {
-        let (screen_pos, angle) = shot.screen_flight(0.);
-        let image = match shot.gun {
-            Gun::Mortar => &art.mortar_round,
-            Gun::Cannon | Gun::Artillery | Gun::Missile => &art.shell,
-            Gun::Rotary | Gun::Flak => &art.burst,
-            _ => &art.bullet,
+        let (image, size) = match shot.gun {
+            Gun::Flamethrower => {
+                if battle.can_see(shot.start) {
+                    flamethrower::draw_shot(&mut p, &art, shot);
+                }
+                continue;
+            }
+            Gun::MachineGun => (&art.bullet, Vec2::new(9., 2.5)),
+            Gun::Missile if shot.arc > 0. => (&art.salvo_rocket, Vec2::new(26., 8.)),
+            Gun::Mortar => (&art.mortar_round, Vec2::new(23., 11.)),
+            Gun::Artillery => (&art.bullet, Vec2::new(9., 2.5)),
+            Gun::Cannon | Gun::Missile => (&art.shell, Vec2::new(18., 5.)),
+            Gun::Turret => (&art.burst, Vec2::new(23., 7.)),
+            Gun::HeavyMachineGun => (&art.bullet, Vec2::new(20., 6.)),
         };
+        let (screen_pos, angle) = shot.screen_flight(0.);
         p.image(
             13,
             shot.id,
             image,
-            if shot.arc > 0. {
-                Vec2::new(23., 11.)
-            } else {
-                Vec2::new(18., 5.)
-            },
+            size,
             screen_pos,
             9.,
             angle,
             Color::WHITE,
         );
-        if shot.gun == Gun::Missile {
-            let (tail, _) = shot.screen_flight(0.08);
-            let delta = screen_pos - tail;
-            p.sprite(
-                14,
-                shot.id,
-                Sprite::from_color(
-                    Color::srgba(0.85, 0.77, 0.61, 0.46),
-                    Vec2::new(delta.length().max(1.), 2.6),
-                ),
-                (tail + screen_pos) * 0.5,
-                8.7,
-                delta.to_angle(),
-            );
+        if shot.gun != Gun::Artillery {
+            draw_projectile_trail(&mut p, &art, shot, screen_pos, angle, size);
         }
     }
 
     for fx in &battle.effects {
-        if !battle.can_see(fx.pos) {
+        if !battle.can_see(fx.pos)
+            && !matches!(fx.kind, FxKind::FlameImpact { start, .. } if battle.can_see(start))
+        {
             continue;
         }
         let t = (fx.age / fx.life).clamp(0., 0.999);
@@ -1125,45 +1457,37 @@ pub fn draw_world(
                 trap_fire::draw(&mut p, &art, fx);
                 continue;
             }
-            FxKind::Muzzle(Gun::Flamethrower) => (
-                &art.flame,
-                Some(rect(124, 50, 1, (t * 12.) as usize)),
-                0.9,
-                fx.facing.to_angle(),
-            ),
+            FxKind::FlameImpact { start, travel } => {
+                flamethrower::draw_impact(&mut p, &art, fx, start, travel);
+                continue;
+            }
+            FxKind::Muzzle(Gun::Flamethrower) => continue, // From an older save.
             FxKind::Muzzle(_) => (
                 &art.flashes,
                 Some(rect(88, 100, 5, 25 + (t * 4.) as usize)),
                 0.93,
                 fx.facing.to_angle(),
             ),
-            FxKind::Blast(Gun::Mortar) => (
-                &art.explosions[0],
-                Some(rect(256, 256, 8, (t * 44.) as usize)),
-                0.96,
-                0.,
-            ),
-            FxKind::Blast(Gun::Missile) => (
+            FxKind::Blast(Gun::Cannon | Gun::Missile) => (
                 &art.explosions[1],
                 Some(rect(257, 251, 8, (t * 31.) as usize)),
                 0.96,
                 0.,
             ),
-            FxKind::Blast(_) => (
-                &art.explosions[2],
-                Some(rect(181, 205, 4, (t * 16.) as usize)),
-                0.96,
-                0.,
-            ),
-            FxKind::Hit => (&art.glow, None, (1. - t) * 0.75, 0.),
-            FxKind::Dirt => (&art.dirt, None, (1. - t) * 0.85, t * 1.1),
-            FxKind::MineBlast => (
+            FxKind::Blast(_) | FxKind::MineBlast => (
                 &art.explosions[0],
                 Some(rect(256, 256, 8, (t * 44.) as usize)),
                 0.96,
                 0.,
             ),
-            FxKind::Shock => (&art.glow, None, (1. - t) * 0.94, 0.),
+            FxKind::Hit => (&art.glow, None, (1. - t) * 0.75, 0.),
+            FxKind::Dirt => (&art.dirt, None, (1. - t) * 0.85, t * 1.1),
+            FxKind::Shock => (
+                &art.shock_burst,
+                Some(rect(181, 205, 4, (t * 16.) as usize)),
+                0.96,
+                0.,
+            ),
             FxKind::Spit => (&art.glow, None, 0.73, 0.),
             FxKind::Rupture => (&art.dirt, None, (1. - t) * 0.81, t * 1.4),
         };
@@ -1182,12 +1506,7 @@ pub fn draw_world(
                 Color::srgba(1., 0.55, 0.18, (1. - t) * 0.4),
             );
         }
-        let (pos, size) = if matches!(fx.kind, FxKind::Muzzle(Gun::Flamethrower)) {
-            (
-                fx.pos + fx.facing * 28.,
-                Vec2::new(fx.size * 1.6, fx.size * 0.65),
-            )
-        } else if matches!(fx.kind, FxKind::Spit) {
+        let (pos, size) = if matches!(fx.kind, FxKind::Spit) {
             (
                 fx.pos - fx.facing * fx.size * (1. - t),
                 Vec2::splat(22. - t * 7.),
@@ -1205,7 +1524,6 @@ pub fn draw_world(
                 rect: frame,
                 custom_size: Some(size),
                 color: match fx.kind {
-                    FxKind::Shock => Color::srgba(0.48, 0.86, 1., opacity),
                     FxKind::Spit | FxKind::Rupture => Color::srgba(0.62, 0.78, 0.29, opacity),
                     _ => Color::srgba(1., 1., 1., opacity),
                 },
@@ -1224,25 +1542,107 @@ pub fn draw_world(
     p.expire();
 }
 
-pub fn simulate(time: Res<Time>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
-    if ui.game_paused() || ui.reveal > 0.18 {
+pub fn simulate(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
+    if battle.lan_guest || battle.winner().is_some() || ui.reveal > 0.18 {
         return;
     }
-    battle.tick(time.delta_secs().min(0.05));
+    if battle.lan {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !ui.lobby.connected {
+            return;
+        }
+        battle.start_if_ready();
+    } else if ui.game_paused(battle.phase) {
+        return;
+    }
+    const MAX_STEP: f64 = 0.05;
+    let delta = time.delta_secs_f64();
+    if battle.phase != Phase::Night {
+        battle.tick(delta.min(MAX_STEP));
+        return;
+    }
+    battle.guard_jeep = Some((
+        ui.show_parked_jeep(&battle),
+        ui.expedition_animations
+            .front()
+            .and_then(expedition::jeep_bounds),
+    ));
+    // Keep movement and combat steps bounded even when the clock is sped up.
+    let mut remaining = delta
+        * if battle.lan {
+            1.
+        } else {
+            ui.speed_multiplier()
+        };
+    while remaining > 0. && battle.phase == Phase::Night {
+        let step = remaining.min(MAX_STEP);
+        battle.tick(step);
+        remaining -= step;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn enemy_health_is_readable_above_fog_at_wide_zoom() {
+        use bevy::ecs::world::CommandQueue;
+
+        let mut battle = Battle::siege(crate::hive::Side::Outpost);
+        battle.start_night();
+        battle.tick(crate::hive::Hive::FIRST_HATCH);
+        let enemy = &mut battle.enemies[0];
+        enemy.life = enemy.max_life / 2.;
+
+        let mut world = World::new();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let mut cache = DrawCache::default();
+        let scale = 4.25;
+        Painter {
+            commands: &mut commands,
+            cache: &mut cache,
+            used: HashSet::new(),
+        }
+        .enemy_health(enemy, Vec2::ZERO, scale, false);
+        queue.apply(&mut world);
+
+        let track = cache.0[&(11, enemy.id)];
+        let fill = cache.0[&(12, enemy.id)];
+        let track_size = world.get::<Sprite>(track).unwrap().custom_size.unwrap();
+        let fill_size = world.get::<Sprite>(fill).unwrap().custom_size.unwrap();
+        let fill_pos = world.get::<Transform>(fill).unwrap().translation;
+        assert!(world.get::<Transform>(track).unwrap().translation.z > fog::FOG_Z);
+        assert_eq!(track_size / scale, Vec2::new(24., 5.));
+        assert_eq!(fill_size, Vec2::new(track_size.x / 2., track_size.y));
+        assert_eq!(fill_pos.x - fill_size.x / 2., -track_size.x / 2.);
+    }
+
+    #[test]
+    fn every_attack_enters_its_contact_cel_at_the_damage_tick() {
+        for kind in Kind::ALL {
+            let interval = kind.spec().interval;
+            let impact = interval * ATTACK_IMPACT;
+            assert_eq!(attack_frame(kind, 0.), 0, "{kind:?}");
+            assert_eq!(attack_frame(kind, impact.next_down()), 5, "{kind:?}");
+            assert_eq!(attack_frame(kind, impact), 6, "{kind:?}");
+            assert_eq!(attack_frame(kind, interval), 11, "{kind:?}");
+        }
+        let release = Kind::Spitter.spec().interval * SPIT_RELEASE;
+        assert_eq!(attack_frame(Kind::Spitter, release.next_down()), 3);
+        assert_eq!(attack_frame(Kind::Spitter, release), 4);
+    }
+
     fn camera_app() -> App {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<bevy_egui::EguiUserTextures>()
             .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
             .init_resource::<Drag>()
             .init_resource::<Interface>()
-            .insert_resource(Battle::new("Test".into(), false))
+            .insert_resource(Battle::new(false))
             .add_message::<WindowEvent>()
             .add_systems(Update, camera_input);
         app.world_mut().spawn(Window::default());
@@ -1251,50 +1651,110 @@ mod tests {
     }
 
     #[test]
-    fn soldier_mode_routes_movement_and_a_quick_click_to_the_guard() {
-        use crate::battle::Job;
-        use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
-
+    fn enemy_overview_shortcuts_pause_night_combat_and_preserve_manual_pause() {
         let mut app = camera_app();
-        let world = app.world_mut();
-        let mut battle = world.resource_mut::<Battle>();
-        battle.assign(Job::Soldiers, 1);
-        battle.start_night();
-        world
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyF);
-        app.update();
-        assert!(app.world().resource::<Interface>().guard_control);
-        let world = app.world_mut();
-        let mut keyboard = world.resource_mut::<ButtonInput<KeyCode>>();
-        keyboard.clear();
-        keyboard.press(KeyCode::KeyD);
-        let window = world
-            .query_filtered::<Entity, With<Window>>()
-            .single(world)
-            .unwrap();
-        world.write_message(WindowEvent::CursorMoved(CursorMoved {
-            window,
-            position: Vec2::new(380., 270.),
-            delta: None,
-        }));
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            world.write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
-                window,
-                button: MouseButton::Left,
-                state,
-            }));
+        app.add_systems(Update, simulate.after(camera_input));
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_millis(40));
+
+        let press = |app: &mut App, key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            app.update();
+        };
+        let night_time = |app: &App| app.world().resource::<Battle>().time;
+
+        press(&mut app, KeyCode::KeyM);
+        let ui = app.world().resource::<Interface>();
+        assert!(ui.enemy_overview_open);
+        assert!(!ui.game_paused(Phase::Day));
+        press(&mut app, KeyCode::KeyM);
+
+        app.world_mut().resource_mut::<Battle>().start_night();
+        for close in [KeyCode::KeyM, KeyCode::KeyS, KeyCode::Escape] {
+            let before = night_time(&app);
+            press(&mut app, KeyCode::KeyM);
+            let ui = app.world().resource::<Interface>();
+            assert!(ui.enemy_overview_open);
+            assert!(ui.game_paused(Phase::Night));
+            assert_eq!(night_time(&app), before);
+
+            press(&mut app, close);
+            assert!(!app.world().resource::<Interface>().enemy_overview_open);
+            assert!(night_time(&app) > before);
         }
-        app.update();
-        let orders = app.world().resource::<Battle>().guard_input.unwrap();
-        assert_eq!(orders.movement, Vec2::X);
-        assert!(orders.fire && orders.aim.is_some());
-        assert!(app.world().resource::<Interface>().selected.is_none());
+
+        press(&mut app, KeyCode::Space);
+        let before = night_time(&app);
+        press(&mut app, KeyCode::KeyM);
+        press(&mut app, KeyCode::Space);
+        press(&mut app, KeyCode::KeyM);
+        assert!(app.world().resource::<Interface>().paused);
+        assert_eq!(night_time(&app), before);
     }
 
     #[test]
-    fn engineering_places_wall_structures_and_repeats_ground_placement() {
-        use crate::battle::TrapKind;
+    fn old_soldier_inputs_leave_the_battle_and_camera_controls_available() {
+        use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
+
+        let mut app = camera_app();
+        app.world_mut().resource_mut::<Battle>().start_night();
+        app.update();
+        let guard = app.world().resource::<Battle>().guards[2].pos;
+        let click = |app: &mut App, point: Vec2, button| {
+            let world = app.world_mut();
+            let ui = world.resource::<Interface>();
+            let offset = (point - ui.map_center) * Vec2::new(1., -1.) / ui.map_scale;
+            let (window, size) = world
+                .query::<(Entity, &Window)>()
+                .single(world)
+                .map(|(entity, window)| (entity, Vec2::new(window.width(), window.height())))
+                .unwrap();
+            world.write_message(WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position: size * 0.5 + offset,
+                delta: None,
+            }));
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                world.write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+                    window,
+                    button,
+                    state,
+                }));
+            }
+            app.update();
+        };
+        let snapshot = ron::to_string(app.world().resource::<Battle>()).unwrap();
+        let center = app.world().resource::<Interface>().map_center;
+        click(&mut app, guard, MouseButton::Left);
+        click(&mut app, Vec2::Y * 180., MouseButton::Right);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyF);
+        app.update();
+        assert_eq!(app.world().resource::<Interface>().map_center, center);
+        assert!(app.world().resource::<Interface>().selected.is_none());
+        assert_eq!(
+            ron::to_string(app.world().resource::<Battle>()).unwrap(),
+            snapshot
+        );
+
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(40));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyD);
+        app.update();
+        assert!(app.world().resource::<Interface>().map_center.x > center.x);
+    }
+
+    #[test]
+    fn engineering_repeats_ground_placement() {
+        use crate::battle::{Research, TrapKind};
         use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
 
         let mut app = camera_app();
@@ -1323,25 +1783,35 @@ mod tests {
             app.update();
         };
 
-        let tower = WallEquipment::Watchtower;
-        let tile = WallEquipment::tiles().next().unwrap();
+        {
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            battle.scrap = 1_000;
+            battle.research_points = 100;
+            for project in [Research::WorkshopMethods, Research::SalvageSorting] {
+                battle.complete_research(project);
+            }
+        }
         app.world_mut()
             .resource_mut::<Interface>()
-            .start_placement(Placement::Wall(tower));
-        click(&mut app, Vec2::ZERO);
-        assert!(app.world().resource::<Interface>().placement == Some(Placement::Wall(tower)));
-        click(&mut app, tile.center());
-        assert!(app.world().resource::<Battle>().watchtower_tile() == Some(tile));
-        assert!(app.world().resource::<Interface>().placement.is_none());
-
-        app.world_mut()
-            .resource_mut::<Interface>()
-            .start_placement(Placement::Trap(TrapKind::Mine));
+            .start_placement(TrapKind::Stakes);
         for x in [-68., 68.] {
             click(&mut app, Vec2::new(x, FORT + 66.));
         }
         assert_eq!(app.world().resource::<Battle>().traps.len(), 2);
         assert!(app.world().resource::<Interface>().placement.is_some());
+        app.world_mut()
+            .resource_mut::<Battle>()
+            .complete_research(Research::MetalBarriers);
+        click(&mut app, Vec2::new(0., -(FORT + 66.)));
+        let battle = app.world().resource::<Battle>();
+        assert_eq!(battle.traps.len(), 3);
+        assert!(
+            battle
+                .traps
+                .iter()
+                .all(|trap| trap.kind == TrapKind::MetalBarrier)
+        );
+
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::Escape);
@@ -1367,12 +1837,19 @@ mod tests {
                 life: 24.,
                 max_life: 24.,
                 kind: Kind::Walker,
+                mutation: 1,
+                adaptations: Default::default(),
+                shielded: false,
+                haste: false,
+                split_released: false,
                 boss: false,
                 stride: 0.,
                 approach: Vec2::NEG_X,
+                detour: None,
                 damage_flash: 0.,
                 slow: 0.,
                 burn: 0.,
+                fence_contact_time: 0.,
                 state: EnemyState::Advance,
                 death_origin: DeathOrigin::default(),
             });
@@ -1486,6 +1963,24 @@ mod tests {
     }
 
     #[test]
+    fn escape_dismisses_the_hive_chamber_before_opening_the_game_menu() {
+        let mut app = camera_app();
+        app.insert_resource(Battle::siege(crate::hive::Side::Hive));
+        app.world_mut().resource_mut::<Interface>().hive_chamber =
+            Some(crate::hive_ui::Chamber::Hatchery);
+
+        for expected_menu in [false, true] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::Escape);
+            app.update();
+            let ui = app.world().resource::<Interface>();
+            assert!(ui.hive_chamber.is_none());
+            assert_eq!(ui.game_menu_open, expected_menu);
+        }
+    }
+
+    #[test]
     fn space_freezes_night_time_and_resumes_it_on_the_next_press() {
         let mut app = camera_app();
         app.add_systems(Update, simulate.after(camera_input));
@@ -1515,18 +2010,26 @@ mod tests {
             life: 24.,
             max_life: 24.,
             kind: Kind::Walker,
+            mutation: 1,
+            adaptations: Default::default(),
+            shielded: false,
+            haste: false,
+            split_released: false,
             boss: false,
             stride: 0.,
             approach: Vec2::NEG_X,
+            detour: None,
             damage_flash: 0.,
             slow: 0.,
             burn: 0.,
+            fence_contact_time: 0.,
             state: EnemyState::Advance,
             death_origin: DeathOrigin::default(),
         });
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(40));
+        let delta = std::time::Duration::from_millis(40);
+        let world = app.world_mut();
+        world.resource_mut::<Time>().advance_by(delta);
+        world.resource_mut::<Time<Real>>().advance_by(delta);
         press(&mut app, KeyCode::Space);
         let ui = app.world().resource::<Interface>();
         assert!(ui.paused);
@@ -1552,36 +2055,108 @@ mod tests {
     }
 
     #[test]
-    fn cheat_shortcut_requires_both_modifiers_and_activates_once_per_press() {
+    fn speed_shortcuts_scale_combat_time_and_reserve_the_horizontal_arrows() {
         let mut app = camera_app();
+        app.add_systems(Update, simulate.after(camera_input));
+        let world = app.world_mut();
+        world.resource_mut::<Battle>().start_night();
+        let delta = std::time::Duration::from_secs_f64(0.04);
+        world.resource_mut::<Time>().advance_by(delta);
+        world.resource_mut::<Time<Real>>().advance_by(delta);
+        let center = world.resource::<Interface>().map_center;
+
+        let mut elapsed = 0.;
+        for (control, arrow, multiplier) in [
+            (KeyCode::ControlLeft, KeyCode::ArrowLeft, 0.5),
+            (KeyCode::ControlRight, KeyCode::ArrowLeft, 0.25),
+            (KeyCode::ControlLeft, KeyCode::ArrowLeft, 0.25),
+            (KeyCode::ControlRight, KeyCode::ArrowRight, 0.5),
+            (KeyCode::ControlLeft, KeyCode::ArrowRight, 1.),
+            (KeyCode::ControlLeft, KeyCode::ArrowRight, 2.),
+            (KeyCode::ControlLeft, KeyCode::ArrowRight, 4.),
+            (KeyCode::ControlLeft, KeyCode::ArrowRight, 8.),
+            (KeyCode::ControlLeft, KeyCode::ArrowRight, 8.),
+        ] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(control);
+            keys.press(arrow);
+            app.update();
+            elapsed += delta.as_secs_f64() * multiplier;
+            let ui = app.world().resource::<Interface>();
+            assert_eq!(ui.speed_multiplier(), multiplier);
+            assert_eq!(ui.map_center.x, center.x);
+            assert!((app.world().resource::<Battle>().time - elapsed).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn cheat_shortcuts_grant_bonuses_and_shift_also_unlocks_research() {
+        use crate::battle::Research;
+
+        let mut app = camera_app();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(40));
         let battle_values = |app: &App| {
             let battle = app.world().resource::<Battle>();
             (
-                [battle.ammo, battle.fuel, battle.scrap, battle.population],
+                [
+                    battle.ammo,
+                    battle.fuel,
+                    battle.scrap,
+                    battle.research_points,
+                    battle.population,
+                ],
                 battle.night,
             )
         };
-        for modifier in [KeyCode::ControlLeft, KeyCode::ShiftRight] {
+        let press = |app: &mut App, modifiers: &[KeyCode]| {
             let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keyboard.reset_all();
-            keyboard.press(modifier);
+            for &modifier in modifiers {
+                keyboard.press(modifier);
+            }
             keyboard.press(KeyCode::ArrowUp);
             app.update();
-            assert_eq!(battle_values(&app), ([330, 80, 103, 16], 1));
+        };
+        for modifiers in [&[][..], &[KeyCode::ShiftRight][..]] {
+            press(&mut app, modifiers);
+            assert_eq!(battle_values(&app), ([330, 80, 103, 0, 16], 1));
         }
+        let center = app.world().resource::<Interface>().map_center;
 
-        let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keyboard.reset_all();
-        keyboard.press(KeyCode::ControlLeft);
-        keyboard.press(KeyCode::ShiftRight);
-        keyboard.press(KeyCode::ArrowUp);
-        app.update();
-        assert_eq!(battle_values(&app), ([10_330, 10_080, 10_103, 116], 2));
+        press(&mut app, &[KeyCode::ControlLeft]);
+        assert_eq!(
+            battle_values(&app),
+            ([10_330, 10_080, 10_103, 10_000, 26], 2)
+        );
+        assert_eq!(app.world().resource::<Interface>().map_center, center);
+        assert!(
+            Research::ALL
+                .into_iter()
+                .all(|project| !app.world().resource::<Battle>().researched(project))
+        );
+
+        app.world_mut().resource_mut::<Battle>().start_night();
+        press(&mut app, &[KeyCode::ControlRight, KeyCode::ShiftLeft]);
+        assert_eq!(
+            battle_values(&app),
+            ([20_330, 20_080, 20_103, 20_000, 36], 2)
+        );
+        assert_eq!(app.world().resource::<Interface>().map_center, center);
+        let battle = app.world().resource::<Battle>();
+        for project in Research::ALL {
+            assert_eq!(battle.researched(project), project.available_in_workshop());
+        }
 
         let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keyboard.clear();
         keyboard.press(KeyCode::ArrowUp);
         app.update();
-        assert_eq!(battle_values(&app), ([10_330, 10_080, 10_103, 116], 2));
+        assert_eq!(
+            battle_values(&app),
+            ([20_330, 20_080, 20_103, 20_000, 36], 2)
+        );
     }
 }

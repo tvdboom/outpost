@@ -1,18 +1,21 @@
 use bevy::prelude::*;
 
-use super::{Painter, expedition, north_angle};
+use super::{Painter, expedition, north_angle, rect};
 use crate::{
     assets::Art,
     battle::{
-        Battle, Fx, Material, WALL_COLLAPSE_TIME, WALL_RECOIL_TIME, WALL_TILE_WIDTH, WallTile,
+        Battle, FORT, Fx, Material, WALL_COLLAPSE_TIME, WALL_DEPTH, WALL_RECOIL_TIME, WALL_SIDES,
+        WALL_TILE_WIDTH, WallTile,
     },
     fort::GATE_POS,
 };
 
-const DEPTH: f32 = 24.;
-const PIECES: usize = 7;
+pub(super) const DEPTH: f32 = WALL_DEPTH;
 const WALL_DIRT_GROUP: u8 = 35;
-const WALL_SCAR_GROUP: u8 = 36;
+const CORNER_LAMP_GROUP: u8 = 3;
+
+mod fracture;
+pub(super) use fracture::Fractures;
 
 pub(super) struct WallArt<'a> {
     image: &'a Handle<Image>,
@@ -36,7 +39,16 @@ impl<'a> WallArt<'a> {
         }
     }
 
-    pub fn draw(&self, p: &mut Painter, art: &Art, battle: &Battle, tint: Color, gate_open: f32) {
+    pub fn draw(
+        &self,
+        p: &mut Painter,
+        art: &Art,
+        battle: &Battle,
+        images: &mut Assets<Image>,
+        fractures: &mut Fractures,
+        tint: Color,
+        gate_open: f32,
+    ) {
         for tile in WallTile::all() {
             let id = tile.index() as u64;
             let section = battle.wall_section(tile);
@@ -44,168 +56,135 @@ impl<'a> WallArt<'a> {
             let center = tile.center();
             let gate = center == GATE_POS;
             let outward = tile.outward();
-            let angle = north_angle(outward);
-            if section.integrity <= 0.62 {
-                let rubble = 1. - section.collapse / WALL_COLLAPSE_TIME;
+            let base_angle = north_angle(outward);
+            if damage > 0.42 {
+                let debris = ((damage - 0.42) / 0.58).clamp(0., 1.);
                 p.image(
                     WALL_DIRT_GROUP,
                     id,
                     &art.dirt,
-                    Vec2::new(73., 49.),
-                    center,
+                    Vec2::new(WALL_TILE_WIDTH, 57.),
+                    center + outward * 5.,
                     1.1,
-                    angle,
-                    Color::srgba(0.35, 0.26, 0.19, 0.45 + 0.4 * rubble),
+                    base_angle,
+                    Color::srgba(0.35, 0.26, 0.19, debris * 0.78),
                 );
-            }
-            let debris = if section.integrity == 0. {
-                1. - section.collapse / WALL_COLLAPSE_TIME * 0.3
-            } else {
-                (damage - 0.24).max(0.) * 0.92
-            };
-            if debris > 0. {
                 self.rubble(p, tile, tint, debris);
             }
             if section.open() {
+                fractures.clear(id);
                 continue;
             }
 
             let hit = section.recoil / WALL_RECOIL_TIME;
             let bounce = hit * (hit * 7.6).sin();
-            let center = center - outward * (hit * 3.2 + bounce * 1.5);
-            let angle = angle + bounce * 0.07;
+            let center = center - outward * (hit * 2.4 + bounce * 1.1);
+            let wobble = bounce * 0.05;
             let tint = tint.to_srgba();
-            let shade = 1. - damage * 0.32;
+            let shade = 1. - damage * 0.21;
             let flashed = Color::srgba(
-                (tint.red * shade + hit * 0.27).min(1.),
-                (tint.green * shade + hit * 0.16).min(1.),
+                (tint.red * shade + hit * 0.20).min(1.),
+                (tint.green * shade + hit * 0.13).min(1.),
                 tint.blue * shade + hit * 0.06,
                 1.,
             );
-            if gate && section.integrity > 0. {
+            let (source, dimensions, angle, scar, material) = if gate {
+                (
+                    &art.gate,
+                    self.gate_dimensions,
+                    wobble,
+                    -section.scar,
+                    Material::Wood,
+                )
+            } else {
+                (
+                    self.image,
+                    self.dimensions,
+                    base_angle + wobble,
+                    section.scar,
+                    self.material,
+                )
+            };
+            let texture = fractures.texture(images, source, material, id, scar, section.integrity);
+            if section.integrity == 0. {
+                let progress = 1. - section.collapse / WALL_COLLAPSE_TIME;
+                let drift = progress * (2. - progress);
+                let turn = Vec2::from_angle(angle);
+                let split = (0.5 + scar / WALL_TILE_WIDTH).clamp(0.3, 0.7);
+                for (piece, (start, end, side)) in
+                    [(0., split, -1.), (split, 1., 1.)].into_iter().enumerate()
+                {
+                    let width = end - start;
+                    let along = (start + width * 0.5 - 0.5) * WALL_TILE_WIDTH;
+                    let pos = center + turn.rotate(Vec2::X * (along + side * 11. * drift))
+                        - outward * (16. * drift);
+                    p.sprite(
+                        1,
+                        id * 2 + piece as u64,
+                        Sprite {
+                            image: texture.clone(),
+                            rect: Some(Rect::new(
+                                start * dimensions.x,
+                                0.,
+                                end * dimensions.x,
+                                dimensions.y,
+                            )),
+                            custom_size: Some(
+                                Vec2::new(WALL_TILE_WIDTH * width, DEPTH) * (1. - progress * 0.32),
+                            ),
+                            color: flashed.with_alpha(1. - progress * progress),
+                            ..default()
+                        },
+                        pos,
+                        4.,
+                        angle + side * 0.59 * drift,
+                    );
+                }
+            } else if gate {
                 expedition::gate(
                     p,
                     art,
                     self.material,
                     center,
-                    self.gate_dimensions,
+                    (&texture, dimensions),
                     gate_open,
                     flashed,
                 );
-            } else if section.integrity > 0.72 {
-                p.image(
-                    1,
-                    id * PIECES as u64,
-                    self.image,
-                    Vec2::new(WALL_TILE_WIDTH + 0.8, DEPTH),
-                    center,
-                    4.,
-                    angle,
-                    flashed,
-                );
             } else {
-                let progress = if section.integrity == 0. {
-                    1. - section.collapse / WALL_COLLAPSE_TIME
-                } else {
+                let tangent = tile.tangent();
+                let trim = |toward: Vec2| {
+                    let end = FORT - WALL_TILE_WIDTH * 0.5;
+                    if self.material != Material::Wood && tile.center().dot(toward) >= end {
+                        let corner = (outward + toward) * FORT;
+                        if miter_intact(battle, tile, WallTile::at(toward, corner)) {
+                            return DEPTH * 0.5;
+                        }
+                    }
                     0.
                 };
-                let rotation = Vec2::from_angle(angle);
-                let width = WALL_TILE_WIDTH / PIECES as f32;
-                for piece in 0..PIECES {
-                    let variation = noise(id, piece as u64);
-                    let along = (piece as f32 + 0.5) * width - WALL_TILE_WIDTH * 0.5;
-                    let broken = (along - section.scar).abs() < 12.;
-                    let fall = (progress * 1.26 - variation * 0.24).clamp(0., 1.);
-                    let lean = if broken {
-                        (1. - section.integrity) * (variation - 0.5)
-                    } else {
-                        0.
-                    };
-                    if section.integrity > 0.
-                        && section.integrity < 0.28
-                        && (along - section.scar).abs() < 4.7
-                    {
-                        continue;
-                    }
-                    let offset = Vec2::new(
-                        along + (variation - 0.5) * 47. * fall,
-                        lean * 14. + (variation * 19. - 38.) * fall,
-                    );
-                    let bounds = Rect::from_corners(
-                        Vec2::new(piece as f32 / PIECES as f32, 0.),
-                        Vec2::new((piece + 1) as f32 / PIECES as f32, 1.),
-                    );
-                    p.sprite(
-                        1,
-                        id * PIECES as u64 + piece as u64,
-                        self.fragment(
-                            bounds,
-                            Vec2::new(width + 0.2 - lean.abs() * 2., DEPTH * (1. - fall * 0.47)),
-                            flashed.with_alpha(1. - ((fall - 0.65) / 0.35).clamp(0., 1.)),
-                        ),
-                        center + rotation.rotate(offset),
-                        4. + piece as f32 * 0.001,
-                        angle + lean + fall * (variation - 0.4) * 3.5,
-                    );
-                }
+                let start = trim(-tangent);
+                let end = trim(tangent);
+                let size = Vec2::new(WALL_TILE_WIDTH + 0.8 - start - end, DEPTH);
+                p.sprite(
+                    1,
+                    id * 2,
+                    Sprite {
+                        image: texture,
+                        rect: Some(Rect::new(
+                            start / WALL_TILE_WIDTH * dimensions.x,
+                            0.,
+                            (1. - end / WALL_TILE_WIDTH) * dimensions.x,
+                            dimensions.y,
+                        )),
+                        custom_size: Some(size),
+                        color: flashed,
+                        ..default()
+                    },
+                    center + tangent * ((start - end) * 0.5),
+                    4.,
+                    angle,
+                );
             }
-            if section.integrity > 0. && damage > 0. {
-                self.scars(p, id, center, angle, section.scar, damage);
-            }
-        }
-    }
-
-    fn scars(&self, p: &mut Painter, id: u64, center: Vec2, angle: f32, scar: f32, damage: f32) {
-        let rotation = Vec2::from_angle(angle);
-        let mirror = if id.is_multiple_of(2) { 1. } else { -1. };
-        let edges = [
-            ((-9., 10.), (-3., 4.)),
-            ((-3., 4.), (-5., 0.)),
-            ((-5., 0.), (2., -4.)),
-            ((2., -4.), (0., -11.)),
-            ((-3., 4.), (5., 5.)),
-            ((5., 5.), (12., 1.)),
-            ((12., 1.), (16., 3.)),
-            ((2., -4.), (10., -7.)),
-        ];
-        let count = if damage > 0.58 {
-            8
-        } else if damage > 0.30 {
-            6
-        } else {
-            4
-        };
-        let (_, lip) = self.palette();
-        let width = 1.6 + damage * 2.7;
-        for (index, ((ax, ay), (bx, by))) in edges.into_iter().take(count).enumerate() {
-            let local = |x: f32, y| Vec2::new((scar + x * mirror).clamp(-31., 31.), y);
-            let start = local(ax, ay);
-            let end = local(bx, by);
-            let delta = end - start;
-            let pos = center + rotation.rotate((start + end) / 2.);
-            let key = id * 16 + index as u64 * 2;
-            p.sprite(
-                WALL_SCAR_GROUP,
-                key,
-                Sprite::from_color(
-                    lip.with_alpha(0.88),
-                    Vec2::new(delta.length() + width * 0.7, width + 0.65),
-                ),
-                pos + rotation.rotate(Vec2::new(0.8, -1.05)),
-                4.10,
-                angle + delta.to_angle(),
-            );
-            p.sprite(
-                WALL_SCAR_GROUP,
-                key + 1,
-                Sprite::from_color(
-                    Color::srgba(0.075, 0.052, 0.041, 0.95),
-                    Vec2::new(delta.length() + width * 0.7, width),
-                ),
-                pos,
-                4.11,
-                angle + delta.to_angle(),
-            );
         }
     }
 
@@ -218,7 +197,7 @@ impl<'a> WallArt<'a> {
             }
             let roll = noise(id, piece);
             let side = if piece < 5 { 1. } else { -1. };
-            let along = (roll - 0.5) * 63.;
+            let along = (roll - 0.5) * WALL_TILE_WIDTH;
             let depth = side * (17. + noise(id, piece + 8) * 24.);
             let pos = tile.center() + tile.tangent() * along + tile.outward() * depth;
             let size = self.chip_size(4.5 + roll * 6.5);
@@ -230,6 +209,47 @@ impl<'a> WallArt<'a> {
                 2.25,
                 north_angle(tile.outward()) + roll * 5.,
             );
+        }
+    }
+
+    pub fn corners(&self, p: &mut Painter, art: &Art, battle: &Battle, tint: Color) {
+        let image = match self.material {
+            Material::Wood => &art.post,
+            Material::Stone => &art.stone_corner,
+            Material::Metal => &art.metal_corner,
+        };
+        for (index, outward) in WALL_SIDES.into_iter().enumerate() {
+            let adjacent = Vec2::new(outward.y, -outward.x);
+            let pos = (outward + adjacent) * FORT;
+            let a = WallTile::at(outward, pos);
+            let b = WallTile::at(adjacent, pos);
+            if battle.wall_section(a).open() && battle.wall_section(b).open() {
+                continue;
+            }
+            if self.material == Material::Wood || miter_intact(battle, a, b) {
+                let integrity = battle
+                    .wall_section(a)
+                    .integrity
+                    .min(battle.wall_section(b).integrity);
+                let shade = if self.material == Material::Wood {
+                    1.
+                } else {
+                    1. - (1. - integrity) * 0.32
+                };
+                let c = tint.to_srgba();
+                p.image(
+                    2,
+                    index as u64,
+                    image,
+                    Vec2::splat(DEPTH),
+                    pos,
+                    4.4,
+                    north_angle(outward),
+                    Color::srgba(c.red * shade, c.green * shade, c.blue * shade, c.alpha),
+                );
+            }
+            let diagonal = (outward + adjacent).normalize();
+            draw_corner_lamp(p, art, index as u64, pos, diagonal, tint, 1. - battle.light);
         }
     }
 
@@ -309,6 +329,53 @@ impl<'a> WallArt<'a> {
             Material::Metal => (Color::srgb(0.65, 0.59, 0.52), Color::srgb(1., 0.74, 0.40)),
         }
     }
+}
+
+fn draw_corner_lamp(
+    p: &mut Painter,
+    art: &Art,
+    index: u64,
+    corner: Vec2,
+    outward: Vec2,
+    tint: Color,
+    power: f32,
+) {
+    let angle = north_angle(outward);
+    let id = index * 3;
+    let center = corner - outward * 7.;
+    let lens = center - outward * 4.;
+    let sprite = |frame, color| Sprite {
+        image: art.corner_lamp.clone(),
+        rect: Some(rect(96, 144, 2, frame)),
+        custom_size: Some(Vec2::new(17., 24.)),
+        color,
+        ..default()
+    };
+    p.sprite(CORNER_LAMP_GROUP, id, sprite(0, tint), center, 4.7, angle);
+    if power > 0. {
+        p.image(
+            CORNER_LAMP_GROUP,
+            id + 1,
+            &art.glow,
+            Vec2::new(83., 69.),
+            lens - outward * 4.,
+            4.6,
+            angle,
+            Color::srgba(1., 0.77, 0.52, power * 0.15),
+        );
+        p.sprite(
+            CORNER_LAMP_GROUP,
+            id + 2,
+            sprite(1, Color::srgba(0.94, 0.87, 0.73, power * 0.57)),
+            center,
+            4.71,
+            angle,
+        );
+    }
+}
+
+fn miter_intact(battle: &Battle, a: WallTile, b: WallTile) -> bool {
+    battle.wall_section(a).integrity > 0.72 && battle.wall_section(b).integrity > 0.72
 }
 
 fn noise(seed: u64, index: u64) -> f32 {

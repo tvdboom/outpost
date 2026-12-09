@@ -5,7 +5,7 @@ use winit::{
     window::Icon,
 };
 
-// Matches the icon group in zombo.rc.
+// Matches the icon group in outpost.rc.
 const ICON_ID: u16 = 1;
 
 pub fn apply(primary_window: Single<Entity, With<PrimaryWindow>>, _main_thread: NonSendMarker) {
@@ -25,7 +25,7 @@ pub fn apply(primary_window: Single<Entity, With<PrimaryWindow>>, _main_thread: 
                 window.set_window_icon(Some(window_icon));
                 window.set_taskbar_icon(Some(taskbar_icon));
             }
-            (Err(error), _) | (_, Err(error)) => warn!("Could not load the Zombo icon: {error}"),
+            (Err(error), _) | (_, Err(error)) => warn!("Could not load the Outpost icon: {error}"),
         }
     });
 }

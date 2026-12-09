@@ -1,0 +1,176 @@
+use super::*;
+use crate::{expeditions::Route, hive::Side, hud::FiringSetting};
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum PlayerOrder {
+    Ready(bool),
+    Hive(crate::hive::Order),
+    Outpost(FortOrder),
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum FortOrder {
+    Repair,
+    Reinforce,
+    UpgradeMaterial,
+    RepairFence,
+    UpgradeFence,
+    Electrify,
+    BuildFence,
+    DigMoat,
+    RepairWallSection(WallTile),
+    RepairFencePanel(FencePanel),
+    PlaceTrap(TrapKind, Vec2),
+    Install(usize, Gun),
+    SellGun(usize),
+    UpgradeGun(Gun),
+    Research(Research),
+    Assign(Job, u32),
+    Launch(Route),
+    Broadcast(BroadcastPower),
+    WallEquipment(WallEquipment, WallTile),
+    SellWatchtower(WallTile),
+    Searchlight(Option<WallTile>, SearchlightPower),
+    FencePower,
+    Mine(MineTrigger),
+    Resupply(Resupply),
+    Firing(Option<usize>, Gun, FiringSetting),
+    AirOnly(Option<usize>, bool),
+}
+
+impl Battle {
+    pub(crate) fn start_if_ready(&mut self) {
+        if self.lan
+            && !self.lan_guest
+            && self.phase == Phase::Day
+            && self
+                .hive
+                .as_ref()
+                .is_some_and(|hive| hive.ready == [true; 2])
+        {
+            self.start_night();
+        }
+    }
+
+    pub(crate) fn issue_fort(&mut self, order: FortOrder) -> bool {
+        self.issue(PlayerOrder::Outpost(order))
+    }
+
+    pub(crate) fn issue(&mut self, order: PlayerOrder) -> bool {
+        let sound_count = self.sounds.len();
+        let changed = self.apply_order(self.local_side, order);
+        if changed && self.lan_guest {
+            self.sounds.truncate(sound_count);
+            self.pending_actions.push(order);
+        }
+        changed
+    }
+
+    pub(crate) fn apply_order(&mut self, side: Side, order: PlayerOrder) -> bool {
+        if self.phase == Phase::Lost || self.winner().is_some() {
+            return false;
+        }
+        match order {
+            PlayerOrder::Ready(ready) if self.lan && self.phase == Phase::Day => {
+                let ready_slot = &mut self.hive.as_mut().unwrap().ready[side.index()];
+                let changed = *ready_slot != ready;
+                *ready_slot = ready;
+                changed
+            }
+            PlayerOrder::Hive(order) if side == Side::Hive => self
+                .hive
+                .as_mut()
+                .is_some_and(|hive| hive.apply(order, self.phase == Phase::Night, self.time)),
+            PlayerOrder::Outpost(order) if side == Side::Outpost => {
+                let before = self
+                    .hive
+                    .as_ref()
+                    .is_some_and(|hive| self.phase == Phase::Day && hive.ready[side.index()])
+                    .then(|| Self::order_state(self));
+                let accepted = self.apply_fort(order);
+                if let Some(before) = before
+                    && accepted
+                    && before != Self::order_state(self)
+                {
+                    self.hive.as_mut().unwrap().ready[side.index()] = false;
+                }
+                accepted
+            }
+            _ => false,
+        }
+    }
+
+    fn order_state(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(self, &mut bytes).expect("serializing battle to a vector");
+        bytes
+    }
+
+    fn apply_fort(&mut self, order: FortOrder) -> bool {
+        let day = self.phase == Phase::Day;
+        let valid_tile = |tile: WallTile| tile.index() < WallTile::COUNT;
+        match order {
+            FortOrder::Repair if day => self.repair(),
+            FortOrder::Reinforce if day => self.reinforce(),
+            FortOrder::UpgradeMaterial if day => self.upgrade_material(),
+            FortOrder::RepairFence if day => self.repair_fence(),
+            FortOrder::UpgradeFence if day => self.upgrade_fence(),
+            FortOrder::Electrify if day => self.electrify(),
+            FortOrder::BuildFence if day => self.build_fence(),
+            FortOrder::DigMoat if day => self.dig_moat(),
+            FortOrder::RepairWallSection(tile) if day && valid_tile(tile) => {
+                self.repair_wall_section(tile)
+            }
+            FortOrder::RepairFencePanel(panel) if day && panel.valid() => {
+                self.repair_fence_panel(panel)
+            }
+            FortOrder::PlaceTrap(kind, pos) if day && pos.is_finite() => {
+                return self.place_trap(kind, pos);
+            }
+            FortOrder::Install(slot, gun) if day && slot < self.mounts.len() => {
+                return self.install(slot, gun);
+            }
+            FortOrder::SellGun(slot) if day && slot < self.mounts.len() => self.sell_gun(slot),
+            FortOrder::UpgradeGun(gun) if day => {
+                self.upgrade_gun(gun);
+            }
+            FortOrder::Research(project) if day => self.complete_research(project),
+            FortOrder::Assign(job, workers) if day && workers <= self.population => {
+                self.assign(job, workers)
+            }
+            FortOrder::Launch(route) if day => return self.launch_expedition(route),
+            FortOrder::Broadcast(power) if day => self.set_broadcast_power(power),
+            FortOrder::WallEquipment(kind, tile) if day && valid_tile(tile) => {
+                return self.place_wall_equipment(kind, tile);
+            }
+            FortOrder::SellWatchtower(tile) if day && valid_tile(tile) => {
+                return self.sell_watchtower(tile);
+            }
+            FortOrder::Searchlight(tile, power) if tile.is_none_or(valid_tile) => {
+                self.set_searchlight_power(tile, power)
+            }
+            FortOrder::FencePower if !day => self.toggle_fence_power(),
+            FortOrder::Mine(trigger) => self.mine_trigger = trigger,
+            FortOrder::Resupply(supply) => return self.resupply(supply),
+            FortOrder::Firing(slot, gun, setting) if !day && setting.supports(gun) => {
+                let spec = self.gun_spec(gun);
+                for (index, mount) in self.mounts.iter_mut().enumerate() {
+                    if mount.gun == Some(gun) && slot.is_none_or(|slot| index == slot) {
+                        setting.apply(mount, gun, &spec);
+                    }
+                }
+            }
+            FortOrder::AirOnly(slot, air_only) if !day => {
+                for (index, mount) in self.mounts.iter_mut().enumerate() {
+                    if mount.gun == Some(Gun::HeavyMachineGun)
+                        && slot.is_none_or(|slot| index == slot)
+                    {
+                        mount.air_only = air_only;
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}

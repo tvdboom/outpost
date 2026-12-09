@@ -7,24 +7,32 @@ use crate::{
     audio::{AudioMode, AudioSettings},
     interface::{ACCENT, BORDER, INK, MUTED, PANEL, window_frame},
     menu::{self, Menu},
+    mobile,
 };
 
-const INSET: f32 = 18.;
+pub(crate) const HUD_INSET: f32 = 18.;
 const BUTTON_SIZE: f32 = 36.;
 const GAP: f32 = 8.;
+pub(crate) const HUD_BOTTOM: f32 = HUD_INSET + BUTTON_SIZE;
 pub(crate) const HUD_SPACE: f32 = 2. * BUTTON_SIZE + GAP + 16.;
 
-pub(crate) fn draw(ctx: &egui::Context, menu: &mut Menu) -> bool {
-    let panel_click = menu.settings_open && settings_panel(ctx, menu);
+pub(crate) fn draw(ctx: &egui::Context, menu: &mut Menu, show_settings: bool) -> bool {
+    let panel_click = show_settings && settings_panel(ctx, menu);
+    let compact = mobile::compact(ctx.content_rect());
+    let (inset, size) = if compact {
+        (mobile::INSET, mobile::TAP_HEIGHT)
+    } else {
+        (HUD_INSET, BUTTON_SIZE)
+    };
     let (settings, volume) = egui::Area::new(Id::new("game-controls"))
-        .anchor(Align2::RIGHT_TOP, [-INSET, INSET])
+        .anchor(Align2::RIGHT_TOP, [-inset, inset])
         .order(Order::Tooltip)
         .fade_in(false)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             ui.horizontal(|ui| {
-                let settings = round_button(ui, "Settings", menu.settings_open);
-                let volume = round_button(ui, "Volume", false);
+                let settings = round_button(ui, "Settings", menu.settings_open, size);
+                let volume = round_button(ui, "Volume", false, size);
                 gear(ui.painter(), settings.rect.center());
                 speaker(
                     ui.painter(),
@@ -42,14 +50,16 @@ pub(crate) fn draw(ctx: &egui::Context, menu: &mut Menu) -> bool {
     if volume.clicked() {
         menu.audio.toggle_mute();
     }
-    volume_popover(&volume, settings.hovered(), &mut menu.audio);
+    if !compact {
+        volume_popover(&volume, settings.hovered(), &mut menu.audio);
+    }
     panel_click || settings.clicked() || volume.clicked()
 }
 
 fn settings_panel(ctx: &egui::Context, menu: &mut Menu) -> bool {
     let vp = ctx.content_rect();
     let (close, feedback) = menu::overlay("settings-panel")
-        .show(ctx, |ui| menu::draw_settings(ui, vp, &mut menu.audio))
+        .show(ctx, |ui| menu::draw_settings(ui, vp, menu))
         .inner;
     menu.settings_open = !close;
     close || feedback
@@ -118,8 +128,8 @@ fn slider(ui: &mut egui::Ui, label: &str, value: &mut f32) -> Response {
     response
 }
 
-fn round_button(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(BUTTON_SIZE, BUTTON_SIZE), Sense::click());
+fn round_button(ui: &mut egui::Ui, label: &str, selected: bool, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let highlighted = response.hovered() || response.has_focus();
     let fill = if highlighted || selected {
         Color32::from_rgb(72, 65, 48)
@@ -128,7 +138,7 @@ fn round_button(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
     };
     ui.painter().circle(
         rect.center(),
-        BUTTON_SIZE * 0.5 - 1.,
+        size * 0.5 - 1.,
         fill,
         Stroke::new(
             1.5,
@@ -200,7 +210,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                draw(ui.ctx(), menu);
+                draw(ui.ctx(), menu, menu.settings_open);
             },
         );
         output.textures_delta.clear();
@@ -219,7 +229,7 @@ mod tests {
     fn quick_volume_restores_the_mix_and_stays_open_during_a_drag() {
         let ctx = egui::Context::default();
         let mut menu = Menu::default();
-        menu.audio.set_mode(AudioMode::Effects);
+        assert_eq!(menu.audio.mode(), AudioMode::Effects);
         menu.audio.set_master(0.65);
         let mut update = |events| {
             frame(&ctx, &mut menu, events);
