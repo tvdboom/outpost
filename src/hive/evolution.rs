@@ -16,6 +16,22 @@ pub(crate) enum Evolution {
     ScavengerCastes,
     FermentationChamber,
     NurseryExpansion,
+    SiegePlates,
+    CrushingMandibles,
+    RelentlessSwarm,
+    Slipstream,
+    RallyPheromones,
+    ReinforcedCarapace,
+    EfficientFermentation,
+    LarderChambers,
+    BroodProvisions,
+    DeepNurseries,
+    ResinChannels,
+    EssencePools,
+    EssenceVeins,
+    IncubationBeds,
+    EggStudies,
+    HatcheryTunnels,
 }
 
 use Evolution::*;
@@ -25,13 +41,13 @@ pub(crate) struct EvolutionSpec {
     pub effect: &'static str,
     pub image: &'static str,
     pub resin: u32,
-    pub essence: u32,
+    pub points: u32,
     pub prerequisite: Option<Evolution>,
     pub broods: &'static [Kind],
 }
 
 impl Evolution {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 28] = [
         ChitinBrood,
         SiegeBrood,
         WingedBrood,
@@ -44,61 +60,77 @@ impl Evolution {
         ScavengerCastes,
         FermentationChamber,
         NurseryExpansion,
+        SiegePlates,
+        CrushingMandibles,
+        RelentlessSwarm,
+        Slipstream,
+        RallyPheromones,
+        ReinforcedCarapace,
+        EfficientFermentation,
+        LarderChambers,
+        BroodProvisions,
+        DeepNurseries,
+        ResinChannels,
+        EssencePools,
+        EssenceVeins,
+        IncubationBeds,
+        EggStudies,
+        HatcheryTunnels,
     ];
 
     pub(crate) const fn spec(self) -> EvolutionSpec {
         match self {
             ChitinBrood => EvolutionSpec {
                 name: "Chitin Brood",
-                effect: "Hatch stag beetles, moss weevils, and red scorpions.",
+                effect: "Hatch gallowhorns, mire husks, and hooktails.",
                 image: "chitin-brood",
                 resin: 5,
-                essence: 6,
+                points: 3,
                 prerequisite: None,
                 broods: &[Kind::StagBeetle, Kind::MossWeevil, Kind::RedScorpion],
             },
             SiegeBrood => EvolutionSpec {
                 name: "Siege Brood",
-                effect: "Hatch rhino and bombardier beetles.",
+                effect: "Hatch iron bastions and mortarbacks.",
                 image: "siege-brood",
                 resin: 18,
-                essence: 22,
+                points: 11,
                 prerequisite: Some(ChitinBrood),
                 broods: &[Kind::RhinoBeetle, Kind::Bombardier],
             },
             WingedBrood => EvolutionSpec {
                 name: "Winged Brood",
-                effect: "Hatch needle thrips, fire wasps, and spring crickets.",
+                effect: "Hatch vein awls, cinder lances, and ditchvaults.",
                 image: "winged-brood",
                 resin: 4,
-                essence: 6,
+                points: 3,
                 prerequisite: None,
                 broods: &[Kind::NeedleThrips, Kind::FireWasp, Kind::SpringCricket],
             },
             SkyBrood => EvolutionSpec {
                 name: "Sky Brood",
-                effect: "Hatch dive dragonflies and lantern moths.",
+                effect: "Hatch pike darters and ash shrouds.",
                 image: "sky-brood",
                 resin: 16,
-                essence: 24,
+                points: 12,
                 prerequisite: Some(WingedBrood),
                 broods: &[Kind::DiveDragonfly, Kind::LanternMoth],
             },
             DeepBrood => EvolutionSpec {
                 name: "Deep Brood",
-                effect: "Hatch venom ticks and root grubs.",
+                effect: "Hatch bile drinkers and undermaws.",
                 image: "deep-brood",
                 resin: 6,
-                essence: 8,
+                points: 4,
                 prerequisite: None,
                 broods: &[Kind::VenomTick, Kind::RootGrub],
             },
             RoyalBrood => EvolutionSpec {
                 name: "Royal Brood",
-                effect: "Hatch brood spiders, pulse cicadas, slate centipedes, and the crown tarantula.",
+                effect: "Hatch hatchmothers, war chanters, gravecoils, and crown tarantulas.",
                 image: "royal-brood",
                 resin: 24,
-                essence: 36,
+                points: 18,
                 prerequisite: Some(DeepBrood),
                 broods: &[
                     Kind::BroodSpider,
@@ -112,7 +144,7 @@ impl Evolution {
                 effect: "All brood move 15% faster.",
                 image: "spring-tendons",
                 resin: 5,
-                essence: 10,
+                points: 5,
                 prerequisite: None,
                 broods: &[],
             },
@@ -121,7 +153,7 @@ impl Evolution {
                 effect: "All brood deal 15% more damage.",
                 image: "adrenal-glands",
                 resin: 12,
-                essence: 18,
+                points: 9,
                 prerequisite: Some(SpringTendons),
                 broods: &[],
             },
@@ -130,7 +162,7 @@ impl Evolution {
                 effect: "All brood gain 20% max health.",
                 image: "layered-carapace",
                 resin: 12,
-                essence: 12,
+                points: 6,
                 prerequisite: None,
                 broods: &[],
             },
@@ -139,7 +171,7 @@ impl Evolution {
                 effect: "Gain 18 Biomass and 4 Resin each dawn.",
                 image: "scavenger-castes",
                 resin: 8,
-                essence: 6,
+                points: 3,
                 prerequisite: None,
                 broods: &[],
             },
@@ -148,7 +180,7 @@ impl Evolution {
                 effect: "Grow a chamber that turns 8 Resin into 24 Biomass once per day.",
                 image: "fermentation-chamber",
                 resin: 10,
-                essence: 10,
+                points: 5,
                 prerequisite: Some(ScavengerCastes),
                 broods: &[],
             },
@@ -157,8 +189,152 @@ impl Evolution {
                 effect: "Add 4 worker slots and 6 brood slots.",
                 image: "nursery-expansion",
                 resin: 18,
-                essence: 14,
+                points: 7,
                 prerequisite: Some(ScavengerCastes),
+                broods: &[],
+            },
+            SiegePlates => EvolutionSpec {
+                name: "Siege Plates",
+                effect: "Iron bastions and mortarbacks gain 15% max health.",
+                image: "siege-brood",
+                resin: 24,
+                points: 15,
+                prerequisite: Some(SiegeBrood),
+                broods: &[],
+            },
+            CrushingMandibles => EvolutionSpec {
+                name: "Crushing Mandibles",
+                effect: "Ground brood deal 12% more damage.",
+                image: "chitin-brood",
+                resin: 30,
+                points: 19,
+                prerequisite: Some(SiegePlates),
+                broods: &[],
+            },
+            RelentlessSwarm => EvolutionSpec {
+                name: "Relentless Swarm",
+                effect: "Ground brood move 15% faster.",
+                image: "spring-tendons",
+                resin: 38,
+                points: 24,
+                prerequisite: Some(CrushingMandibles),
+                broods: &[],
+            },
+            Slipstream => EvolutionSpec {
+                name: "Slipstream",
+                effect: "Flying brood move 20% faster.",
+                image: "sky-brood",
+                resin: 21,
+                points: 15,
+                prerequisite: Some(SkyBrood),
+                broods: &[],
+            },
+            RallyPheromones => EvolutionSpec {
+                name: "Rally Pheromones",
+                effect: "Rally lasts 8 seconds.",
+                image: "royal-brood",
+                resin: 28,
+                points: 21,
+                prerequisite: Some(RoyalBrood),
+                broods: &[],
+            },
+            ReinforcedCarapace => EvolutionSpec {
+                name: "Reinforced Carapace",
+                effect: "Brood max health bonus rises to 35%.",
+                image: "layered-carapace",
+                resin: 20,
+                points: 13,
+                prerequisite: Some(LayeredCarapace),
+                broods: &[],
+            },
+            EfficientFermentation => EvolutionSpec {
+                name: "Efficient Fermentation",
+                effect: "Fermentation produces 36 Biomass per batch.",
+                image: "fermentation-chamber",
+                resin: 16,
+                points: 9,
+                prerequisite: Some(FermentationChamber),
+                broods: &[],
+            },
+            LarderChambers => EvolutionSpec {
+                name: "Larder Chambers",
+                effect: "Gain 16 Biomass each dawn.",
+                image: "scavenger-castes",
+                resin: 22,
+                points: 13,
+                prerequisite: Some(EfficientFermentation),
+                broods: &[],
+            },
+            BroodProvisions => EvolutionSpec {
+                name: "Brood Provisions",
+                effect: "Each hatch costs 1 less Biomass.",
+                image: "nursery-expansion",
+                resin: 30,
+                points: 19,
+                prerequisite: Some(LarderChambers),
+                broods: &[],
+            },
+            DeepNurseries => EvolutionSpec {
+                name: "Deep Nurseries",
+                effect: "Add 4 worker slots and 6 brood slots.",
+                image: "nursery-expansion",
+                resin: 26,
+                points: 12,
+                prerequisite: Some(NurseryExpansion),
+                broods: &[],
+            },
+            ResinChannels => EvolutionSpec {
+                name: "Resin Channels",
+                effect: "Gain 4 Resin each dawn.",
+                image: "worker-resin",
+                resin: 8,
+                points: 5,
+                prerequisite: None,
+                broods: &[],
+            },
+            EssencePools => EvolutionSpec {
+                name: "Essence Pools",
+                effect: "Gain 3 Essence each dawn.",
+                image: "worker-essence",
+                resin: 7,
+                points: 4,
+                prerequisite: None,
+                broods: &[],
+            },
+            EssenceVeins => EvolutionSpec {
+                name: "Essence Veins",
+                effect: "Gain 4 more Essence each dawn.",
+                image: "deep-brood",
+                resin: 14,
+                points: 8,
+                prerequisite: Some(EssencePools),
+                broods: &[],
+            },
+            IncubationBeds => EvolutionSpec {
+                name: "Incubation Beds",
+                effect: "Add 3 brood slots.",
+                image: "winged-brood",
+                resin: 10,
+                points: 5,
+                prerequisite: None,
+                broods: &[],
+            },
+            EggStudies => EvolutionSpec {
+                name: "Egg Studies",
+                effect: "Evolution workers earn 3 points each dawn.",
+                image: "worker-evolution",
+                resin: 15,
+                points: 8,
+                prerequisite: Some(IncubationBeds),
+                broods: &[],
+            },
+            HatcheryTunnels => EvolutionSpec {
+                name: "Hatchery Tunnels",
+                effect: "Start each night with 3 Hive orders.",
+                image: "deep-brood",
+                resin: 24,
+                points: 14,
+                prerequisite: Some(EggStudies),
                 broods: &[],
             },
         }
@@ -169,7 +345,7 @@ impl Evolution {
 pub(crate) enum EvolutionBlocker {
     Complete,
     Prerequisite(Evolution),
-    Resources { resin: u32, essence: u32 },
+    Resources { resin: u32, points: u32 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -177,19 +353,52 @@ pub(crate) struct Adaptations {
     fast: bool,
     strong: bool,
     hardy: bool,
+    #[serde(default)]
+    siege_plates: bool,
+    #[serde(default)]
+    crushing_mandibles: bool,
+    #[serde(default)]
+    relentless_swarm: bool,
+    #[serde(default)]
+    slipstream: bool,
+    #[serde(default)]
+    reinforced_carapace: bool,
 }
 
 impl Adaptations {
-    pub(crate) fn speed(self) -> f32 {
-        if self.fast { 1.15 } else { 1. }
+    pub(crate) fn speed(self, kind: Kind) -> f32 {
+        let specialized = if kind.flies() {
+            if self.slipstream { 0.20 } else { 0. }
+        } else if self.relentless_swarm {
+            0.15
+        } else {
+            0.
+        };
+        1. + if self.fast { 0.15 } else { 0. } + specialized
     }
 
-    pub(crate) fn damage(self) -> f32 {
-        if self.strong { 1.15 } else { 1. }
+    pub(crate) fn damage(self, kind: Kind) -> f32 {
+        1. + if self.strong { 0.15 } else { 0. }
+            + if self.crushing_mandibles && !kind.flies() {
+                0.12
+            } else {
+                0.
+            }
     }
 
-    pub(crate) fn health(self) -> f32 {
-        if self.hardy { 1.20 } else { 1. }
+    pub(crate) fn health(self, kind: Kind) -> f32 {
+        let base = if self.reinforced_carapace {
+            1.35
+        } else if self.hardy {
+            1.20
+        } else {
+            1.
+        };
+        base + if self.siege_plates && matches!(kind, Kind::RhinoBeetle | Kind::Bombardier) {
+            0.15
+        } else {
+            0.
+        }
     }
 
     pub(crate) fn is_default(&self) -> bool {
@@ -199,7 +408,13 @@ impl Adaptations {
 
 impl Hive {
     pub(crate) const FERMENT_RESIN: u32 = 8;
-    pub(crate) const FERMENT_BIOMASS: u32 = 24;
+    pub(crate) fn ferment_biomass(&self) -> u32 {
+        if self.researched(EfficientFermentation) {
+            36
+        } else {
+            24
+        }
+    }
 
     pub(crate) fn researched(&self, project: Evolution) -> bool {
         let broods = project.spec().broods;
@@ -207,7 +422,7 @@ impl Hive {
             || (!broods.is_empty()
                 && broods
                     .iter()
-                    .all(|kind| kind.brood().unwrap().tier <= self.legacy_tier))
+                    .all(|kind| kind.brood().tier <= self.legacy_tier))
     }
 
     pub(crate) fn evolution_blocker(&self, project: Evolution) -> Option<EvolutionBlocker> {
@@ -221,12 +436,12 @@ impl Hive {
             return Some(EvolutionBlocker::Prerequisite(parent));
         }
         let resin = spec.resin.saturating_sub(self.resources[1]);
-        let essence = spec.essence.saturating_sub(self.resources[2]);
-        (resin > 0 || essence > 0).then_some(EvolutionBlocker::Resources { resin, essence })
+        let points = spec.points.saturating_sub(self.research_points);
+        (resin > 0 || points > 0).then_some(EvolutionBlocker::Resources { resin, points })
     }
 
     pub(crate) fn unlock_requirement(&self, kind: Kind) -> Option<Evolution> {
-        if kind.brood()?.tier <= self.legacy_tier.max(1) {
+        if kind.brood().tier <= self.legacy_tier.max(1) {
             return None;
         }
         Evolution::ALL
@@ -245,12 +460,16 @@ impl Hive {
             fast: self.researched(SpringTendons),
             strong: self.researched(AdrenalGlands),
             hardy: self.researched(LayeredCarapace),
+            siege_plates: self.researched(SiegePlates),
+            crushing_mandibles: self.researched(CrushingMandibles),
+            relentless_swarm: self.researched(RelentlessSwarm),
+            slipstream: self.researched(Slipstream),
+            reinforced_carapace: self.researched(ReinforcedCarapace),
         }
     }
 
     pub(crate) fn mutation_level(&self, kind: Kind) -> u8 {
-        kind.brood_index()
-            .map_or(1, |index| self.mutation[index].max(1))
+        self.mutation[kind.brood_index()].max(1)
     }
 
     pub(crate) fn mutation_price(&self, kind: Kind) -> u32 {
@@ -258,8 +477,7 @@ impl Hive {
     }
 
     pub(crate) fn can_evolve(&self, kind: Kind) -> bool {
-        kind.brood().is_some()
-            && self.unlock_requirement(kind).is_none()
+        self.unlock_requirement(kind).is_none()
             && self.mutation_level(kind) < 5
             && self.resources[2] >= self.mutation_price(kind)
     }

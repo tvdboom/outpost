@@ -1,0 +1,533 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="Project Default" />
+    <inspection_tool class="DuplicatedCode" enabled="false" level="WEAK WARNING" enabled_by_default="false">
+      <Languages>
+        <language minSize="182" name="Python" />
+      </Languages>
+    </inspection_tool>
+    <inspection_tool class="Eslint" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="HtmlDeprecatedAttribute" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="HtmlUnknownAnchorTarget" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyArgumentListInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyAttributeOutsideInitInspection" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyCallingNonCallableInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyCompatibilityInspection" enabled="true" level="WARNING" enabled_by_default="true">
+      <option name="ourVersions">
+        <value>
+          <list size="3">
+            <item index="0" class="java.lang.String" itemvalue="3.10" />
+            <item index="1" class="java.lang.String" itemvalue="3.11" />
+            <item index="2" class="java.lang.String" itemvalue="3.12" />
+          </list>
+        </value>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyDefaultArgumentInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyPackageRequirementsInspection" enabled="false" level="WARNING" enabled_by_default="false">
+      <option name="ignoredPackages">
+        <value>
+          <list size="10">
+            <item index="0" class="java.lang.String" itemvalue="pytest" />
+            <item index="1" class="java.lang.String" itemvalue="IPython" />
+            <item index="2" class="java.lang.String" itemvalue="imblearn" />
+            <item index="3" class="java.lang.String" itemvalue="skopt" />
+            <item index="4" class="java.lang.String" itemvalue="catboost" />
+            <item index="5" class="java.lang.String" itemvalue="tabulate" />
+            <item index="6" class="java.lang.String" itemvalue="gplearn" />
+            <item index="7" class="java.lang.String" itemvalue="xgboost" />
+            <item index="8" class="java.lang.String" itemvalue="lightgbm" />
+            <item index="9" class="java.lang.String" itemvalue="joblib" />
+          </list>
+        </value>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyPep8Inspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <option name="ignoredErrors">
+        <list>
+          <option value="E731" />
+          <option value="W605" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyPep8NamingInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <option name="ignoredErrors">
+        <list>
+          <option value="N806" />
+          <option value="N803" />
+          <option value="N802" />
+          <option value="N814" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyPropertyAccessInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyProtectedMemberInspection" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyShadowingBuiltinsInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true">
+      <option name="ignoredNames">
+        <list>
+          <option value="set" />
+          <option value="type" />
+        </list>
+      </option>
+    </inspection_tool>
+    <inspection_tool class="PyShadowingNamesInspection" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyTestUnpassedFixtureInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyTypeCheckerInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyTypedDictInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyUnboundLocalVariableInspection" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="PyUnresolvedReferencesInspection" enabled="false" level="WARNING" enabled_by_default="false">
+      <option name="ignoredIdentifiers">
+        <list>
+          <option value="atom.atom.ATOM.goal" />
+          <option value="atom.atom.ATOM.log" />
+          <option value="atom.basemodel.BaseModel.T" />
+          <option value="tuple.set_xticks" />
+          <option value="tuple.set_xlim" />
+          <option value="tuple.set_ylim" />
+          <option value="tuple.set_ylabel" />
+          <option value="tuple.set_xlabel" />
+          <option value="tuple.set_title" />
+          <option value="tuple.plot" />
+          <option value="tuple.get_xticklabels" />
+          <option value="atom.atom.ATOM.logger" />
+          <option value="atom.basemodel.BaseModel.y_train" />
+          <option value="atom.basemodel.BaseModel.X_train" />
+          <option value="atom.basemodel.BaseModel.X_test" />
+          <option value="atom.basemodel.BaseModel.y_test" />
+          <option value="atom.basemodel.BaseModel.get_model" />
+          <option value="atom.basemodel.BaseModel.get_init_values" />
+          <option value="atom.basemodel.BaseModel.get_domain" />
+          <option value="atom.basemodel.BaseModel.get_params" />
+          <option value="atom.models.GaussianProcess.T" />
+          <option value="atom.models.Ridge.T" />
+          <option value="atom.models.Lasso.T" />
+          <option value="atom.models.OrdinaryLeastSquares.T" />
+          <option value="atom.models.LogisticRegression.T" />
+          <option value="atom.models.KNearestNeighbors.T" />
+          <option value="atom.models.DecisionTree.T" />
+          <option value="atom.models.Bagging.T" />
+          <option value="atom.models.ExtraTrees.T" />
+          <option value="atom.models.RandomForest.T" />
+          <option value="atom.models.AdaBoost.T" />
+          <option value="atom.models.GradientBoostingMachine.T" />
+          <option value="atom.models.XGBoost.T" />
+          <option value="atom.models.LightGBM.T" />
+          <option value="atom.models.CatBoost.T" />
+          <option value="atom.models.LinearSVM.T" />
+          <option value="atom.models.KernelSVM.T" />
+          <option value="atom.models.PassiveAggressive.T" />
+          <option value="atom.models.StochasticGradientDescent.T" />
+          <option value="atom.models.MultilayerPerceptron.T" />
+          <option value="atom.feature_selection.FeatureGenerator.random_state" />
+          <option value="atom.feature_selection.FeatureGenerator.n_jobs" />
+          <option value="atom.feature_selection.FeatureSelector.task" />
+          <option value="atom.feature_selection.FeatureSelector.winner" />
+          <option value="atom.feature_selection.FeatureSelector.n_jobs" />
+          <option value="atom.data_cleaning.DataCleanerEstimator.fit" />
+          <option value="atom.data_cleaning.StandardCleaner.task" />
+          <option value="atom.data_cleaning.Balancer.task" />
+          <option value="atom.data_cleaning.Balancer.n_jobs" />
+          <option value="atom.data_cleaning.Balancer.random_state" />
+          <option value="atom.data_cleaning.Balancer.mapping" />
+          <option value="tuple.legend" />
+          <option value="tuple.scatter" />
+          <option value="atom.data_cleaning.DataCleanerEstimator.transform" />
+          <option value="atom.api.ATOMClassifier.lr" />
+          <option value="atom.api.ATOMClassifier.lgb" />
+          <option value="atom.api.ATOMClassifier.pa" />
+          <option value="atom.data_cleaning.DataCleanerEstimator.task" />
+          <option value="atom.data_cleaning.BaseCleaner.task" />
+          <option value="atom.data_cleaning.BaseCleaner.fit" />
+          <option value="atom.data_cleaning.BaseCleaner.transform" />
+          <option value="atom.api.ATOMClassifier.tree" />
+          <option value="atom.api.ATOMRegressor.pa" />
+          <option value="atom.api.ATOMClassifier.bag" />
+          <option value="atom.api.ATOMClassifier.Bag" />
+          <option value="atom.api.ATOMRegressor.ols" />
+          <option value="atom.api.ATOMRegressor.OLS" />
+          <option value="atom.api.ATOMClassifier.LDA" />
+          <option value="atom.api.ATOMRegressor.Tree" />
+          <option value="atom.api.ATOMClassifier.PA" />
+          <option value="atom.api.ATOMClassifier.Tree" />
+          <option value="atom.api.ATOMClassifier.LGB" />
+          <option value="list.drop" />
+          <option value="list.empty" />
+          <option value="atom.api.ATOMClassifier.LR" />
+          <option value="atom.api.ATOMClassifier.BNB" />
+          <option value="atom.api.ATOMClassifier.lda" />
+          <option value="list.dropna" />
+          <option value="atom.models.ElasticNet.T" />
+          <option value="atom.data_cleaning.BaseCleaner.verbose" />
+          <option value="str.info" />
+          <option value="atom.training.BaseTrainer.task" />
+          <option value="atom.training.BaseTrainer.goal" />
+          <option value="atom.basetrainer.BaseTrainer.goal" />
+          <option value="property.setter" />
+          <option value="atom.api.ATOMClassifier.genetic_features" />
+          <option value="atom.api.ATOMClassifier.collinear" />
+          <option value="atom.data_cleaning.BaseTransformer.fit" />
+          <option value="atom.data_cleaning.BaseTransformer.transform" />
+          <option value="atom.model_fitting.TrainValidation.M" />
+          <option value="atom.model_fitting.Bagging.M" />
+          <option value="atom.atom.ATOM.verbose" />
+          <option value="atom.atom.ATOM.random_state" />
+          <option value="atom.atom.ATOM.task" />
+          <option value="atom.atom.ATOM.n_jobs" />
+          <option value="atom.atom.ATOM.warnings" />
+          <option value="atom.atom.ATOM._prepare_input" />
+          <option value="atom.data_cleaning.StandardCleaner.fit_transform" />
+          <option value="atom.api.ATOMClassifier.plot_pca" />
+          <option value="matplotlib.cm.Blues" />
+          <option value="atom.api.ATOMClassifier.plot_components" />
+          <option value="atom.api.ATOMClassifier.plot_rfecv" />
+          <option value="atom.plots.FeatureSelectorPlotter.pca" />
+          <option value="atom.plots.ATOMPlotter.dataset" />
+          <option value="atom.plots.ATOMPlotter.target" />
+          <option value="atom.plots.FeatureSelectorPlotter.rfecv" />
+          <option value="atom.basepredictor.BasePredictor.T" />
+          <option value="str.n_jobs" />
+          <option value="str.warnings" />
+          <option value="str.verbose" />
+          <option value="atom.plots.BaseModelPlotter.metric" />
+          <option value="atom.plots.BaseModelPlotter._results" />
+          <option value="atom.plots.BaseModelPlotter.models" />
+          <option value="atom.plots.BaseModelPlotter._sizes" />
+          <option value="atom.plots.BaseModelPlotter.results" />
+          <option value="atom.training.TrainSizingRegressor.ols" />
+          <option value="atom.training.SuccessiveHalvingRegressor.ols" />
+          <option value="atom.training.TrainerRegressor.ols" />
+          <option value="atom.plots.BasePlotter.models" />
+          <option value="name" />
+          <option value="longname" />
+          <option value="atom.plots.BaseModelPlotter.task" />
+          <option value="atom.plots.BaseModelPlotter.n_jobs" />
+          <option value="atom.plots.BaseModelPlotter.random_state" />
+          <option value="atom.training.TrainerClassifier.lda" />
+          <option value="atom.basepredictor.BasePredictor._results" />
+          <option value="atom.basepredictor.BasePredictor.log" />
+          <option value="atom.training.Trainer.goal" />
+          <option value="atom.training.SuccessiveHalving.goal" />
+          <option value="atom.training.TrainSizing.goal" />
+          <option value="atom.plots.BaseModelPlotter.dataset" />
+          <option value="atom.basepredictor.BasePredictor.models" />
+          <option value="str.log" />
+          <option value="atom.basepredictor.BasePredictor.need_scaling" />
+          <option value="atom.basemodel.BaseModel.need_scaling" />
+          <option value="atom.basepredictor.BasePredictor.winner" />
+          <option value="atom.basepredictor.winner.predict" />
+          <option value="atom.basepredictor.winner.predict_proba" />
+          <option value="atom.basepredictor.winner.predict_log_proba" />
+          <option value="atom.basepredictor.winner.decision_function" />
+          <option value="atom.basepredictor.winner.score" />
+          <option value="atom.basepredictor.BasePredictor._train_idx" />
+          <option value="atom.basepredictor.BasePredictor._data" />
+          <option value="atom.basepredictor.BasePredictor.metric" />
+          <option value="atom.plots.BaseModelPlotter.X" />
+          <option value="atom.training.TrainerRegressor.lgb" />
+          <option value="atom.training.TrainerRegressor.tree" />
+          <option value="atom.basepredictor.BasePredictor._idx" />
+          <option value="atom.plots.BaseModelPlotter.mapping" />
+          <option value="str.keys" />
+          <option value="str.items" />
+          <option value="atom.plots.BaseModelPlotter.y_test" />
+          <option value="atom.training.TrainerRegressor.lasso" />
+          <option value="atom.api.ATOMRegressor.lasso" />
+          <option value="atom.plots.SuccessiveHalvingPlotterPlotter._results" />
+          <option value="atom.plots.SuccessiveHalvingPlotterPlotter.metric" />
+          <option value="atom.plots.TrainSizingPlotter.metric" />
+          <option value="atom.plots.TrainSizingPlotter._sizes" />
+          <option value="atom.plots.TrainSizingPlotter._results" />
+          <option value="atom.plots.SuccessiveHalvingPlotter._results" />
+          <option value="atom.plots.SuccessiveHalvingPlotter.metric" />
+          <option value="atom.training.TrainerRegressor.plot_successive_halving" />
+          <option value="atom.training.TrainerRegressor.plot_learning_curve" />
+          <option value="atom.basemodel.BaseModel.task" />
+          <option value="atom.basemodel.BaseModel.goal" />
+          <option value="atom.basemodel.BaseModel.fit_early_stopping" />
+          <option value="atom.models.XGBoost._early_stopping" />
+          <option value="numpy.core._multiarray_umath.ndarray.append" />
+          <option value="atom.plots.BaseModelPlotter.T" />
+          <option value="atom.plots.BaseModelPlotter.evals" />
+          <option value="atom.training.TrainerClassifier.lgb" />
+          <option value="atom.api.ATOMClassifier.xgb" />
+          <option value="atom.training.TrainerClassifier.xgb" />
+          <option value="atom.training.TrainerClassifier.LR" />
+          <option value="atom.plots.BasePlotter.models_" />
+          <option value="atom.plots.BasePlotter.metric" />
+          <option value="atom.training.TrainerClassifier.LDA" />
+          <option value="str.copy" />
+          <option value="atom.atom.ATOM.target" />
+          <option value="atom.basepredictor.BasePredictor.X_train" />
+          <option value="atom.basepredictor.BasePredictor.X_test" />
+          <option value="atom.basepredictor.BasePredictor.y_train" />
+          <option value="atom.basepredictor.BasePredictor.y_test" />
+          <option value="atom.basepredictor.BasePredictor.y" />
+          <option value="atom.basepredictor.BasePredictor.X" />
+          <option value="atom.basepredictor.BasePredictor.test" />
+          <option value="atom.basepredictor.BasePredictor.train" />
+          <option value="atom.basepredictor.BasePredictor.dataset" />
+          <option value="atom.api.ATOMClassifier.SGD" />
+          <option value="atom.api.ATOMClassifier.sgd" />
+          <option value="atom.api.ATOMClassifier.mnb" />
+          <option value="atom.training.TrainerRegressor.bag" />
+          <option value="atom.basepredictor.BasePredictor.metric_" />
+          <option value="atom.plots.BasePlotter.metric_" />
+          <option value="atom.plots.BaseModelPlotter.metric_" />
+          <option value="atom.plots.TrainSizingPlotter.metric_" />
+          <option value="atom.plots.SuccessiveHalvingPlotter.metric_" />
+          <option value="atom.atom.ATOM.metric_" />
+          <option value="atom.basetransformer.BaseTransformer.trainer" />
+          <option value="atom.plots.ATOMPlotter.pipeline" />
+          <option value="atom.plots.BaseModelPlotter.X_test" />
+          <option value="atom.plots.BaseModelPlotter.columns" />
+          <option value="atom.plots.BaseModelPlotter.winner" />
+          <option value="atom.plots.BaseModelPlotter.scoring" />
+          <option value="atom.plots.BaseModelPlotter.predict_test" />
+          <option value="atom.api.ATOMRegressor.br" />
+          <option value="atom.atom.ATOM.nan" />
+          <option value="type" />
+          <option value="evals" />
+          <option value="atom.basemodel.BaseModel.pipeline" />
+          <option value="atom.training.TrainerRegressor.rf" />
+          <option value="atom.api.ATOMRegressor.lgb" />
+          <option value="atom.training.TrainerClassifier.rf" />
+          <option value="atom.plots.BaseModelPlotter.X_train" />
+          <option value="atom.plots.BasePlotter.X_train" />
+          <option value="atom.api.ATOMRegressor.tree" />
+          <option value="pytest.lgb" />
+          <option value="atom.training.TrainerRegressor.knn" />
+          <option value="atom.api.ATOMClassifier.knn" />
+          <option value="atom.training.TrainerClassifier.pa" />
+          <option value="atom.training.TrainerClassifier.tree" />
+          <option value="int.__getitem__" />
+          <option value="atom.basemodel.BaseModel.get_estimator" />
+          <option value="set.extend" />
+          <option value="atom.training.TrainerClassifier.lr" />
+          <option value="atom.plots.BasePlotter.task" />
+          <option value="atom.plots.BasePlotter.y" />
+          <option value="atom.plots.BasePlotter.columns" />
+          <option value="atom.plots.BasePlotter.X" />
+          <option value="atom.plots.BasePlotter.y_test" />
+          <option value="atom.plots.BasePlotter.mapping" />
+          <option value="atom.plots.BasePlotter.n_categories" />
+          <option value="atom.plots.BaseModelPlotter.categories" />
+          <option value="atom.plots.BasePlotter.X_test" />
+          <option value="atom.data_cleaning.Balancer.smote" />
+          <option value="atom.api.ATOMClassifier.nearmiss" />
+          <option value="object.transform" />
+          <option value="atom.models.RadiusNearestNeighbors.T" />
+          <option value="atom.basemodel.BaseModel.get_dimensions" />
+          <option value="atom.basemodel.BaseModel.params" />
+          <option value="params" />
+          <option value="atom.plots.TrainSizingPlotter.train" />
+          <option value="atom.basemodel.BaseModel.metric_" />
+          <option value="category_encoders.ordinal.OrdinalEncoder.categories_" />
+          <option value="str.unique" />
+          <option value="atom.models.CustomModel.T" />
+          <option value="atom.api.ATOMRegressor.hub" />
+          <option value="needs_scaling" />
+          <option value="T" />
+          <option value="atom.api.ATOMRegressor.RandomForestRegressor" />
+          <option value="inspect.Parameter._default" />
+          <option value="atom.api.ATOMClassifier.rf" />
+          <option value="atom.basepredictor.BasePredictor.mapping" />
+          <option value="atom.plots.BasePlotter.n_classes" />
+          <option value="atom.atom.ATOM._get_data_and_idx" />
+          <option value="atom.basetransformer.BaseTransformer.test_size" />
+          <option value="atom.basetransformer.BaseTransformer.n_rows" />
+          <option value="atom.basetrainer.BaseTrainer._get_data_and_idx" />
+          <option value="atom.feature_engineering.FeatureSelector.goal" />
+          <option value="fullname" />
+          <option value="acronym" />
+          <option value="str.iterrows" />
+          <option value="atom.basemodel.BaseModel.needs_binary" />
+          <option value="atom.basemodel.BaseModel.get_sample_weight" />
+          <option value="atom.plots.BaseModelPlotter.train" />
+          <option value="atom.plots.BasePlotter._get_model" />
+          <option value="atom.basepredictor.BasePredictor.pipeline" />
+          <option value="atom.basetransformer.BaseTransformer.dataset" />
+          <option value="atom.basetransformer.BaseTransformer._pipelines" />
+          <option value="atom.basetransformer.BaseTransformer.pipeline" />
+          <option value="atom.plots.BaseModelPlotter.pipeline" />
+          <option value="atom.plots.BasePlotter.pipeline" />
+          <option value="atom.plots.ATOMPlotter._pipe" />
+          <option value="atom.plots.ATOMPlotter._pipelines" />
+          <option value="atom.basepredictor.BasePredictor._pipelines" />
+          <option value="atom.basepredictor.BasePredictor._pipe" />
+          <option value="atom.pipeline.Pipeline._pipelines" />
+          <option value="atom.plots.ATOMPlotter._branches" />
+          <option value="atom.trainers.Direct.goal" />
+          <option value="atom.trainers.TrainSizing.goal" />
+          <option value="atom.trainers.SuccessiveHalving.goal" />
+          <option value="atom.plots.ATOMPlotter._current" />
+          <option value="atom.basetransformer.BaseTransformer._branches" />
+          <option value="atom.training.Direct.goal" />
+          <option value="atom.basepredictor.BasePredictor._branches" />
+          <option value="atom.basepredictor.BasePredictor._current" />
+          <option value="atom.training.DirectClassifier.lgb" />
+          <option value="atom.training.DirectClassifier.xgb" />
+          <option value="atom.training.DirectClassifier.LR" />
+          <option value="atom.training.DirectClassifier.LDA" />
+          <option value="atom.training.DirectRegressor.ols" />
+          <option value="list.size" />
+          <option value="atom.plots.BaseModelPlotter.branch" />
+          <option value="atom.plots.BaseModelPlotter.feature_importance" />
+          <option value="atom.basepredictor.BasePredictor.task" />
+          <option value="atom.modeloptimizer.ModelOptimizer.get_estimator" />
+          <option value="atom.modeloptimizer.ModelOptimizer.get_dimensions" />
+          <option value="atom.basemodel.BaseModel._final_output" />
+          <option value="atom.basetransformer.BaseTransformer.branch" />
+          <option value="atom.plots.BasePlotter._branches" />
+          <option value="atom.plots.FeatureSelectorPlotter.branch" />
+          <option value="list.iloc" />
+          <option value="atom.plots.BaseModelPlotter.features" />
+          <option value="atom.basemodel.BaseModel.branch" />
+          <option value="object.predict_proba" />
+          <option value="object.predict" />
+          <option value="object.predict_log_proba" />
+          <option value="object.decision_function" />
+          <option value="object.score" />
+          <option value="atom.plots.BasePlotter._get_models" />
+          <option value="atom.ensembles.Stacking.branch" />
+          <option value="atom.ensembles.Voting.weights" />
+          <option value="atom.ensembles.Stacking.passthorugh" />
+          <option value="atom.ensembles.Stacking.passthrough" />
+          <option value="atom.ensembles.Voting.models" />
+          <option value="atom.ensembles.Stacking.stack_method" />
+          <option value="atom.ensembles.Stacking.models" />
+          <option value="atom.ensembles.Stacking.cv" />
+          <option value="atom.plots.FSPlotter.branch" />
+          <option value="atom.plots.FSPlotter.pca" />
+          <option value="atom.plots.FSPlotter.rfecv" />
+          <option value="atom.basemodel.BaseModel._train_idx" />
+          <option value="atom.plots.SuccessiveHalvingPlotter.train" />
+          <option value="atom.data_cleaning.TransformerMixin.fit" />
+          <option value="atom.data_cleaning.TransformerMixin.transform" />
+          <option value="atom.modeloptimizer.ModelOptimizer.time" />
+          <option value="object.fit" />
+          <option value="atom.plots.BaseModelPlotter._metric" />
+          <option value="atom.plots.SuccessiveHalvingPlotter._metric" />
+          <option value="atom.plots.TrainSizingPlotter._metric" />
+          <option value="atom.plots.BasePlotter._metric" />
+          <option value="atom.plots.BasePlotter._models" />
+          <option value="list.values" />
+          <option value="atom.plots.BaseModelPlotter.estimator" />
+          <option value="shap.explainers._explainer.Explainer.expected_value" />
+          <option value="shap.explainers._explainer.Explainer.shap_values" />
+          <option value="atom.plots.BasePlotter.goal" />
+          <option value="numpy.core._multiarray_umath.ndarray.base_values" />
+          <option value="numpy.core._multiarray_umath.ndarray.values" />
+          <option value="atom.data_cleaning.Pruner.iforest" />
+          <option value="atom.plots.ATOMPlotter.columns" />
+          <option value="atom.plots.BasePlotter.numerical" />
+          <option value="atom.plots.BasePlotter.target" />
+          <option value="atom.plots.BasePlotter.dataset" />
+          <option value="object.get_support" />
+          <option value="object.scores_" />
+          <option value="object.pvalues_" />
+          <option value="object.n_components_" />
+          <option value="object.explained_variance_ratio_" />
+          <option value="object.n_features_to_select_" />
+          <option value="object.support_" />
+          <option value="atom.plots.FSPlotter.pipeline" />
+          <option value="atom.plots.BaseModelPlotter.target" />
+          <option value="atom.plots.ATOMPlotter._get_columns" />
+          <option value="atom.plots.ATOMPlotter.distribution" />
+          <option value="atom.plots.ATOMPlotter.random_state" />
+          <option value="atom.branch.Branch.idx" />
+          <option value="atom.plots.ATOMPlotter.missing" />
+          <option value="atom.utils.CustomTransformer.cols" />
+          <option value="atom.ensembles.BaseEnsemble.branch" />
+          <option value="atom.ensembles.BaseEnsemble._models" />
+          <option value="atom.data_cleaning.Pruner.svm" />
+          <option value="atom.data_cleaning.Pruner.lof" />
+          <option value="atom.basetransformer.BaseTransformer.shuffle" />
+          <option value="atom.plots.ATOMPlotter.models" />
+          <option value="atom.plots.ATOMPlotter._get_model_name" />
+          <option value="atom.plots.ATOMPlotter._models" />
+          <option value="atom.plots.ATOMPlotter.branch" />
+          <option value="atom.basetransformer.BaseTransformer._mlflow" />
+          <option value="atom.plots.BaseModelPlotter.experiment" />
+          <option value="atom.plots.BasePlotter.experiment" />
+          <option value="atom.plots.BasePlotter.log_plots" />
+          <option value="atom.modeloptimizer.ModelOptimizer.fullanme" />
+          <option value="atom.basemodel.BaseModel._run" />
+          <option value="atom.modeloptimizer.ModelOptimizer.input" />
+          <option value="atom.modeloptimizer.ModelOptimizer.og" />
+          <option value="atom.modeloptimizer.ModelOptimizer.brch" />
+          <option value="_importlib_modulespec._Loader.get_source" />
+          <option value="list.__getitem__" />
+          <option value="atom.plots.ATOMPlotter.X" />
+          <option value="atom.plots.BasePlotter.branch" />
+          <option value="pycaret.internal.pycaret_experiment.tabular_experiment._TabularExperiment._set_up_mlflow" />
+          <option value="pycaret.internal.pycaret_experiment.tabular_experiment._TabularExperiment._get_models" />
+          <option value="pycaret.internal.pycaret_experiment.pycaret_experiment._PyCaretExperiment._ign_cols" />
+          <option value="pycaret.internal.pycaret_experiment.regression_experiment.RegressionExperiment._get_data_and_index" />
+          <option value="atom.ensembles.BaseEnsemble._validate_estimators" />
+          <option value="atom.ensembles.BaseEnsemble.weights" />
+          <option value="atom.ensembles.BaseEnsemble.estimators" />
+          <option value="atom.ensembles.BaseEnsemble.n_jobs" />
+          <option value="atom.ensembles.BaseEnsemble._log_message" />
+          <option value="est_class" />
+          <option value="Properties" />
+          <option value="atom.ensembles.BaseVoting._validate_estimators" />
+          <option value="atom.ensembles.BaseVoting._log_message" />
+          <option value="atom.ensembles.BaseVoting.estimators" />
+          <option value="atom.ensembles.BaseEnsemble.estimators_" />
+          <option value="atom.ensembles.BaseVoting.n_jobs" />
+          <option value="atom.ensembles.BaseStacking._validate_estimators" />
+          <option value="atom.ensembles.BaseStacking._validate_final_estimator" />
+          <option value="atom.ensembles.BaseStacking.stack_method" />
+          <option value="atom.ensembles.BaseStacking.n_jobs" />
+          <option value="atom.ensembles.BaseStacking._log_message" />
+          <option value="atom.ensembles.BaseStacking.estimators" />
+          <option value="atom.ensembles.BaseStacking.cv" />
+          <option value="atom.ensembles.BaseStacking._method_name" />
+          <option value="atom.ensembles.BaseStacking.verbose" />
+          <option value="atom.ensembles.BaseStacking._concatenate_predictions" />
+          <option value="atom.ensembles.BaseStacking.final_estimator_" />
+          <option value="pycaret.internal.pycaret_experiment.tabular_experiment._TabularExperiment.fold_groups_param" />
+          <option value="atom.plots.BasePlotter.holdout" />
+          <option value="atom.plots.BaseModelPlotter.holdout" />
+          <option value="atom.basetransformer.BaseTransformer.holdout" />
+          <option value="atom.basetransformer.BaseTransformer.holdout_size" />
+          <option value="atom.plots.BaseModelPlotter.shap" />
+          <option value="atom.plots.BaseModelPlotter._shap" />
+          <option value="dict.items" />
+          <option value="object.*" />
+          <option value="atom.basetransformer.BaseTransformer.index" />
+          <option value="list.dtype" />
+          <option value="atom.basetransformer.BaseTransformer._get_columns" />
+          <option value="atom.plots.BaseModelPlotter._get_columns" />
+          <option value="dict.get" />
+          <option value="bool.astype" />
+          <option value="atom.plots.BaseModelPlotter._get_rows" />
+          <option value="atom.plots.ATOMPlotter._get_rows" />
+          <option value="atom.branch.Branch._holdout" />
+          <option value="pycaret.internal.pycaret_experiment.supervised_experiment._SupervisedExperiment.transform_target_method_param" />
+          <option value="dict.__getitem__" />
+          <option value="atom.plots.__IPYTHON__" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.seed" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.X" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.y" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.logger" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.display_container" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.train" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.test" />
+          <option value="pycaret.internal.pycaret_experiment.time_series_experiment.TimeSeriesExperiment._fxs" />
+          <option value="pycaret.internal.pycaret_experiment.pycaret_experiment._PyCaretExperiment._fxs" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.pipeline" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor.n_jobs_param" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor._ml_usecase" />
+          <option value="pycaret.internal.preprocess.preprocessor.Preprocessor._fxs" />
+          <option value="atom.branch.Branch.goal" />
+          <option value="atom.basetransformer.BaseTransformer.goal" />
+          <option value="atom.basetransformer.BaseTransformer.stratify" />
+          <option value="str._score_func" />
+          <option value="tuple.shape" />
+          <option value="tuple.columns" />
+        </list>
+      </option>
+    </inspection_tool>
+  </profile>
+</component>

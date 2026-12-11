@@ -1,23 +1,9 @@
-mod assets;
-mod audio;
-mod battle;
-mod controls;
-mod day_ui;
-mod expeditions;
-mod file_picker;
-mod fort;
+mod combat;
 mod hive;
-mod hive_ui;
-mod hud;
-mod interface;
-#[cfg(not(target_arch = "wasm32"))]
-mod lan;
-mod menu;
-mod mobile;
-mod save;
-mod scene;
-#[cfg(windows)]
-mod window_icon;
+mod outposts;
+mod platform;
+mod ui;
+mod utils;
 
 use bevy::{
     asset::AssetMetaCheck,
@@ -26,13 +12,17 @@ use bevy::{
 };
 use bevy_egui::{EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass};
 use bevy_kira_audio::{AudioApp, AudioPlugin, AudioSystemSet};
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
 
 use crate::{
-    assets::Covers,
-    audio::{DayMusic, NightMusic, PhaseCue},
-    interface::Interface,
+    combat::{Battle, Phase},
+    platform::save,
+    ui::{
+        assets::Covers,
+        audio::{self, DayMusic, NightMusic, PhaseCue},
+        interface::{self, Interface},
+        scene,
+    },
+    utils::paths::asset_path,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug, States)]
@@ -107,7 +97,7 @@ fn run() {
         .init_resource::<scene::Drag>()
         .add_systems(Startup, scene::setup_camera)
         .add_systems(OnEnter(Screen::Menu), |mut commands: Commands| {
-            commands.remove_resource::<battle::Battle>();
+            commands.remove_resource::<Battle>();
         })
         .add_systems(OnEnter(Screen::Loading), interface::load_field)
         .add_systems(OnEnter(Screen::Playing), scene::reset_camera)
@@ -120,7 +110,8 @@ fn run() {
             Update,
             (
                 scene::camera_input,
-                scene::simulate,
+                simulate_battle,
+                scene::reset_camera.run_if(scene::hive_night_begins),
                 interface::advance_presentation,
                 scene::draw_world,
             )
@@ -131,6 +122,13 @@ fn run() {
         .configure_sets(
             PostUpdate,
             AudioSystemSet::PlayTypedChannels.after(EguiPostUpdateSet::EndPass),
+        )
+        .add_systems(
+            PostUpdate,
+            audio::play_ui_click
+                .after(EguiPostUpdateSet::EndPass)
+                .before(EguiPostUpdateSet::ProcessOutput)
+                .before(AudioSystemSet::PlayTypedChannels),
         )
         .add_systems(
             PostUpdate,
@@ -155,37 +153,54 @@ fn run() {
         );
 
     #[cfg(windows)]
-    app.add_systems(Startup, window_icon::apply);
+    app.add_systems(Startup, platform::window_icon::apply);
     #[cfg(not(target_arch = "wasm32"))]
-    app.add_systems(PreUpdate, lan::receive)
-        .add_systems(PostUpdate, lan::publish.before(audio::play_battle_sounds));
+    app.add_systems(PreUpdate, platform::lan::receive)
+        .add_systems(
+            PostUpdate,
+            platform::lan::publish.before(audio::play_battle_sounds),
+        );
     #[cfg(target_arch = "wasm32")]
-    app.add_systems(First, mobile::sync_canvas_resolution);
+    app.add_systems(First, ui::mobile::sync_canvas_resolution);
 
     app.run();
 }
 
-#[cfg(target_arch = "wasm32")]
-fn asset_path() -> String {
-    "assets".to_owned()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn asset_path() -> String {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|directory| directory.to_path_buf()));
-    [
-        std::env::current_dir().ok(),
-        exe,
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|directory| directory.join("assets"))
-    .find(|path| path.join("art/menu.jpg").is_file())
-    .map_or_else(
-        || "assets".to_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    )
+fn simulate_battle(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
+    if battle.lan_guest || battle.winner().is_some() || ui.reveal > 0.18 {
+        return;
+    }
+    if battle.lan {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !ui.lobby.connected {
+            return;
+        }
+        battle.start_if_ready();
+    } else if ui.game_paused(battle.phase) {
+        return;
+    }
+    const MAX_STEP: f64 = 0.05;
+    let delta = time.delta_secs_f64();
+    battle.guard_jeep = Some((
+        ui.show_parked_jeep(&battle),
+        ui.expedition_animations
+            .front()
+            .and_then(scene::expedition::jeep_bounds),
+    ));
+    if battle.phase != Phase::Night {
+        battle.tick(delta.min(MAX_STEP));
+        return;
+    }
+    // Keep movement and combat steps bounded even when the clock is sped up.
+    let mut remaining = delta
+        * if battle.lan {
+            1.
+        } else {
+            ui.speed_multiplier()
+        };
+    while remaining > 0. && battle.phase == Phase::Night {
+        let step = remaining.min(MAX_STEP);
+        battle.tick(step);
+        remaining -= step;
+    }
 }

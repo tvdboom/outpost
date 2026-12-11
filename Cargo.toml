@@ -3,6 +3,16 @@ name = "outpost"
 version = "0.1.0"
 edition = "2024"
 description = "Asymmetric woodland siege with solo and LAN play"
+build = "scripts/windows-resource.rs"
+default-run = "outpost"
+
+[[bin]]
+name = "build-assets"
+path = "scripts/build-assets.rs"
+required-features = ["asset-pipeline"]
+
+[features]
+asset-pipeline = ["image/png"]
 
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = [

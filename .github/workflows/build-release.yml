@@ -1,0 +1,233 @@
+name: Build, test, package, and deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Format, lint, test, and assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux libraries
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev
+          libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev zip unzip
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --all-targets --all-features
+      - name: Verify generated assets
+        run: cargo run --locked --features asset-pipeline --bin build-assets -- --check
+      - name: Verify archive layout
+        run: bash scripts/package.sh check
+
+  wasm:
+    name: WebAssembly
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install matching wasm-bindgen CLI
+        run: |
+          version="$(tr -d '[:space:]' < scripts/wasm-bindgen-version.txt)"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Build and package HTML5 bundle
+        run: bash scripts/package.sh web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: outpost-html
+          path: dist/outpost-html.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  native:
+    name: Native ${{ matrix.channel }}
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            channel: windows
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            channel: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libasound2-dev libudev-dev pkg-config libx11-dev libxi-dev
+          libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev zip
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ./scripts/package.ps1 check
+          ./scripts/package.ps1 native -Target $env:TARGET
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/package.sh native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: outpost-${{ matrix.channel }}
+          path: dist/outpost-${{ matrix.channel }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  macos:
+    name: Native macOS universal
+    needs: quality
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both macOS architectures
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin --bin outpost
+          cargo build --locked --release --target x86_64-apple-darwin --bin outpost
+          lipo -create \
+            target/aarch64-apple-darwin/release/outpost \
+            target/x86_64-apple-darwin/release/outpost \
+            -output "$RUNNER_TEMP/outpost-universal"
+      - name: Package universal binary
+        env:
+          TARGET: aarch64-apple-darwin
+          SKIP_BUILD: "1"
+        run: BINARY_PATH="$RUNNER_TEMP/outpost-universal" bash scripts/package.sh native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: outpost-mac
+          path: dist/outpost-mac.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  pages:
+    name: Deploy GitHub Pages
+    if: github.ref == 'refs/heads/main'
+    needs: wasm
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: outpost-html
+          path: pages-artifact/
+      - name: Extract the packaged game
+        run: unzip -q pages-artifact/outpost-html.zip -d game
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: game/
+      - uses: actions/deploy-pages@v4
+        id: deployment
+
+  release:
+    name: Publish GitHub release
+    if: github.ref == 'refs/heads/main'
+    needs: [wasm, native, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: outpost-*
+          path: release
+          merge-multiple: true
+      - name: Create release with all packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "build-$GITHUB_RUN_NUMBER" >/dev/null 2>&1; then
+            gh release upload "build-$GITHUB_RUN_NUMBER" release/*.zip --clobber
+          else
+            gh release create "build-$GITHUB_RUN_NUMBER" release/*.zip \
+              --generate-notes --target "$GITHUB_SHA" --title "Outpost build $GITHUB_RUN_NUMBER"
+          fi
+
+  itch:
+    name: itch.io deployment
+    if: github.ref == 'refs/heads/main'
+    needs: [wasm, native, macos]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: itch-io
+      cancel-in-progress: false
+    env:
+      ITCH_USER: tvdboom
+      ITCH_GAME: outpost
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: outpost-*
+          path: deploy
+          merge-multiple: true
+      - name: Deploy HTML5 channel
+        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+        env:
+          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
+          CHANNEL: html
+          PACKAGE: deploy/outpost-html.zip
+      - name: Deploy Windows channel
+        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+        env:
+          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
+          CHANNEL: windows
+          PACKAGE: deploy/outpost-windows.zip
+      - name: Deploy Linux channel
+        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+        env:
+          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
+          CHANNEL: linux
+          PACKAGE: deploy/outpost-linux.zip
+      - name: Deploy macOS channel
+        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+        env:
+          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
+          CHANNEL: mac
+          PACKAGE: deploy/outpost-mac.zip

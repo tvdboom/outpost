@@ -54,7 +54,7 @@
     }
 
     try {
-      const { default: init, play_outpost } = await import("./pkg/outpost.js");
+      const { default: init, play_outpost } = await import("./outpost.js");
       await init();
       play.disabled = false;
       play.textContent = "Play Outpost";

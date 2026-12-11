@@ -1,0 +1,220 @@
+use bevy::prelude::*;
+
+use crate::{
+    combat::{Battle, Guard, GuardWeapon},
+    outposts::fort::{ARMORY_DOORS, ARMORY_TEXTURE_SIZE, Site, armory_door_point, garage_doorway},
+    ui::assets::Art,
+};
+
+use super::{Painter, lighting, north_angle, rect};
+
+const ARMORY_INTERIOR_DEPTH: f32 = 1.05;
+const ARMORY_EXIT_DEPTH: f32 = 1.10;
+const DOOR_DEPTH: f32 = 1.12;
+const GROUND_SCALE: f32 = 52.;
+const GUARD_FRAME_SIDE: u32 = 128;
+// Foreshorten the sprite along its facing so the shoulders read from overhead.
+const RIFLE_MARINE_SIZE: Vec2 = Vec2::new(1.24 * GROUND_SCALE, 0.76 * GROUND_SCALE);
+
+pub(super) fn draw_open_armory(p: &mut Painter, art: &Handle<Image>, tint: Color, opening: f32) {
+    const ARMORY: u8 = 73;
+    let position = |rect: Rect| armory_door_point(rect.center());
+    let size = |rect: Rect| (armory_door_point(rect.max) - armory_door_point(rect.min)).abs();
+    p.solid(
+        ARMORY,
+        0,
+        Color::srgb(0.055, 0.046, 0.035).mix(&tint, 0.025),
+        size(ARMORY_DOORS),
+        position(ARMORY_DOORS),
+        ARMORY_INTERIOR_DEPTH,
+    );
+
+    let Rect { min, max } = ARMORY_DOORS;
+    let Vec2 {
+        x: width,
+        y: height,
+    } = ARMORY_TEXTURE_SIZE;
+    // The roof and jambs hide the parts of a departing soldier outside the opening.
+    let mut draw_section = |id, source: Rect, depth| {
+        p.sprite(
+            ARMORY,
+            id,
+            Sprite {
+                image: art.clone(),
+                rect: Some(source),
+                custom_size: Some(size(source)),
+                color: tint,
+                ..default()
+            },
+            position(source),
+            depth,
+            0.,
+        );
+    };
+    for (id, section) in [
+        Rect::new(0., 0., width, min.y),
+        Rect::new(0., min.y, min.x, height),
+        Rect::new(max.x, min.y, width, height),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        draw_section(id as u64 + 1, section, DOOR_DEPTH);
+    }
+    draw_section(
+        4,
+        Rect::new(min.x, max.y, max.x, height),
+        ARMORY_INTERIOR_DEPTH,
+    );
+
+    let doorway = Rect::from_corners(armory_door_point(min), armory_door_point(max));
+    draw_door_leaves(p, (ARMORY, 5), art, tint, doorway, opening);
+}
+
+pub(super) fn draw_garage_doors(
+    p: &mut Painter,
+    art: &Art,
+    highlighted: bool,
+    tint: Color,
+    opening: f32,
+) {
+    let armory = &art.buildings[Site::Armory as usize];
+    let metal = if highlighted {
+        &armory.lit
+    } else {
+        &armory.idle
+    };
+    draw_door_leaves(p, (76, 0), metal, tint, garage_doorway(), opening);
+}
+
+fn draw_door_leaves(
+    p: &mut Painter,
+    (group, id): (u8, u64),
+    image: &Handle<Image>,
+    tint: Color,
+    doorway: Rect,
+    opening: f32,
+) {
+    let middle = ARMORY_DOORS.center().x;
+    let slide = opening * 0.93;
+    let width = ARMORY_DOORS.width() * 0.5 * (1. - slide);
+    let size = Vec2::new(doorway.width() * 0.5 * (1. - slide), doorway.height());
+    for (index, side) in [-1., 1.].into_iter().enumerate() {
+        let edge = middle + side * width;
+        p.sprite(
+            group,
+            id + index as u64,
+            Sprite {
+                image: image.clone(),
+                rect: Some(Rect::new(
+                    middle.min(edge),
+                    ARMORY_DOORS.min.y,
+                    middle.max(edge),
+                    ARMORY_DOORS.max.y,
+                )),
+                custom_size: Some(size),
+                color: tint,
+                ..default()
+            },
+            doorway.center() + Vec2::X * side * (doorway.width() - size.x) * 0.5,
+            DOOR_DEPTH,
+            0.,
+        );
+    }
+}
+
+pub(super) fn draw(p: &mut Painter, art: &Art, battle: &Battle) {
+    let uniforms = lighting(battle.light, 0.88, 1.);
+    for (id, &guard) in battle.guards.iter().enumerate() {
+        draw_guard(
+            p,
+            art,
+            id,
+            guard,
+            uniforms,
+            battle.guard_tower_height(guard),
+        );
+    }
+}
+
+fn draw_guard(
+    p: &mut Painter,
+    art: &Art,
+    id: usize,
+    guard: Guard,
+    color: Color,
+    tower: Option<f32>,
+) {
+    let id = id as u64;
+    if guard.inside_armory() {
+        return;
+    }
+    let layer = if guard.in_armory_doorway() {
+        ARMORY_EXIT_DEPTH
+    } else if let Some(height) = tower {
+        5.4 + height * 0.7
+    } else {
+        5.2
+    };
+    let depth = layer - guard.pos.y * 0.0001;
+    let scale = GROUND_SCALE + (43. - GROUND_SCALE) * tower.unwrap_or(0.);
+    let angle = north_angle(guard.facing);
+    // Match shoulder width and helmet-to-boot length across the atlases.
+    let (image, proportions) = match (guard.marine, guard.weapon) {
+        (false, GuardWeapon::Rifle) => (&art.guard, Vec2::new(0.82, 0.91)),
+        (false, GuardWeapon::Bazooka) => (&art.bazooka_guard, Vec2::new(0.93, 0.97)),
+        (true, GuardWeapon::Rifle) => (&art.rifle_marine, Vec2::ONE),
+        (true, GuardWeapon::Bazooka) => (&art.bazooka_marine, Vec2::new(0.88, 0.97)),
+    };
+    let size = RIFLE_MARINE_SIZE * proportions * (scale / GROUND_SCALE);
+    let sway = guard.walk_phase().map_or(0., |phase| {
+        -(phase * std::f32::consts::TAU).sin() * scale * 0.025
+    });
+    let right = Vec2::new(guard.facing.y, -guard.facing.x);
+    let body_pos = guard.pos + guard.facing * (scale * 0.075) + right * sway;
+    p.image(
+        41,
+        id,
+        &art.shadow,
+        Vec2::new(28., 27.),
+        guard.pos - Vec2::new(1.5, 2.),
+        depth - 0.15,
+        angle,
+        Color::srgba(0., 0., 0., 0.63),
+    );
+    p.sprite(
+        42,
+        id,
+        Sprite {
+            image: image.clone(),
+            rect: Some(rect(GUARD_FRAME_SIDE, GUARD_FRAME_SIDE, 4, guard.frame())),
+            custom_size: Some(size),
+            color,
+            ..default()
+        },
+        body_pos,
+        depth,
+        angle,
+    );
+    let health = guard.health_fraction();
+    if health < 1. {
+        let bar = guard.pos + Vec2::Y * 26.;
+        let width = 25.;
+        p.solid(
+            74,
+            id,
+            Color::srgba(0.07, 0.07, 0.065, 0.92),
+            Vec2::new(width + 2., 4.),
+            bar,
+            12.,
+        );
+        p.solid(
+            75,
+            id,
+            Color::srgb_u8(134, 196, 130),
+            Vec2::new(width * health, 2.),
+            bar + Vec2::X * (width * (health - 1.) * 0.5),
+            12.1,
+        );
+    }
+}

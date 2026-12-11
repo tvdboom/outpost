@@ -1,0 +1,281 @@
+use bevy::prelude::*;
+
+use super::{
+    Battle, DEPLOY_SPEED, DOOR_WALK_SPEED, Deployment, FORT, Guard, Research, Yard, armory_exit_y,
+    armory_interior,
+};
+
+const PATROL_EDGE: f32 = FORT - 54.;
+const PATROL_STOPS: [Vec2; 8] = [
+    Vec2::new(0., PATROL_EDGE),
+    Vec2::new(PATROL_EDGE, PATROL_EDGE),
+    Vec2::new(PATROL_EDGE, 0.),
+    Vec2::new(PATROL_EDGE, -PATROL_EDGE),
+    Vec2::new(0., -PATROL_EDGE),
+    Vec2::new(-PATROL_EDGE, -PATROL_EDGE),
+    Vec2::new(-PATROL_EDGE, 0.),
+    Vec2::new(-PATROL_EDGE, PATROL_EDGE),
+];
+
+impl Battle {
+    pub(crate) fn day_patrol_size(&self) -> u32 {
+        let growth = (self.night.saturating_sub(1) / 2).min(3);
+        let seed = self.random ^ u64::from(self.night) ^ 0xda7a_2011;
+        let limit = fastrand::Rng::with_seed(seed).u32(2 + growth.min(2)..=3 + growth);
+        limit.min(self.field_soldiers())
+    }
+
+    pub(in crate::combat) fn begin_day_patrol(&mut self) {
+        self.reset_guard_defense();
+        for guard in &mut self.guards {
+            if matches!(guard.deployment, Some(Deployment::TakingPost)) {
+                guard.deployment = None;
+            }
+            guard.rally = None;
+            guard.breach = None;
+            guard.cooldown = 0.;
+            guard.recoil = 0.;
+            guard.post_time = 0.;
+            guard.patrol_stop = 0;
+        }
+    }
+
+    pub(in crate::combat) fn tick_day_patrol(&mut self, dt: f32) {
+        let patrol_size = self.day_patrol_size() as usize;
+        self.staff_guard_posts(patrol_size);
+        if !self.guards.is_empty() {
+            let yard = self.guard_yard();
+            let doors_open = self.guard_defense.armory_open == 1.;
+            let marines = self.researched(Research::Marines);
+            let mut field = 0;
+            for index in 0..self.guards.len() {
+                let mut guard = self.guards[index];
+                guard.set_marine(marines);
+                if let Some((access, seat)) = self.garrison_post(guard) {
+                    if matches!(guard.deployment, Some(Deployment::EnteringArmory)) {
+                        guard.deployment = Some(Deployment::LeavingArmory { delay: 0. });
+                    }
+                    if let Some(Deployment::LeavingArmory { delay }) = guard.deployment {
+                        if guard.leave_armory(delay, doors_open, dt) {
+                            guard.deployment = None;
+                        }
+                    } else if !self.step_off_tower(&mut guard, Some(access.tile), &yard, dt) {
+                        if guard.pos != seat || guard.tower != Some(access.tile) {
+                            self.move_guard_to_tower(
+                                &mut guard,
+                                &yard,
+                                access,
+                                seat,
+                                DEPLOY_SPEED,
+                                dt,
+                            );
+                        } else {
+                            guard.moving = false;
+                            guard.facing = access.tile.outward();
+                        }
+                    }
+                } else {
+                    if !self.step_off_tower(&mut guard, None, &yard, dt) {
+                        if field < patrol_size {
+                            guard.patrol(&yard, field, doors_open, dt);
+                        } else {
+                            guard.return_to_armory(&yard, index, doors_open, dt);
+                        }
+                    }
+                    field += 1;
+                }
+                self.guards[index] = guard;
+            }
+            self.guards.retain(|guard| {
+                !matches!(guard.deployment, Some(Deployment::EnteringArmory))
+                    || !guard.inside_armory()
+            });
+        }
+        let opening = self.guards.iter().any(|guard| guard.in_armory_doorway());
+        self.move_armory_doors(opening, dt);
+    }
+}
+
+impl Guard {
+    fn patrol(&mut self, yard: &Yard, index: usize, doors_open: bool, dt: f32) {
+        if matches!(self.deployment, Some(Deployment::EnteringArmory)) {
+            self.deployment = Some(Deployment::LeavingArmory { delay: 0. });
+        }
+        if let Some(Deployment::LeavingArmory { delay }) = self.deployment {
+            if self.leave_armory(delay, doors_open, dt) {
+                self.deployment = None;
+            }
+            return;
+        }
+        if self.post_time > 0. {
+            self.post_time = (self.post_time - dt).max(0.);
+            self.moving = false;
+            return;
+        }
+
+        let stop = (index * 3 + usize::from(self.patrol_stop)) % PATROL_STOPS.len();
+        let speed = 64. + (index * 7 % 11) as f32 * 2.;
+        if self.walk_to(yard, PATROL_STOPS[stop], speed * dt) {
+            self.patrol_stop = ((usize::from(self.patrol_stop) + 1) % PATROL_STOPS.len()) as u8;
+            self.post_time = 0.7 + ((index + stop * 7) % 5) as f32 * 0.3;
+        }
+    }
+
+    fn return_to_armory(&mut self, yard: &Yard, index: usize, doors_open: bool, dt: f32) {
+        self.post_time = 0.;
+        let interior = armory_interior(index);
+        if self.in_armory_doorway() {
+            self.deployment = Some(Deployment::EnteringArmory);
+            if doors_open {
+                let distance = interior.y - self.pos.y;
+                self.walk(Vec2::Y * distance.clamp(0., DOOR_WALK_SPEED * dt));
+            } else {
+                self.moving = false;
+            }
+        } else {
+            let exit = Vec2::new(interior.x, armory_exit_y());
+            let speed = 102. + (index * 7 % 11) as f32 * 2.;
+            if self.walk_to(yard, exit, speed * dt) {
+                self.deployment = Some(Deployment::EnteringArmory);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::{Job, Phase, WallEquipment, orders::FortOrder};
+
+    fn advance_day(battle: &mut Battle, steps: usize) {
+        for _ in 0..steps {
+            battle.tick(0.05);
+        }
+    }
+
+    #[test]
+    fn a_tower_keeps_its_day_crew_at_dusk_and_leaves_one_soldier_on_patrol() {
+        let mut battle = Battle::new(false);
+        let tower = WallEquipment::Watchtower;
+        assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
+        battle.assign(Job::Research, u32::MAX);
+        assert_eq!(battle.assigned(Job::Soldiers), 3);
+        assert_eq!(battle.day_patrol_size(), 1);
+        advance_day(&mut battle, 220);
+        assert_eq!(battle.guards.len(), 3);
+        assert!(battle.guards[0].patrol_stop > 0);
+        assert!(battle.guard_on_watchtower(1));
+        assert!(battle.guard_on_watchtower(2));
+
+        let saved = crate::platform::save::encode_binary("Tower duty", &battle).unwrap();
+        let mut restored = crate::platform::save::load_bytes(&saved).unwrap();
+        restored.start_night();
+        assert!(restored.guard_on_watchtower(1));
+        assert!(restored.guard_on_watchtower(2));
+    }
+
+    #[test]
+    fn daytime_patrol_walks_and_rebalances_through_the_armory() {
+        let mut battle = Battle::new(false);
+        assert!((2..=3).contains(&battle.day_patrol_size()));
+        battle.population = 22;
+        battle.night = (7..40)
+            .find(|&day| {
+                battle.night = day;
+                battle.day_patrol_size() == 6
+            })
+            .unwrap();
+
+        advance_day(&mut battle, 220);
+        assert_eq!(battle.guards.len(), 6);
+        assert!(battle.guards.iter().any(|guard| guard.patrol_stop > 0));
+        let positions: Vec<_> = battle.guards.iter().map(|guard| guard.pos).collect();
+        advance_day(&mut battle, 40);
+        assert!(
+            battle.guards.iter().zip(positions).any(|(guard, pos)| {
+                guard.pos.distance(pos) > 40. && guard.walk_phase().is_some()
+            })
+        );
+
+        assert!(battle.issue_fort(FortOrder::Assign(Job::Research, 10)));
+        assert_eq!(battle.day_patrol_size(), 3);
+        assert_eq!(battle.guards.len(), 6);
+        let entering = (0..220)
+            .find_map(|_| {
+                advance_day(&mut battle, 1);
+                battle.guards.iter().position(|guard| {
+                    matches!(guard.deployment, Some(Deployment::EnteringArmory))
+                        && guard.walk_phase().is_some()
+                        && guard.pos.y > armory_exit_y()
+                })
+            })
+            .unwrap();
+        assert_eq!(battle.armory_door_opening(), 1.);
+        assert!(battle.guards[entering].facing.y > 0.);
+
+        let saved = crate::platform::save::encode_binary("Day patrol", &battle).unwrap();
+        let mut restored = crate::platform::save::load_bytes(&saved).unwrap();
+        assert_eq!(restored.guards[entering].pos, battle.guards[entering].pos);
+        advance_day(&mut restored, 220);
+        assert_eq!(restored.guards.len(), 3);
+        assert_eq!(restored.armory_door_opening(), 0.);
+
+        assert!(restored.issue_fort(FortOrder::Assign(Job::Research, 3)));
+        advance_day(&mut restored, 1);
+        assert_eq!(restored.guards.len(), 6);
+        assert!(
+            restored.guards[3..]
+                .iter()
+                .all(|guard| guard.inside_armory())
+        );
+        advance_day(&mut restored, 100);
+        assert!(
+            restored
+                .guards
+                .iter()
+                .all(|guard| !guard.in_armory_doorway())
+        );
+    }
+
+    #[test]
+    fn dawn_reuses_the_garrison_and_dusk_deploys_from_current_positions() {
+        let mut battle = Battle::new(false);
+        battle.start_night();
+        for _ in 0..220 {
+            battle.tick_guards(0.05);
+        }
+        let positions: Vec<_> = battle.guards.iter().map(|guard| guard.pos).collect();
+        battle.time = battle.duration;
+        battle.next_spawn = battle.time as f32 + 1.;
+        battle.boss_sent = true;
+        battle.tick(0.);
+        assert_eq!(battle.phase, Phase::Day);
+        assert_eq!(battle.guards.len(), positions.len());
+        assert!(
+            battle
+                .guards
+                .iter()
+                .zip(positions)
+                .all(|(guard, pos)| guard.pos == pos)
+        );
+        let patrol_size = battle.day_patrol_size() as usize;
+        assert!(patrol_size < battle.guards.len());
+        advance_day(&mut battle, 220);
+        assert_eq!(battle.guards.len(), patrol_size);
+        assert_eq!(battle.armory_door_opening(), 0.);
+
+        let patrol_position = battle.guards[0].pos;
+        battle.start_night();
+        assert_eq!(battle.guards.len(), battle.assigned(Job::Soldiers) as usize);
+        assert_eq!(battle.guards[0].pos, patrol_position);
+        assert!(matches!(
+            battle.guards[0].deployment,
+            Some(Deployment::TakingPost)
+        ));
+        assert!(
+            battle.guards[patrol_size..]
+                .iter()
+                .all(|guard| guard.inside_armory())
+        );
+    }
+}

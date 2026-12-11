@@ -1,7 +1,7 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 export CARGO_BUILD_JOBS := env_var_or_default("OUTPOST_JOBS", "12")
-python := env_var_or_default("OUTPOST_PYTHON", if os() == "windows" { "py -3" } else { "python3" })
+package_command := if os() == "windows" { "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1" } else { "bash scripts/package.sh" }
 
 # List the available project commands.
 default:
@@ -47,29 +47,29 @@ lint:
 test *args:
     cargo test --all-targets --all-features {{ args }}
 
-# Refresh changed Hive sprite sheets and portraits.
+# Refresh changed Hive sprite sheets, portraits, and emergence art.
 assets:
-    {{ python }} tools/animate_brood.py
+    cargo run --locked --features asset-pipeline --bin build-assets
 
-# Rewrite all generated Hive sprite sheets and portraits.
+# Rewrite all generated Hive sprite sheets, portraits, and emergence art.
 assets-force:
-    {{ python }} tools/animate_brood.py --force
+    cargo run --locked --features asset-pipeline --bin build-assets -- --force
 
-# Verify that generated Hive art matches its source atlas.
+# Verify that the generated Hive art matches its sources.
 assets-check:
-    {{ python }} tools/animate_brood.py --check
+    cargo run --locked --features asset-pipeline --bin build-assets -- --check
 
 # Run the full local quality gate.
 ci: fmt-check lint test assets-check check-wasm packaging-check
 
-# Verify the native archive layout without a release build.
+# Verify both archive layouts without compiling the game.
 packaging-check:
-    {{ python }} tools/package_native.py --check
+    {{ package_command }} check
 
-# Package the native executable and its assets into target/outpost-native.zip.
-package-native: build-release
-    {{ python }} tools/package_native.py
+# Package the native executable and assets for this platform in dist/.
+package-native:
+    {{ package_command }} native
 
-# Package the browser build into target/web.
+# Package the browser build in dist/outpost-html and dist/outpost-html.zip.
 package-web:
-    {{ python }} web/build.py
+    {{ package_command }} web
