@@ -228,19 +228,20 @@ fn draw_electric_arc(
 }
 
 fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, tint: Color) {
+    let highlighted = |target| {
+        ui.hovered == Some(target)
+            || ui.selected == Some(target)
+            || ui
+                .engineering_popover
+                .is_some_and(|(open, _)| open == target)
+    };
     for tower in battle.active_watchtowers() {
         let tile = tower.tile;
         let id = (tile.index() as u64 + 1) << 16;
         let pos = battle.watchtower_position(tile);
         let (image, size) = equipment_art(art, WallEquipment::Watchtower);
         let angle = north_angle(tile.outward());
-        let target = FortTarget::Watchtower(tile);
-        if ui.hovered == Some(target)
-            || ui.selected == Some(target)
-            || ui
-                .engineering_popover
-                .is_some_and(|(open, _)| open == target)
-        {
+        if highlighted(FortTarget::Watchtower(tile)) {
             p.slot_glow(EQUIPMENT_GROUP, id + 3, art, pos);
         }
         p.image(
@@ -292,9 +293,12 @@ fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, t
             continue;
         }
         let (image, size) = equipment_art(art, WallEquipment::Searchlight);
-        let id = 2 + light.tile.index() as u64 * 3;
+        let id = 2 + light.tile.index() as u64 * 4;
         let pos = light.position();
         let angle = north_angle(light.aim);
+        if highlighted(FortTarget::Searchlight(light.tile)) {
+            p.slot_glow(EQUIPMENT_GROUP, id + 3, art, pos);
+        }
         p.image(EQUIPMENT_GROUP, id, image, size, pos, 5.2, angle, tint);
         if light.active {
             let range = light.range();

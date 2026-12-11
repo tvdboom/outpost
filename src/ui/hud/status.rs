@@ -2,21 +2,20 @@ use std::{ops::RangeInclusive, sync::Arc};
 
 use bevy_egui::egui::{
     self, Align2, Color32, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect, Sense, Stroke,
-    StrokeKind, pos2, vec2,
+    StrokeKind, emath::TSTransform, epaint::TextShape, pos2, vec2,
 };
 
-use super::{Glyph, PAD, glyph};
+use super::{Glyph, PANEL_INSET, glyph, hud_transform, scaled_panel};
 use crate::{
     combat::{Battle, Phase, Resupply},
     hive::Side,
     ui::{
-        controls::HUD_SPACE,
+        controls::{HUD_INSET, HUD_SPACE},
         interface::{ACCENT, BORDER, INK, Interface, MUTED, PANEL, SPEED_LEVELS, window_frame},
         mobile,
     },
 };
 
-const MIN_STATUS_WIDTH: f32 = 320.;
 const TEXT_OFFSET: f32 = 33.;
 const MIN_READOUT_GAP: f32 = 12.;
 const READOUT_GAP: f32 = 24.;
@@ -25,10 +24,16 @@ const CLOCK_INSET: f32 = 14.;
 const ROW_HEIGHT: f32 = 52.;
 const FRAME_INSET: i8 = 12;
 const OVERVIEW_BUTTONS_WIDTH: f32 = 96.;
+const RESUPPLY_GAINS_LAYER: &str = "resupply-gains";
+const DAWN_GAIN_LAYER: &str = "dawn-gain-banner";
 
 pub(crate) enum OverviewAction {
     Enemies,
     NightReport,
+}
+
+pub(super) fn desktop_bottom(vp: Rect) -> f32 {
+    PANEL_INSET + (ROW_HEIGHT + 2.) * hud_transform(vp).scaling
 }
 
 pub(crate) fn draw(
@@ -37,8 +42,16 @@ pub(crate) fn draw(
     battle: &Battle,
     ui: &Interface,
 ) -> Option<OverviewAction> {
-    let room = (vp.width() - 2. * PAD - HUD_SPACE - 2. * (f32::from(FRAME_INSET) + 1.))
-        .max(MIN_STATUS_WIDTH);
+    let compact = mobile::compact(vp) || ui.touch_input;
+    let transform = if compact {
+        TSTransform::IDENTITY
+    } else {
+        hud_transform(vp)
+    };
+    let scale = transform.scaling;
+    for id in [RESUPPLY_GAINS_LAYER, DAWN_GAIN_LAYER] {
+        ctx.set_transform_layer(LayerId::new(Order::Tooltip, Id::new(id)), transform);
+    }
     let night = battle.phase == Phase::Night;
     let reveal = ctx.animate_bool_with_time_and_easing(
         Id::new("night-status-reveal"),
@@ -52,11 +65,11 @@ pub(crate) fn draw(
         StatusIcon::Night
     };
     let readouts = faction_status(battle, phase_icon).map(|(icon, count, gain)| {
-        let text = Readout::new(ctx, icon.label(), count.to_string());
+        let text = Readout::new(ctx, icon.label(), count.to_string(), scale);
         (icon, text, gain)
     });
     let day_actions = battle.phase == Phase::Day && battle.local_side == Side::Outpost;
-    if mobile::compact(vp) || ui.touch_input {
+    if compact {
         return draw_compact(ctx, vp, battle, ui, readouts, reveal, day_actions);
     }
     let action_space = if day_actions {
@@ -64,8 +77,14 @@ pub(crate) fn draw(
     } else {
         0.
     };
-    let room = room - action_space;
-    let text_width: f32 = readouts.iter().map(|(_, text, _)| text.width()).sum();
+    let frame_width = 2. * (f32::from(FRAME_INSET) + 1.);
+    // Reserve room on both sides so the centered bar clears the settings and audio controls.
+    let room = (vp.width() - 2. * (HUD_INSET + HUD_SPACE)) / scale - frame_width - action_space;
+    let text_width = readouts
+        .iter()
+        .map(|(_, text, _)| text.width())
+        .sum::<f32>()
+        / scale;
     let gap_count = (readouts.len() - 1) as f32;
     let base_width = readouts.len() as f32 * TEXT_OFFSET + MIN_READOUT_GAP;
     let gap = ((room - base_width - text_width) / gap_count).clamp(MIN_READOUT_GAP, READOUT_GAP);
@@ -84,82 +103,89 @@ pub(crate) fn draw(
     } else {
         0.
     };
-    let pointer = ctx.input(|input| input.pointer.hover_pos());
+    let to_local = transform.inverse();
+    let local_vp = to_local * vp;
+    let pointer = ctx.pointer_hover_pos().map(|pos| to_local * pos);
+    let row_width = status_width + action_space + extra_width;
+    let panel_width = row_width + frame_width;
 
     let mut overview = None;
-    egui::Area::new(Id::new("outpost-status"))
-        .fade_in(false)
-        .fixed_pos(vp.min + vec2(PAD, PAD))
-        .show(ctx, |view| {
+    let area = egui::Area::new(Id::new("outpost-status"))
+        .default_size(vec2(panel_width, ROW_HEIGHT + 2.))
+        .fixed_pos(pos2(
+            local_vp.center().x - panel_width / 2.,
+            local_vp.top() + PANEL_INSET / scale,
+        ));
+    scaled_panel(ctx, area, transform, vp).show(ctx, |view| {
+        window_frame()
+            .inner_margin(egui::Margin::symmetric(FRAME_INSET, 0))
+            .show(view, |view| {
+                let (row, painter) =
+                    view.allocate_painter(vec2(row_width, ROW_HEIGHT), Sense::hover());
+                let mut left = row.rect.left_center();
+                for (icon, text, gain) in readouts {
+                    let width = text.width() * text_scale;
+                    status_icon(&painter, left + vec2(13., 0.), &icon, 1.25);
+                    text.draw(&painter, left + vec2(TEXT_OFFSET, 0.), width, scale);
+                    let width = width / scale;
+                    resupply_gain(
+                        ctx,
+                        ui,
+                        &icon,
+                        pos2(left.x + (TEXT_OFFSET + width) / 2., row.rect.bottom()),
+                        scale,
+                    );
+                    if let Some(gain) = gain {
+                        let cell = Rect::from_min_size(
+                            pos2(left.x, row.rect.top()),
+                            vec2(TEXT_OFFSET + width, ROW_HEIGHT),
+                        );
+                        let response = view.interact(
+                            cell,
+                            Id::new(("dawn-gain", icon.label())),
+                            Sense::hover(),
+                        );
+                        if response.hovered() && pointer.is_some_and(|pos| cell.contains(pos)) {
+                            dawn_gain_banner(ctx, local_vp, cell, &icon, gain, scale);
+                        }
+                    }
+                    left.x += TEXT_OFFSET + width + gap;
+                    if matches!(icon, StatusIcon::Day | StatusIcon::Night) {
+                        divider(&painter, left - vec2(gap / 2., 0.));
+                    }
+                }
+                if day_actions {
+                    let start = row.rect.left_center() + vec2(status_width, 0.);
+                    overview = overview_buttons(view, start, ui, 38.);
+                }
+                if extra_width > 0. {
+                    let section_start = row.rect.left_center() + vec2(status_width, 0.);
+                    let clip =
+                        Rect::from_min_max(pos2(section_start.x, row.rect.top()), row.rect.max);
+                    let mut painter = painter.with_clip_rect(clip);
+                    painter.multiply_opacity(reveal);
+                    divider(&painter, section_start + vec2(0.5, 0.));
+                    let clock_row = Rect::from_min_max(clip.min + vec2(CLOCK_INSET, 0.), clip.max);
+                    overview = clock(view, &painter, clock_row, battle, ui, scale);
+                }
+            });
+    });
+
+    if night && !inline_clock && reveal > 0. {
+        let area = egui::Area::new(Id::new("night-timer")).anchor(
+            Align2::RIGHT_BOTTOM,
+            vec2(-HUD_INSET, -HUD_INSET + 8. * (1. - reveal)) / scale,
+        );
+        scaled_panel(ctx, area, transform, vp).show(ctx, |view| {
+            view.multiply_opacity(reveal);
             window_frame()
                 .inner_margin(egui::Margin::symmetric(FRAME_INSET, 0))
                 .show(view, |view| {
-                    let (row, painter) = view.allocate_painter(
-                        vec2(status_width + action_space + extra_width, ROW_HEIGHT),
-                        Sense::hover(),
-                    );
-                    let mut left = row.rect.left_center();
-                    for (icon, text, gain) in readouts {
-                        let width = text.width() * text_scale;
-                        status_icon(&painter, left + vec2(13., 0.), &icon, 1.25);
-                        text.draw(&painter, left + vec2(TEXT_OFFSET, 0.), width, INK);
-                        resupply_gain(
-                            ctx,
-                            ui,
-                            &icon,
-                            pos2(left.x + (TEXT_OFFSET + width) / 2., row.rect.bottom()),
-                        );
-                        if let Some(gain) = gain {
-                            let cell = Rect::from_min_size(
-                                pos2(left.x, row.rect.top()),
-                                vec2(TEXT_OFFSET + width, ROW_HEIGHT),
-                            );
-                            let response = view.interact(
-                                cell,
-                                Id::new(("dawn-gain", icon.label())),
-                                Sense::hover(),
-                            );
-                            if response.hovered() && pointer.is_some_and(|pos| cell.contains(pos)) {
-                                dawn_gain_banner(ctx, vp, cell, &icon, gain);
-                            }
-                        }
-                        left.x += TEXT_OFFSET + width + gap;
-                        if matches!(icon, StatusIcon::Day | StatusIcon::Night) {
-                            divider(&painter, left - vec2(gap / 2., 0.));
-                        }
-                    }
-                    if day_actions {
-                        let start = row.rect.left_center() + vec2(status_width, 0.);
-                        overview = overview_buttons(view, start, ui, 38.);
-                    }
-                    if extra_width > 0. {
-                        let section_start = row.rect.left_center() + vec2(status_width, 0.);
-                        let clip =
-                            Rect::from_min_max(pos2(section_start.x, row.rect.top()), row.rect.max);
-                        let mut painter = painter.with_clip_rect(clip);
-                        painter.multiply_opacity(reveal);
-                        divider(&painter, section_start + vec2(0.5, 0.));
-                        let clock_row =
-                            Rect::from_min_max(clip.min + vec2(CLOCK_INSET, 0.), clip.max);
-                        overview = clock(view, &painter, clock_row, battle, ui);
-                    }
+                    let (row, painter) =
+                        view.allocate_painter(vec2(CLOCK_WIDTH, ROW_HEIGHT), Sense::hover());
+                    overview = clock(view, &painter, row.rect, battle, ui, scale);
                 });
         });
-
-    if night && !inline_clock && reveal > 0. {
-        egui::Area::new(Id::new("night-timer"))
-            .anchor(Align2::RIGHT_BOTTOM, [-PAD, -PAD + 8. * (1. - reveal)])
-            .fade_in(false)
-            .show(ctx, |view| {
-                view.multiply_opacity(reveal);
-                window_frame()
-                    .inner_margin(egui::Margin::symmetric(FRAME_INSET, 0))
-                    .show(view, |view| {
-                        let (row, painter) =
-                            view.allocate_painter(vec2(CLOCK_WIDTH, ROW_HEIGHT), Sense::hover());
-                        overview = clock(view, &painter, row.rect, battle, ui);
-                    });
-            });
     }
     overview
 }
@@ -280,7 +306,7 @@ fn draw_compact(
                             FontId::monospace(label_size),
                             MUTED,
                         );
-                        resupply_gain(ctx, ui, &icon, cell.center_bottom());
+                        resupply_gain(ctx, ui, &icon, cell.center_bottom(), 1.);
                         if let Some(gain) = gain {
                             let active = ctx.data(|data| data.get_temp::<usize>(gain_id));
                             let response = view.interact(cell, gain_id.with(index), Sense::click());
@@ -296,7 +322,7 @@ fn draw_compact(
                             } else if active == Some(index)
                                 || (!ui.touch_input && response.hovered())
                             {
-                                dawn_gain_banner(ctx, vp, cell, &icon, gain);
+                                dawn_gain_banner(ctx, vp, cell, &icon, gain, 1.);
                             }
                         }
                     }
@@ -320,7 +346,7 @@ fn draw_compact(
                             vec2(CLOCK_WIDTH, mobile::TAP_HEIGHT - 2.),
                             Sense::hover(),
                         );
-                        overview = clock(view, &painter, row.rect, battle, ui);
+                        overview = clock(view, &painter, row.rect, battle, ui, 1.);
                     });
             });
     }
@@ -402,7 +428,7 @@ fn overview_buttons(
     None
 }
 
-fn resupply_gain(ctx: &egui::Context, ui: &Interface, icon: &StatusIcon, anchor: Pos2) {
+fn resupply_gain(ctx: &egui::Context, ui: &Interface, icon: &StatusIcon, anchor: Pos2, scale: f32) {
     const DURATION: f64 = 0.85;
     let supply = match icon {
         StatusIcon::Ammo => Resupply::Ammo,
@@ -418,18 +444,20 @@ fn resupply_gain(ctx: &egui::Context, ui: &Interface, icon: &StatusIcon, anchor:
     }
 
     ctx.request_repaint();
-    let mut painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("resupply-gains")));
+    let mut painter =
+        ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new(RESUPPLY_GAINS_LAYER)));
     painter.multiply_opacity(((1. - progress) / 0.5).clamp(0., 1.));
     let center = anchor + vec2(0., 21. - 30. * progress);
     let badge = Rect::from_center_size(center, vec2(58., 24.));
     painter.rect(badge, 5, PANEL, Stroke::new(1., ACCENT), StrokeKind::Inside);
     status_icon(&painter, badge.left_center() + vec2(12., 0.), icon, 0.82);
-    painter.text(
+    centered_status_text(
+        &painter,
         center + vec2(7., 0.),
-        Align2::CENTER_CENTER,
         format!("+{}", Resupply::AMOUNT),
-        FontId::monospace(13.),
+        13.,
         INK,
+        scale,
     );
 }
 
@@ -439,6 +467,7 @@ fn dawn_gain_banner(
     cell: Rect,
     icon: &StatusIcon,
     gain: RangeInclusive<i64>,
+    scale: f32,
 ) {
     let (min, max) = gain.into_inner();
     let amount = if min == max {
@@ -446,9 +475,9 @@ fn dawn_gain_banner(
     } else {
         format!("+{min}–{max}")
     };
-    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("dawn-gain-banner")));
-    let amount = painter.layout_no_wrap(amount, FontId::monospace(13.), INK);
-    let size = vec2(32. + amount.size().x, 26.);
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new(DAWN_GAIN_LAYER)));
+    let amount = painter.layout_no_wrap(amount, FontId::monospace(13. * scale), INK);
+    let size = vec2(32. + amount.size().x / scale, 26.);
     let left = (cell.center().x - size.x / 2.)
         .min(vp.right() - size.x)
         .max(vp.left());
@@ -461,10 +490,13 @@ fn dawn_gain_banner(
         StrokeKind::Inside,
     );
     status_icon(&painter, banner.left_center() + vec2(15., 0.), icon, 0.85);
-    painter.galley(
-        banner.left_center() + vec2(25., -amount.size().y / 2.),
+    paint_status_galley(
+        &painter,
+        banner.left_center() + vec2(25., 0.),
+        Align2::LEFT_CENTER,
         amount,
         INK,
+        scale,
     );
 }
 
@@ -473,6 +505,37 @@ fn divider(painter: &Painter, center: Pos2) {
         [center - vec2(0., 15.), center + vec2(0., 15.)],
         Stroke::new(1., BORDER),
     );
+}
+
+fn paint_status_galley(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    galley: Arc<Galley>,
+    color: Color32,
+    scale: f32,
+) {
+    // The galley is already rasterized at the displayed size. Keep its geometry at that size
+    // after egui applies the layer transform.
+    let top = align.anchor_size(pos, galley.size() / scale).min;
+    let mut shape = TextShape::new(Pos2::ZERO, galley, color);
+    if scale != 1. {
+        shape.transform(TSTransform::from_scaling(scale.recip()));
+    }
+    shape.pos = top;
+    painter.add(shape);
+}
+
+fn centered_status_text(
+    painter: &Painter,
+    center: Pos2,
+    text: String,
+    size: f32,
+    color: Color32,
+    scale: f32,
+) {
+    let galley = painter.layout_no_wrap(text, FontId::monospace(size * scale), color);
+    paint_status_galley(painter, center, Align2::CENTER_CENTER, galley, color, scale);
 }
 
 struct Readout {
@@ -484,16 +547,16 @@ impl Readout {
     const LABEL_SIZE: f32 = 11.;
     const VALUE_SIZE: f32 = 19.;
 
-    fn new(ctx: &egui::Context, label: &str, value: String) -> Self {
+    fn new(ctx: &egui::Context, label: &str, value: String, scale: f32) -> Self {
         ctx.fonts_mut(|fonts| Self {
             label: fonts.layout_no_wrap(
                 label.to_owned(),
-                FontId::monospace(Self::LABEL_SIZE),
+                FontId::monospace(Self::LABEL_SIZE * scale),
                 MUTED,
             ),
             value: fonts.layout_no_wrap(
                 value,
-                FontId::monospace(Self::VALUE_SIZE),
+                FontId::monospace(Self::VALUE_SIZE * scale),
                 Color32::PLACEHOLDER,
             ),
         })
@@ -503,20 +566,26 @@ impl Readout {
         self.label.size().x.max(self.value.size().x)
     }
 
-    fn draw(self, painter: &Painter, left: Pos2, width: f32, color: Color32) {
+    fn draw(self, painter: &Painter, left: Pos2, width: f32, scale: f32) {
         for (mut text, size, offset, color) in [
             (self.label, Self::LABEL_SIZE, -10., MUTED),
-            (self.value, Self::VALUE_SIZE, 7., color),
+            (self.value, Self::VALUE_SIZE, 7., INK),
         ] {
             if text.size().x > width {
                 text = painter.layout_no_wrap(
                     text.text().to_owned(),
-                    FontId::monospace(size * width / text.size().x),
+                    FontId::monospace(size * scale * width / text.size().x),
                     color,
                 );
             }
-            let top = left + vec2(0., offset - text.size().y / 2.);
-            painter.galley(top, text, color);
+            paint_status_galley(
+                painter,
+                left + vec2(0., offset),
+                Align2::LEFT_CENTER,
+                text,
+                color,
+                scale,
+            );
         }
     }
 }
@@ -527,6 +596,7 @@ fn clock(
     row: Rect,
     battle: &Battle,
     ui: &Interface,
+    scale: f32,
 ) -> Option<OverviewAction> {
     let left = row.left_center();
     let remaining = (battle.duration - battle.time).max(0.);
@@ -534,12 +604,13 @@ fn clock(
     glyph(painter, left + vec2(13., 0.), Glyph::Clock, ACCENT, 1.25);
     let timer = left + vec2(TEXT_OFFSET, 0.);
     let speed = Rect::from_min_size(timer + vec2(0., 11.), vec2(57., 4.));
-    painter.text(
+    centered_status_text(
+        painter,
         pos2(speed.center().x, timer.y - 5.),
-        Align2::CENTER_CENTER,
         format!("{seconds}s"),
-        FontId::monospace(Readout::VALUE_SIZE),
+        Readout::VALUE_SIZE,
         ACCENT,
+        scale,
     );
 
     let hostiles = pos2(speed.right() + READOUT_GAP, left.y);
@@ -558,12 +629,13 @@ fn clock(
         painter.ctx(),
         if hive { "BROOD" } else { "ENEMIES" },
         enemy_count.to_string(),
+        scale,
     )
     .draw(
         painter,
         hostiles + vec2(TEXT_OFFSET, 0.),
-        CLOCK_WIDTH - (hostiles.x - left.x) - TEXT_OFFSET,
-        INK,
+        (CLOCK_WIDTH - (hostiles.x - left.x) - TEXT_OFFSET) * scale,
+        scale,
     );
 
     let hitbox = Rect::from_min_max(pos2(hostiles.x, row.top()), row.max);
@@ -580,13 +652,7 @@ fn clock(
     };
 
     if battle.lan {
-        painter.text(
-            speed.center(),
-            Align2::CENTER_CENTER,
-            "LIVE",
-            FontId::monospace(9.),
-            MUTED,
-        );
+        centered_status_text(painter, speed.center(), "LIVE".to_owned(), 9., MUTED, scale);
         return overview;
     }
 
@@ -665,7 +731,53 @@ mod tests {
     use egui::{Event, RawInput};
 
     #[test]
-    fn hive_and_outpost_share_the_top_left_night_readout() {
+    fn large_header_text_matches_the_display_pixel_density() {
+        let ctx = egui::Context::default();
+        let ui = Interface::default();
+        let battle = Battle::new(false);
+        let ammo = battle.ammo.to_string();
+        for (size, pixels_per_point) in [([3840., 2160.], 1.), ([2560., 1440.], 1.5)] {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size.into())),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&input.viewport_id)
+                .unwrap()
+                .native_pixels_per_point = Some(pixels_per_point);
+            let frame = || {
+                let mut output = ctx.run_ui(input.clone(), |view| {
+                    draw(view.ctx(), view.ctx().content_rect(), &battle, &ui);
+                });
+                output.textures_delta.clear();
+                output
+            };
+            frame();
+            let output = frame();
+            assert_eq!(output.pixels_per_point, pixels_per_point);
+            for label in ["AMMO", ammo.as_str()] {
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+                        _ => None,
+                    })
+                    .unwrap();
+                let vertices = &text.galley.rows[0].visuals.mesh.vertices;
+                let glyph_pixels = (vertices[3].pos - vertices[0].pos) * output.pixels_per_point;
+                let glyph_texels = vertices[3].uv - vertices[0].uv;
+                assert!(
+                    (glyph_pixels - glyph_texels).length() < 0.01,
+                    "{label} at {pixels_per_point}×: {glyph_pixels:?} pixels for {glyph_texels:?} texels"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hive_and_outpost_share_the_top_night_readout() {
         fn captions(battle: &Battle, names: &[&str]) -> Vec<Pos2> {
             let ctx = egui::Context::default();
             let ui = Interface::default();
@@ -714,8 +826,7 @@ mod tests {
         );
         assert_eq!(human.len(), 6);
         assert_eq!(brood.len(), 6);
-        assert_eq!(brood[0], human[0]);
-        assert!(brood[0].x < 100. && brood[0].y < 70.);
+        assert!(brood[0].y < 70.);
         assert!(brood.iter().zip(human).all(|(a, b)| a.y == b.y));
     }
 
@@ -736,10 +847,12 @@ mod tests {
             let ui = Interface::default();
             let mut battle = Battle::new(false);
             [battle.ammo, battle.fuel, battle.scrap, battle.population] = counts;
+            let vp = Rect::from_min_size(Pos2::ZERO, vec2(width, 850.));
+            let scale = hud_transform(vp).scaling;
             let frame = || {
                 let mut output = ctx.run_ui(
                     RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 850.))),
+                        screen_rect: Some(vp),
                         ..Default::default()
                     },
                     |view| {
@@ -765,10 +878,10 @@ mod tests {
                 let value = text(&count.to_string());
                 let right = caption.pos.x + caption.galley.size().x.max(value.galley.size().x);
                 if let Some(next) = labels.get(index + 1) {
-                    let gap = text(next).pos.x - TEXT_OFFSET - right;
+                    let gap = (text(next).pos.x - right) / scale - TEXT_OFFSET;
                     assert!((gap - expected_gap).abs() <= 2., "{label} gap: {gap}");
                 }
-                assert!(right <= width - PAD - HUD_SPACE);
+                assert!(right <= width - HUD_INSET - HUD_SPACE);
             }
         }
     }
@@ -781,11 +894,13 @@ mod tests {
             ui.paused = true;
             let mut battle = Battle::new(false);
             let mut time = 0.;
+            let vp = Rect::from_min_size(Pos2::ZERO, vec2(width, 850.));
+            let transform = hud_transform(vp);
             let mut frame = |battle: &Battle| {
                 time += 1. / 60.;
                 let mut output = ctx.run_ui(
                     RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 850.))),
+                        screen_rect: Some(vp),
                         time: Some(time),
                         ..Default::default()
                     },
@@ -823,9 +938,9 @@ mod tests {
                 assert!(find_text(label).is_none(), "unexpected {label}");
             }
             assert!(ctx.read_response(Id::new("night-pause")).is_none());
-            let speed = ctx.read_response(Id::new("night-speed")).unwrap();
+            let speed = transform * ctx.read_response(Id::new("night-speed")).unwrap().rect;
             let enemies = find_text("ENEMIES").unwrap();
-            let enemy_gap = enemies.pos.x - TEXT_OFFSET - speed.rect.shrink(2.).right();
+            let enemy_gap = (enemies.pos.x - speed.right()) / transform.scaling + 2. - TEXT_OFFSET;
             assert!(
                 (enemy_gap - READOUT_GAP).abs() <= 1.,
                 "enemy counter gap: {enemy_gap}"
@@ -835,17 +950,18 @@ mod tests {
             } else {
                 Id::new("night-timer")
             };
-            let panel_right = ctx.memory(|memory| memory.area_rect(panel).unwrap().right());
+            let panel_right =
+                (transform * ctx.memory(|memory| memory.area_rect(panel).unwrap())).right();
             let right_inset = panel_right - enemies.pos.x - enemies.galley.size().x;
             assert!(
-                right_inset >= 18.,
+                right_inset >= 18. * transform.scaling,
                 "enemy counter right inset: {right_inset}"
             );
             if width == 1360. {
                 assert!(day_width < opening_width && opening_width < panel_width());
-                assert!(speed.rect.center().y < 100.);
+                assert!(speed.center().y < 100.);
             } else {
-                assert!(speed.rect.center().y > 750.);
+                assert!(speed.center().y > 750.);
             }
 
             battle.tick(0.16);
@@ -858,7 +974,7 @@ mod tests {
                     frame_shapes.iter().any(|clipped| matches!(
                         &clipped.shape,
                         egui::Shape::Text(text) if text.galley.text() == label
-                            && (text.pos.x + text.galley.size().x / 2. - speed.rect.center().x).abs() <= 1.
+                            && (text.pos.x + text.galley.size().x / 2. - speed.center().x).abs() <= 1.
                     )),
                     "missing centered timer {label}"
                 );
@@ -872,7 +988,11 @@ mod tests {
 
     #[test]
     fn night_enemy_count_acts_as_an_overview_button() {
-        for (width, lan) in [(1360., false), (760., false), (600., true)] {
+        for (size, lan) in [
+            ([2040., 1275.], false),
+            ([760., 850.], false),
+            ([600., 850.], true),
+        ] {
             let ctx = egui::Context::default();
             let ui = Interface::default();
             let mut battle = if lan {
@@ -888,7 +1008,7 @@ mod tests {
                 let mut action = None;
                 let mut output = ctx.run_ui(
                     RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 850.))),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size.into())),
                         time: Some(time),
                         events,
                         ..Default::default()
@@ -903,14 +1023,14 @@ mod tests {
             for _ in 0..4 {
                 frame(vec![]);
             }
-            let pos = ctx
-                .read_response(Id::new("night-enemy-overview"))
-                .unwrap()
-                .rect
-                .center();
+            let response = ctx.read_response(Id::new("night-enemy-overview")).unwrap();
+            let transform = ctx
+                .layer_transform_to_global(response.layer_id)
+                .unwrap_or(TSTransform::IDENTITY);
+            let pos = transform * response.rect.center();
             frame(vec![Event::PointerMoved(pos)]);
             let (_, cursor) = frame(vec![]);
-            assert_eq!(cursor, egui::CursorIcon::PointingHand, "width {width}");
+            assert_eq!(cursor, egui::CursorIcon::PointingHand, "viewport {size:?}");
 
             let click = |pressed| Event::PointerButton {
                 pos,
@@ -932,11 +1052,13 @@ mod tests {
         let ui = Interface::default();
         let mut battle = Battle::new(false);
         let mut time = 0.;
+        let vp = Rect::from_min_size(Pos2::ZERO, vec2(2040., 1275.));
+        let transform = hud_transform(vp);
         let mut frame = |battle: &Battle, events| {
             time += 1. / 60.;
             let mut output = ctx.run_ui(
                 RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360., 850.))),
+                    screen_rect: Some(vp),
                     time: Some(time),
                     events,
                     ..Default::default()
@@ -957,10 +1079,11 @@ mod tests {
             ("SCRAP", format!("+{scrap}")),
             ("SURVIVORS", "+2–4".to_owned()),
         ] {
-            let cell = ctx
-                .read_response(Id::new(("dawn-gain", resource)))
-                .unwrap()
-                .rect;
+            let cell = transform
+                * ctx
+                    .read_response(Id::new(("dawn-gain", resource)))
+                    .unwrap()
+                    .rect;
             let shapes = frame(&battle, vec![Event::PointerMoved(cell.center())]);
             let gains: Vec<_> = shapes
                 .iter()
@@ -991,10 +1114,11 @@ mod tests {
             egui::Shape::Text(text) if text.galley.text() == "+2–4"
         )));
 
-        let ammo_cell = ctx
-            .read_response(Id::new(("dawn-gain", "AMMO")))
-            .unwrap()
-            .rect;
+        let ammo_cell = transform
+            * ctx
+                .read_response(Id::new(("dawn-gain", "AMMO")))
+                .unwrap()
+                .rect;
         frame(&battle, vec![Event::PointerMoved(ammo_cell.center())]);
         battle.assign(Job::Armory, battle.assigned(Job::Armory) - 1);
         let new_ammo = battle.production().supplies[0];

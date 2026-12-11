@@ -11,7 +11,9 @@ use crate::{
     },
 };
 
-use super::{BALANCE_SIZE, Glyph, RIGHT_HUD_TOP, glyph, inspector_balances, inspector_header_row};
+use super::{
+    BALANCE_SIZE, Glyph, RIGHT_HUD_TOP, glyph, inspector_balances, inspector_header_row, status,
+};
 
 const REWARD: Color32 = Color32::from_rgb(175, 205, 143);
 const RISK: Color32 = Color32::from_rgb(240, 129, 121);
@@ -462,8 +464,9 @@ fn return_eta((earliest, latest): (u32, u32)) -> String {
 
 pub(super) fn callout(ctx: &egui::Context, route: Route, return_window: (u32, u32)) {
     let timing = return_eta(return_window);
+    let top = 88_f32.max(status::desktop_bottom(ctx.content_rect()) + 8.);
     egui::Area::new(Id::new("expedition-departure"))
-        .anchor(Align2::CENTER_TOP, [0., 88.])
+        .anchor(Align2::CENTER_TOP, [0., top])
         .fade_in(false)
         .show(ctx, |view| {
             window_frame()
@@ -492,7 +495,11 @@ pub(super) fn return_toasts(
     let compact = mobile::compact(vp);
     let stacked = (compact || ui.touch_input) && mobile::stack_status(vp);
     let inset = if compact { mobile::INSET } else { HUD_INSET };
-    let top = if stacked { 108. } else { RIGHT_HUD_TOP };
+    let top = if stacked {
+        108.
+    } else {
+        RIGHT_HUD_TOP.max(status::desktop_bottom(vp) + 8.)
+    };
     let width = 344_f32.min(vp.width() - 2. * inset);
     let padding = if compact { 9 } else { 12 };
     let line_size = if compact { 14. } else { 15. };

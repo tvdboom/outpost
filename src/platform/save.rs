@@ -13,7 +13,7 @@ use crate::combat::{
     Battle, CAMP_MOUNT_COUNT, Gun, MOUNT_COUNT, Material, NIGHT_DURATION, Phase, WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 14;
+const VERSION: u32 = 17;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -217,6 +217,16 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
     {
         hive.restore_legacy_brood_plan();
     }
+    if snapshot.version < 17 {
+        for enemy in &mut snapshot.battle.enemies {
+            let fraction = (enemy.life / enemy.max_life).clamp(0., 1.);
+            enemy.max_life =
+                enemy
+                    .kind
+                    .starting_health(enemy.boss, enemy.mutation, enemy.adaptations);
+            enemy.life = fraction * enemy.max_life;
+        }
+    }
     if snapshot.battle.phase == Phase::Night {
         snapshot.battle.duration = NIGHT_DURATION;
         snapshot.battle.time = snapshot.battle.time.clamp(0., NIGHT_DURATION);
@@ -402,6 +412,40 @@ mod tests {
         assert_eq!(restored.phase, Phase::Day);
         assert_eq!(restored.night, 8);
         assert_eq!(restored.winner(), None);
+    }
+
+    #[test]
+    fn legacy_enemies_get_fixed_health_once_and_keep_their_health_fraction() {
+        use crate::{
+            combat::Kind,
+            hive::{Approach, Hatch, Side},
+        };
+
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.start_night();
+        let hive = battle.hive.as_mut().unwrap();
+        hive.wave = vec![Hatch {
+            kind: Kind::CrownTarantula,
+            approach: Approach::North,
+        }];
+        let first_hatch = hive.next_hatch;
+        battle.tick(first_hatch);
+        let enemy = &mut battle.enemies[0];
+        enemy.life = 450.;
+        enemy.max_life = 900.;
+
+        let old_save = encode("Crown encounter", &battle).unwrap().replacen(
+            &format!("version:{VERSION}"),
+            "version:14",
+            1,
+        );
+        let restored = load_bytes(old_save.as_bytes()).unwrap();
+        let new_save = encode("Crown encounter", &restored).unwrap();
+        let reloaded = load_bytes(new_save.as_bytes()).unwrap();
+        for battle in [restored, reloaded] {
+            assert_eq!(battle.enemies[0].life, 10000.);
+            assert_eq!(battle.enemies[0].max_life, 20000.);
+        }
     }
 
     #[test]
@@ -680,7 +724,7 @@ mod tests {
         assert_eq!(tower.tile.outward(), Vec2::Y);
         assert_ne!(tower.tile.center(), light.tile.center());
         assert_eq!(light.tile.outward(), Vec2::Y);
-        assert_eq!(light.range(), 760.);
+        assert_eq!(light.range(), 880.);
         assert!(light.active);
         assert!(light.covers(light.position() + Vec2::Y * 500.));
     }
@@ -719,12 +763,12 @@ mod tests {
         assert_eq!(battle.weapon_range_bonus(), 142.);
         let light = battle.searchlights().next().unwrap();
         assert_eq!(light.tile, light_tile);
-        assert_eq!(light.range(), 845.);
+        assert_eq!(light.range(), 965.);
         assert_eq!(light.clarity().slow, 10);
         let saved = encode("Wall equipment", &battle).unwrap();
         let restored = decode(&saved).unwrap().battle;
         let light = restored.searchlight(light_tile).unwrap();
-        assert_eq!(light.range(), 845.);
+        assert_eq!(light.range(), 965.);
         assert_eq!(light.clarity().slow, 10);
     }
 

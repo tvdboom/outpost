@@ -42,6 +42,10 @@ when your preparations are complete. The computer plays the opposing faction. Yo
 and change combat speed in solo games. The browser version supports solo play on computers,
 phones, and tablets.
 
+In solo Outpost, each assigned Armorer produces 43 ammo and each assigned Engineer
+produces 22 scrap at dawn before research bonuses. The Hive brings in larger groups
+and heavier brood as you survive.
+
 1. For LAN play, both players open the desktop version and select **Multiplayer**.
 2. One player selects **Host Game**. The other enters the address shown in the host's lobby and
    selects **Join Game**. The default port is TCP 27471.
@@ -118,11 +122,14 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   starts at 5 ammo per shot in every mode. A level 1 flamethrower costs 3 fuel per shot at 1× range,
   12 at 2×, and 24 at 3×.
 - **Set targets and salvos.** Turrets can target **Closest**, **Strongest** by maximum health,
-  or **Density** to favor groups. Mortars and missile launchers fire along one line, up to the
-  selected salvo size and available ammo. Each step above a one-shot salvo adds one ammo to the
-  cost of each projectile fired. Mortars start at 3 ammo per shell and fire one shell per target
-  within blast range of that line. Missile launchers start at 4 ammo per missile, stagger their
-  launches, and can send several missiles at one target.
+  or **Density** to favor groups. Mortars and missile launchers fire their salvos simultaneously
+  from separate tubes, up to the selected salvo size and available ammo. Mortars target enemies
+  within 30° on either side of the main target's direction. Missile launchers can engage targets
+  in any direction. Both can cover a tight group of smaller enemies with one blast. They can
+  focus up to three projectiles on a Large enemy or up to five on a Huge enemy in one salvo,
+  based on how many hits the target is expected to need. Mortars start at 3 ammo per shell and
+  missile launchers at 4 ammo per missile. Each step above a one-shot salvo adds one ammo to the
+  cost of each projectile fired.
 - **Control traps and visibility.** Set the minimum enemy size for mines, fire traps, and shock
   traps when placing them or in the battle panel. **Small** is the default. Choose **Medium** or
   **Large** to save charges for bigger brood, or **Never** to keep every trap of that type
@@ -150,20 +157,21 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   Research unlocks brood families, combat upgrades, and colony improvements. Unlock the
   **Fermentation chamber** to convert Resin into Biomass once per day.
 - **Hatchery.** Set how many of each creature to hatch each day and choose its approach.
-  Assignments carry over from day to day. Groups use one slot and emerge together. Check the
-  forecast for how many hatches you can afford and which will be cut if Biomass runs short.
+  Assignments carry over from day to day. A group uses one slot and may emerge in smaller
+  clusters. Check the forecast to see which hatches you can afford when Biomass runs short.
   The Hive spends that Biomass at dusk. Spend Essence to raise each brood type up to level 5
   and increase its health and damage.
 - **Assault tunnels.** Review where tonight's brood will emerge before committing to the night.
 
 #### Attack the outpost
 
-- **Pick brood for the defenses.** Undermaws and gravecoils tunnel under moats and outer
-  fences. Large brood step over outer fences, stakes, and metal barriers. The fort wall still
-  stops ground attackers. Ditchvaults leap over moats and stakes. Bile drinkers spit venom,
-  and mortarbacks lob acid from farther away. Hatchmothers carry six grit gnawers that spill
-  out when they die. Iron bastions protect nearby brood, war chanters and bosses speed them up,
-  and crown tarantulas boost nearby brood's speed, protection, and damage. Cinder
+- **Pick brood for the defenses.** Undermaws tunnel under moats and outer fences. Gravecoils
+  tunnel under moats and attack outer fences. Large brood step over outer fences, stakes, and
+  metal barriers. The fort wall still stops ground attackers. Ditchvaults leap over moats and
+  stakes. Bile drinkers spit venom, and mortarbacks lob acid from farther away. Hatchmothers
+  carry six grit gnawers that spill out when they die. Iron bastions protect nearby brood, war
+  chanters and bosses speed them up, and crown tarantulas boost nearby brood's speed, protection,
+  and damage. Cinder
   lances, pike darters, and ash shrouds fly over the perimeter to attack soldiers.
 - **Use your two night orders.** Brood hatch automatically. Spend an order to redirect the
   next hatch to another approach, use **Surge** to bring it out early, or use **Rally** to
@@ -191,7 +199,7 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 | `Space` | Pause or resume solo combat. The timer's pause button does the same. |
 | `Ctrl` + `←` / `→` | Halve or double solo combat speed, from 0.25× to 8×. |
 | `Ctrl` + `↑` | Apply the resource cheat. |
-| `Ctrl` + `Shift` + `↑` | Add two survivors as the Outpost. Apply the full cheat as the Hive. |
+| `Ctrl` + `Shift` + `↑` | As the Outpost, add 10,000 each of ammo, fuel, scrap, and research points, recruit two survivors, complete all Workshop research, and upgrade every Armory weapon to level 5. As the Hive, gain resources and unlock all evolutions. Advance one day for either side, with the advance applied at dawn during combat. |
 
 ### Touch controls
 

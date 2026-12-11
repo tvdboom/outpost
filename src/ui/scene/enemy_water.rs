@@ -21,19 +21,17 @@ fn waterline(pos: Vec2, angle: f32, height: f32, visible: f32) -> Vec2 {
     pos + Vec2::from_angle(angle).perp() * height * (0.5 - visible)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_above_water(
     p: &mut Painter,
-    group: u8,
     id: u64,
     mut sprite: Sprite,
     surface: Vec2,
     z: f32,
     angle: f32,
     visible: f32,
-) {
+) -> f32 {
     if visible <= 0. {
-        return;
+        return z;
     }
     let frame = sprite.rect.as_mut().unwrap();
     frame.max.y = frame.min.y + frame.height() * visible;
@@ -41,7 +39,7 @@ fn draw_above_water(
     size.y *= visible;
     // Keep the bottom of the cropped cel at the waterline as the body sinks.
     let center = surface + Vec2::from_angle(angle).perp() * size.y * 0.5;
-    p.sprite(group, id, sprite, center, z, angle);
+    p.brood_body(id, sprite, center, z, angle)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,11 +53,11 @@ pub(super) fn draw_wading(
     angle: f32,
     clearance: f32,
     light: f32,
-) {
+) -> f32 {
     let size = enemy.size();
     let visible = visible_fraction(enemy, clearance);
     let surface = waterline(pos, angle, sprite.custom_size.unwrap().y, visible);
-    draw_above_water(p, 9, enemy.id, sprite, surface, z, angle, visible);
+    let body_depth = draw_above_water(p, enemy.id, sprite, surface, z, angle, visible);
 
     let depth = smoothstep(clearance / 10.);
     let wake = enemy.pos.lerp(surface, 0.65);
@@ -88,6 +86,7 @@ pub(super) fn draw_wading(
             depth * smoothstep(age / 0.12) * (1. - age) * 0.72,
         );
     }
+    body_depth
 }
 
 pub(super) fn draw_brood_sinking(
@@ -98,7 +97,7 @@ pub(super) fn draw_brood_sinking(
     time: f32,
     clearance: f32,
     light: f32,
-) {
+) -> f32 {
     let size = enemy.size();
     let angle = north_angle(enemy.facing);
     let z = 3.3 + enemy_depth(enemy.pos.y);
@@ -106,16 +105,7 @@ pub(super) fn draw_brood_sinking(
     let sink = smoothstep(time / 0.96);
     let surface = waterline(enemy.pos, angle, sprite.custom_size.unwrap().y, start)
         .lerp(moat_surface(enemy.pos), sink * 0.5);
-    draw_above_water(
-        p,
-        9,
-        enemy.id,
-        sprite,
-        surface,
-        z,
-        angle,
-        start * (1. - sink),
-    );
+    let body_depth = draw_above_water(p, enemy.id, sprite, surface, z, angle, start * (1. - sink));
     for (index, delay) in [(0, 0.), (1, 0.25), (2, 0.50)] {
         let age = (time - delay) / 0.87;
         if (0. ..1.).contains(&age) {
@@ -131,6 +121,7 @@ pub(super) fn draw_brood_sinking(
             );
         }
     }
+    body_depth
 }
 
 #[allow(clippy::too_many_arguments)]

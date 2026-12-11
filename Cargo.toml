@@ -13,6 +13,7 @@ required-features = ["asset-pipeline"]
 
 [features]
 asset-pipeline = ["image/png"]
+playtest = []
 
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = [

@@ -84,12 +84,15 @@ fn update(image: &RgbaImage, path: &Path, options: &Options) -> Result<bool> {
             .pixels()
             .zip(image.pixels())
             .all(|(a, b)| {
-                // Compare visible colors. A one-byte difference can come from platform math.
+                // Allow a byte of platform rounding per channel. Compare larger RGB differences
+                // after applying alpha so nearly transparent pixels can still match.
                 a.0[3].abs_diff(b.0[3]) <= 1
                     && (0..3).all(|c| {
-                        let a = u16::from(a.0[c]) * u16::from(a.0[3]);
-                        let b = u16::from(b.0[c]) * u16::from(b.0[3]);
-                        a.abs_diff(b) <= 255
+                        a.0[c].abs_diff(b.0[c]) <= 1 || {
+                            let a = u16::from(a.0[c]) * u16::from(a.0[3]);
+                            let b = u16::from(b.0[c]) * u16::from(b.0[3]);
+                            a.abs_diff(b) <= 255
+                        }
                     })
             })
     {

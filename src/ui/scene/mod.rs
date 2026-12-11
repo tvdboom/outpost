@@ -16,8 +16,9 @@ use bevy_egui::{EguiContexts, egui};
 
 use crate::{
     combat::{
-        Battle, Enemy, EnemyLeap, EnemyState, FIELD, FORT, FORT_SCALE, FxKind, Gun, HOME,
-        LAND_HALF, Phase, Shot, WALL_COLLAPSE_TIME, moat_clearance,
+        Battle, Enemy, EnemyLeap, EnemyState, FORT, FORT_SCALE, FxKind, Gun, HOME, LAND_HALF,
+        MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE, Phase,
+        Shot, WALL_COLLAPSE_TIME, moat_clearance,
     },
     hive::Side,
     outposts::fort::{
@@ -47,6 +48,7 @@ mod woodland;
 const MOUNT_MARKER_ZOOM: f32 = 1.40;
 // Keep the marker above the platform (5.1) and below walking soldiers.
 const MOUNT_MARKER_DEPTH: f32 = 5.12;
+const MOUNT_WEAPON_DEPTH: f32 = 6.;
 
 #[derive(Component)]
 pub struct FieldCamera;
@@ -72,7 +74,10 @@ pub(crate) struct GameCursors {
 pub struct Scenery;
 
 #[derive(Default, Resource)]
-pub struct DrawCache(HashMap<(u8, u64), Entity>);
+pub struct DrawCache {
+    entities: HashMap<(u8, u64), Entity>,
+    brood_details: brood::DetailSheets,
+}
 
 fn farthest_zoom(viewport: Vec2) -> f32 {
     let max = if crate::ui::mobile::compact_size(viewport.x, viewport.y) {
@@ -220,9 +225,10 @@ pub fn reset_camera(
 }
 
 pub fn clear(mut commands: Commands, mut cache: ResMut<DrawCache>) {
-    for (_, entity) in cache.0.drain() {
+    for (_, entity) in cache.entities.drain() {
         commands.entity(entity).despawn();
     }
+    cache.brood_details.clear();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -360,7 +366,7 @@ pub fn camera_input(
         || keyboard.pressed(KeyCode::ArrowDown);
     let y = f32::from(u8::from(move_up)) - f32::from(u8::from(move_down));
     let movement = Vec2::new(x, y).normalize_or_zero();
-    position += movement * 480. * dt * projection.scale;
+    position += movement * 600. * dt * projection.scale;
 
     // WindowEvent preserves cursor/button order even when a short drag fits in one frame.
     let mut pointer = drag.last.or_else(|| window.cursor_position());
@@ -387,8 +393,10 @@ pub fn camera_input(
                 }
             }
             WindowEvent::CursorMoved(event) => {
-                ui.touch_input = false;
-                ui.clear_touch_inspection();
+                if ui.touch_input {
+                    ui.touch_input = false;
+                    ui.clear_touch_inspection();
+                }
                 if let Some(previous) = pointer
                     && drag.button.is_some()
                 {
@@ -479,7 +487,7 @@ pub fn camera_input(
         projection.scale += (fort_zoom(viewport, Phase::Day) - projection.scale) * follow;
     }
     let screen = viewport * projection.scale;
-    let limit = (Vec2::splat(FIELD + 75.) - screen * 0.37).max(Vec2::splat(75.));
+    let limit = (Vec2::splat(fog::pan_extent(&battle)) - screen * 0.37).max(Vec2::splat(75.));
     let bounded = position.clamp(-limit, limit);
     if drag.panning || drag.touch.moving() {
         position = bounded + (position - bounded).clamp(-screen * 0.16, screen * 0.16);
@@ -541,11 +549,11 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 FortTarget::at(battle, world, ui.show_parked_jeep(battle))
             };
             let selected = target.filter(|target| match target {
-                FortTarget::Site(_) | FortTarget::Antenna | FortTarget::Repair(_) => true,
-                FortTarget::Searchlight(_)
-                | FortTarget::WallBuild(_)
-                | FortTarget::Watchtower(_)
-                | FortTarget::Trap(_) => touch,
+                FortTarget::Site(_)
+                | FortTarget::Antenna
+                | FortTarget::Repair(_)
+                | FortTarget::Searchlight(_) => true,
+                FortTarget::WallBuild(_) | FortTarget::Watchtower(_) | FortTarget::Trap(_) => touch,
                 FortTarget::Mount(_) => false,
             });
             ui.selected = selected;
@@ -588,6 +596,7 @@ struct Painter<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     cache: &'a mut DrawCache,
     used: HashSet<(u8, u64)>,
+    armed_mount_bounds: Vec<Rect>,
 }
 
 impl Painter<'_, '_, '_> {
@@ -596,11 +605,11 @@ impl Painter<'_, '_, '_> {
         self.used.insert(key);
         let transform =
             Transform::from_translation(pos.extend(z)).with_rotation(Quat::from_rotation_z(angle));
-        if let Some(&entity) = self.cache.0.get(&key) {
+        if let Some(&entity) = self.cache.entities.get(&key) {
             self.commands.entity(entity).insert((sprite, transform));
         } else {
             let entity = self.commands.spawn((sprite, transform, Scenery)).id();
-            self.cache.0.insert(key, entity);
+            self.cache.entities.insert(key, entity);
         }
     }
 
@@ -633,6 +642,22 @@ impl Painter<'_, '_, '_> {
 
     fn solid(&mut self, group: u8, id: u64, color: Color, size: Vec2, pos: Vec2, z: f32) {
         self.sprite(group, id, Sprite::from_color(color, size), pos, z, 0.);
+    }
+
+    fn brood_body(&mut self, id: u64, sprite: Sprite, pos: Vec2, mut z: f32, angle: f32) -> f32 {
+        if z <= MOUNT_WEAPON_DEPTH && !self.armed_mount_bounds.is_empty() {
+            let bounds = sprite_bounds(pos, sprite.custom_size.unwrap(), angle);
+            if self
+                .armed_mount_bounds
+                .iter()
+                .any(|mount| !mount.intersect(bounds).is_empty())
+            {
+                // Keep the normal scenery depth until the brood reaches an armed mount.
+                z = MOUNT_WEAPON_DEPTH + 0.1 + enemy_depth(pos.y);
+            }
+        }
+        self.sprite(9, id, sprite, pos, z, angle);
+        z
     }
 
     fn enemy_health(&mut self, enemy: &Enemy, position: Vec2, scale: f32, hovered: bool) {
@@ -711,7 +736,7 @@ impl Painter<'_, '_, '_> {
     }
 
     fn expire(self) {
-        self.cache.0.retain(|key, entity| {
+        self.cache.entities.retain(|key, entity| {
             if self.used.contains(key) {
                 true
             } else {
@@ -734,6 +759,11 @@ fn lighting(light: f32, min: f32, alpha: f32) -> Color {
 
 fn enemy_depth(y: f32) -> f32 {
     (-y * 0.00006).clamp(-0.05, 0.05)
+}
+
+fn sprite_bounds(pos: Vec2, size: Vec2, angle: f32) -> Rect {
+    let axis = Vec2::from_angle(angle);
+    Rect::from_center_size(pos, axis.abs() * size.x + axis.perp().abs() * size.y)
 }
 
 fn north_angle(direction: Vec2) -> f32 {
@@ -826,6 +856,7 @@ pub fn draw_world(
     mut cache: ResMut<DrawCache>,
     battle: Res<Battle>,
     art: Res<Art>,
+    server: Res<AssetServer>,
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     ui: Res<Interface>,
@@ -838,6 +869,7 @@ pub fn draw_world(
         commands: &mut commands,
         cache: &mut cache,
         used: HashSet::new(),
+        armed_mount_bounds: Vec::new(),
     };
     let ground = terrain::ground_tint(battle.light);
     let detail = lighting(battle.light, 0.76, 1.);
@@ -1063,7 +1095,7 @@ pub fn draw_world(
         if fall == 0. && (ui.hovered == Some(target) || ui.selected == Some(target)) {
             p.slot_glow(4, id, &art, mount.pos);
         }
-        let platform_size = if mount.in_camp() { 50. } else { 42. };
+        let platform_size = Vec2::splat(if mount.in_camp() { 50. } else { 42. });
         let mut platform_angle = north_angle(mount.outward) + fall * 0.45;
         if mount.in_field() {
             platform_angle += std::f32::consts::FRAC_PI_4;
@@ -1077,14 +1109,13 @@ pub fn draw_world(
             5,
             id * 2,
             &art.mount,
-            Vec2::splat(platform_size),
+            platform_size,
             pos,
             5.1,
             platform_angle,
             platform_color,
         );
         if let Some(gun) = mount.gun {
-            const WEAPON_SCALE: f32 = 0.9;
             let angle = north_angle(mount.aim) + fall * 0.6;
             // The cropped sprites use offsets to keep their barrels aligned with the mount.
             let (dimensions, offset) = match gun {
@@ -1093,18 +1124,25 @@ pub fn draw_world(
                 Gun::Flamethrower => (Vec2::new(49., 61.), Vec2::ZERO),
                 Gun::Artillery => (Vec2::new(25., 56.), Vec2::new(0., 2.5)),
                 Gun::HeavyMachineGun => (Vec2::new(25., 61.), Vec2::new(3.5, 0.)),
-                Gun::Mortar => (Vec2::new(48., 50.), Vec2::ZERO),
-                Gun::Missile => (Vec2::new(34., 36.), Vec2::new(0., 1.)),
+                Gun::Mortar => MORTAR_SPRITE,
+                Gun::Missile => MISSILE_LAUNCHER_SPRITE,
                 Gun::Turret => (Vec2::new(36., 60.), Vec2::ZERO),
             };
-            let offset = Vec2::from_angle(angle).rotate(offset) - mount.aim * mount.recoil * 5.2;
+            let offset = Vec2::from_angle(angle).rotate(offset)
+                - mount.aim * mount.recoil * MOUNT_RECOIL_DISTANCE;
+            let weapon_size = dimensions * MOUNT_WEAPON_SCALE;
+            let weapon_pos = pos + offset * MOUNT_WEAPON_SCALE;
+            p.armed_mount_bounds.extend([
+                sprite_bounds(pos, platform_size, platform_angle),
+                sprite_bounds(weapon_pos, weapon_size, angle),
+            ]);
             p.image(
                 6,
                 id,
                 &art.guns[gun as usize],
-                dimensions * WEAPON_SCALE,
-                pos + offset * WEAPON_SCALE,
-                6.,
+                weapon_size,
+                weapon_pos,
+                MOUNT_WEAPON_DEPTH,
                 angle,
                 detail,
             );
@@ -1125,8 +1163,14 @@ pub fn draw_world(
     }
 
     guards::draw(&mut p, &art, &battle);
+    // Start loading during emergence, even if the brood is still outside night vision.
+    let brood_details = p.cache.brood_details.ready(
+        &server,
+        &battle.enemies,
+        window.scale_factor() / ui.map_scale,
+    );
     for enemy in &battle.enemies {
-        if !visible_to_player(&battle, enemy.pos) {
+        if !visible_to_player(&battle, brood::visible_position(enemy)) {
             continue;
         }
         brood::draw(
@@ -1134,7 +1178,7 @@ pub fn draw_world(
             &art,
             &battle,
             enemy,
-            enemy.kind.brood_index(),
+            &brood_details[enemy.kind.brood_index()],
             ui.map_scale,
             ui.hovered_enemy == Some(enemy.id),
         );
@@ -1205,7 +1249,7 @@ pub fn draw_world(
                     } else {
                         battle.light
                     };
-                    enemy_emergence::draw_mark(&mut p, &art, fx, light);
+                    enemy_emergence::draw_mark(&mut p, &art, fx, light, battle.moat);
                 }
                 continue;
             }
@@ -1316,6 +1360,134 @@ mod tests {
     use crate::simulate_battle;
 
     #[test]
+    fn ground_brood_draws_in_front_of_overlapping_armed_mounts() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy_kira_audio::AudioSource;
+
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.start_night();
+        battle.tick(crate::hive::Hive::FIRST_HATCH);
+        battle.light = 1.;
+        let mount_index = battle
+            .mounts
+            .iter()
+            .position(|mount| mount.outward == Vec2::X && mount.gun.is_some())
+            .unwrap();
+        let mount = &mut battle.mounts[mount_index];
+        mount.gun = Some(Gun::Flamethrower);
+        mount.aim = Vec2::X;
+        let near_mount = mount.pos + Vec2::X * 28.;
+        let enemy = &mut battle.enemies[0];
+        enemy.kind = Kind::WoodAnt;
+        enemy.state = EnemyState::Advance;
+        enemy.facing = Vec2::NEG_X;
+        enemy.pos = near_mount;
+        let id = enemy.id;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<DrawCache>()
+            .init_resource::<fog::Fog>()
+            .init_resource::<Interface>()
+            .insert_resource(battle)
+            .add_systems(Update, draw_world);
+        let art = Art::load(app.world().resource::<AssetServer>(), false);
+        app.insert_resource(art);
+        app.world_mut().spawn(Window::default());
+
+        let depth = |app: &App, key| {
+            let world = app.world();
+            let entity = world.resource::<DrawCache>().entities[&key];
+            world.get::<Transform>(entity).unwrap().translation.z
+        };
+        app.update();
+        let weapon_depth = depth(&app, (6, mount_index as u64));
+        let body_depth = depth(&app, (9, id));
+        assert!(body_depth > weapon_depth);
+        assert!(depth(&app, (8, id * 2)) < depth(&app, (5, mount_index as u64 * 2)));
+
+        app.world_mut().resource_mut::<Battle>().enemies[0].pos = near_mount + Vec2::X * 110.;
+        app.update();
+        let ground_depth = depth(&app, (9, id));
+        assert!(ground_depth < weapon_depth);
+
+        let mut battle = app.world_mut().resource_mut::<Battle>();
+        battle.enemies[0].pos = near_mount;
+        battle.mounts[mount_index].gun = None;
+        app.update();
+        assert_eq!(depth(&app, (9, id)), ground_depth);
+    }
+
+    #[test]
+    fn gravecoil_dive_crops_the_head_and_previews_the_exit() {
+        use crate::combat::{EMERGE_TIME, EnemyBurrow, FIELD, MOAT_OUTER};
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy_kira_audio::AudioSource;
+
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.dig_moat();
+        battle.start_night();
+        battle.tick(crate::hive::Hive::FIRST_HATCH);
+        battle.local_side = Side::Hive;
+        let enemy = &mut battle.enemies[0];
+        enemy.kind = Kind::SlateCentipede;
+        enemy.facing = Vec2::NEG_Y;
+        enemy.pos = Vec2::Y * (MOAT_OUTER + 28.);
+        let id = enemy.id;
+        let landing = Vec2::Y * (FORT + 65.);
+        let dive = |progress| EnemyState::Burrowing(EnemyBurrow { landing, progress });
+        enemy.state = dive(0.);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<DrawCache>()
+            .init_resource::<fog::Fog>()
+            .init_resource::<Interface>()
+            .insert_resource(battle)
+            .add_systems(Update, draw_world);
+        let art = Art::load(app.world().resource::<AssetServer>(), false);
+        app.insert_resource(art);
+        app.world_mut().spawn(Window::default());
+
+        let sprite_rect = |app: &App, group| {
+            let world = app.world();
+            let entity = world.resource::<DrawCache>().entities[&(group, id)];
+            world.get::<Sprite>(entity).unwrap().rect.unwrap()
+        };
+        app.update();
+        let full = sprite_rect(&app, 9);
+        app.world_mut().resource_mut::<Battle>().enemies[0].state = dive(0.44);
+        app.update();
+        assert!(sprite_rect(&app, 9).height() < full.height() * 0.6);
+
+        {
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            battle.local_side = Side::Outpost;
+            battle.enemies[0].pos = Vec2::Y * FIELD;
+            battle.enemies[0].state = dive(0.999);
+        }
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<DrawCache>()
+                .entities
+                .contains_key(&(9, id))
+        );
+        let preview = sprite_rect(&app, 43);
+        {
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            battle.enemies[0].pos = landing;
+            battle.enemies[0].state = EnemyState::Emerging(EMERGE_TIME * EnemyBurrow::EXIT_PREVIEW);
+        }
+        app.update();
+        assert_eq!(sprite_rect(&app, 43), preview);
+    }
+
+    #[test]
     fn empty_camp_mount_markers_draw_under_patrolling_soldiers() {
         use bevy::asset::{AssetApp, AssetPlugin};
         use bevy_kira_audio::AudioSource;
@@ -1357,7 +1529,7 @@ mod tests {
             app.update();
 
             let world = app.world();
-            let cache = &world.resource::<DrawCache>().0;
+            let cache = &world.resource::<DrawCache>().entities;
             let depth = |entity| world.get::<Transform>(entity).unwrap().translation.z;
             let id = index as u64 * 2;
             let platform_depth = depth(cache[&(5, id)]);
@@ -1397,12 +1569,13 @@ mod tests {
             commands: &mut commands,
             cache: &mut cache,
             used: HashSet::new(),
+            armed_mount_bounds: Vec::new(),
         }
         .enemy_health(enemy, Vec2::ZERO, scale, false);
         queue.apply(&mut world);
 
-        let track = cache.0[&(11, enemy.id)];
-        let fill = cache.0[&(12, enemy.id)];
+        let track = cache.entities[&(11, enemy.id)];
+        let fill = cache.entities[&(12, enemy.id)];
         let track_size = world.get::<Sprite>(track).unwrap().custom_size.unwrap();
         let fill_size = world.get::<Sprite>(fill).unwrap().custom_size.unwrap();
         let fill_pos = world.get::<Transform>(fill).unwrap().translation;
@@ -1506,7 +1679,7 @@ mod tests {
             app.update();
             let world = app.world();
             let battle = world.resource::<Battle>();
-            let cache = &world.resource::<DrawCache>().0;
+            let cache = &world.resource::<DrawCache>().entities;
             let hive_view = side == Side::Hive;
             assert_eq!(battle.light, 0.);
             assert!(!battle.can_see(Vec2::X * 800.));
@@ -1537,6 +1710,59 @@ mod tests {
         battle.start_night();
         activate_map(&mut battle, &mut ui, Site::Shelter.layout().0, false);
         assert_eq!(ui.selected, None);
+    }
+
+    #[test]
+    fn a_searchlight_stays_selected_when_the_mouse_moves_away() {
+        use crate::combat::WallEquipment;
+        use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
+
+        let mut app = camera_app();
+        let equipment = WallEquipment::Searchlight;
+        let tile = WallEquipment::tiles().next().unwrap();
+        {
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            battle.scrap = 100;
+            battle.research_points = 100;
+            battle.complete_research(Research::SearchlightDesign);
+            assert!(battle.place_wall_equipment(equipment, tile));
+        }
+        app.update();
+        let point_at = |app: &mut App, pos: Vec2, click: bool| {
+            let world = app.world_mut();
+            let ui = world.resource::<Interface>();
+            let offset = (pos - ui.map_center) * Vec2::new(1., -1.) / ui.map_scale;
+            let (window, size) = world
+                .query::<(Entity, &Window)>()
+                .single(world)
+                .map(|(entity, window)| (entity, Vec2::new(window.width(), window.height())))
+                .unwrap();
+            world.write_message(WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position: size * 0.5 + offset,
+                delta: None,
+            }));
+            if click {
+                for state in [ButtonState::Pressed, ButtonState::Released] {
+                    world.write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+                        window,
+                        button: MouseButton::Left,
+                        state,
+                    }));
+                }
+            }
+            app.update();
+        };
+        let target = Some(FortTarget::Searchlight(tile));
+        point_at(&mut app, equipment.position(tile), false);
+        assert_eq!(app.world().resource::<Interface>().hovered, target);
+        point_at(&mut app, equipment.position(tile), true);
+        point_at(&mut app, Vec2::ZERO, false);
+        let ui = app.world().resource::<Interface>();
+        assert_ne!(ui.hovered, target);
+        assert_eq!(ui.selected, target);
+        point_at(&mut app, Vec2::ZERO, true);
+        assert_eq!(app.world().resource::<Interface>().selected, None);
     }
 
     #[test]
@@ -1645,7 +1871,9 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::KeyD);
         app.update();
-        assert!(app.world().resource::<Interface>().map_center.x > center.x);
+        let ui = app.world().resource::<Interface>();
+        let pixels_panned = (ui.map_center.x - center.x) / ui.map_scale;
+        assert!((pixels_panned - 24.).abs() < 0.01);
     }
 
     #[test]
@@ -1773,6 +2001,7 @@ mod tests {
                 empowered: false,
                 haste: false,
                 split_released: false,
+                solo_damage: None,
                 boss: false,
                 stride: 0.,
                 approach: Vec2::NEG_X,
@@ -2014,6 +2243,7 @@ mod tests {
             empowered: false,
             haste: false,
             split_released: false,
+            solo_damage: None,
             boss: false,
             stride: 0.,
             approach: Vec2::NEG_X,
@@ -2100,7 +2330,9 @@ mod tests {
     }
 
     #[test]
-    fn outpost_cheat_shortcuts_grant_resources_or_only_two_survivors() {
+    fn outpost_cheat_shortcuts_grant_resources_and_shift_maxes_research_and_armory() {
+        use crate::combat::MAX_GUN_LEVEL;
+
         let mut app = camera_app();
         app.world_mut()
             .resource_mut::<Time>()
@@ -2143,27 +2375,27 @@ mod tests {
         press_up(&mut app, &[KeyCode::ControlLeft, KeyCode::ShiftRight]);
         assert_eq!(
             battle_values(&app),
-            ([10_330, 10_080, 10_103, 10_000, 28], 2)
+            ([20_330, 20_080, 20_103, 20_000, 28], 3)
         );
+        let battle = app.world().resource::<Battle>();
+        for project in Research::ALL {
+            assert_eq!(battle.researched(project), project.available_in_workshop());
+        }
+        for gun in Gun::ALL {
+            assert!(battle.gun_unlocked(gun), "{gun:?}");
+            assert_eq!(battle.gun_level(gun), MAX_GUN_LEVEL, "{gun:?}");
+        }
 
         app.world_mut().resource_mut::<Battle>().start_night();
         let guards = app.world().resource::<Battle>().guards.len();
         press_up(&mut app, &[KeyCode::ControlRight, KeyCode::ShiftLeft]);
         assert_eq!(
             battle_values(&app),
-            ([10_330, 10_080, 10_103, 10_000, 30], 2)
+            ([30_330, 30_080, 30_103, 30_000, 30], 3)
         );
         assert_eq!(app.world().resource::<Interface>().map_center, center);
         let battle = app.world().resource::<Battle>();
         assert_eq!(battle.guards.len(), guards + 2);
-        assert!(
-            Research::ALL
-                .into_iter()
-                .all(|project| !battle.researched(project))
-        );
-        for gun in Gun::ALL {
-            assert_eq!(battle.gun_level(gun), 1, "{gun:?}");
-        }
 
         let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keyboard.clear();
@@ -2171,13 +2403,13 @@ mod tests {
         app.update();
         assert_eq!(
             battle_values(&app),
-            ([10_330, 10_080, 10_103, 10_000, 30], 2)
+            ([30_330, 30_080, 30_103, 30_000, 30], 3)
         );
 
         let mut battle = app.world_mut().resource_mut::<Battle>();
         battle.time = battle.duration;
         battle.tick(1. / 60.);
-        assert_eq!((battle.phase, battle.night), (Phase::Day, 3));
+        assert_eq!((battle.phase, battle.night), (Phase::Day, 5));
     }
 
     #[test]

@@ -400,12 +400,17 @@ fn perimeter_section<'a>(view: &mut egui::Ui, art: &'a Icons, label: &str) -> Pu
 
 fn wall_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
     let cards = perimeter_section(view, art, "Wall");
+    let (repair_art, reinforce_art) = match battle.material {
+        Material::Wood => (EngineeringArt::RepairWall, EngineeringArt::ReinforceWall),
+        Material::Metal => (EngineeringArt::MetalWall, EngineeringArt::MetalWall),
+        Material::Stone => (EngineeringArt::StoneWall, EngineeringArt::StoneWall),
+    };
     let repair_cost = battle.wall_repair_cost();
     let repair = (repair_cost == 0).then_some(PurchaseBlocker::NotNeeded("Wall at full health"));
     if cards
         .button(
             view,
-            EngineeringArt::RepairWall,
+            repair_art,
             "Repair wall",
             "Restores every damaged wall section to full health.",
             Price::new(battle, [repair_cost, 0, 0], repair),
@@ -418,7 +423,7 @@ fn wall_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
     if cards
         .button(
             view,
-            EngineeringArt::ReinforceWall,
+            reinforce_art,
             "Reinforce wall",
             &format!(
                 "Wall health {:.0} / {:.0}\nAdds {} max wall health.",
@@ -466,7 +471,7 @@ fn outer_defense_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
         if cards
             .button(
                 view,
-                EngineeringArt::OuterFence,
+                battle.fence.tier.into(),
                 "Repair fence",
                 "Repairs damaged panels and closes gaps in the fence.",
                 Price::new(battle, [repair_cost, 0, 0], repair),
@@ -479,7 +484,7 @@ fn outer_defense_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
             && cards
                 .button(
                     view,
-                    EngineeringArt::OuterFence,
+                    tier.into(),
                     tier.name(),
                     "Increases max fence health and restores it to full health.",
                     Price::scrap(battle, cost),
@@ -530,6 +535,67 @@ fn outer_defense_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
             .clicked()
     {
         battle.issue_fort(FortOrder::DigMoat);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn engineering_perimeter_cards_follow_wall_and_fence_upgrades() {
+    use EngineeringArt::{
+        MetalWall, OuterFence, ReinforceWall, ReinforcedFence, RepairWall, StoneWall, TallFence,
+    };
+
+    let ctx = egui::Context::default();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080., 480.));
+    let mut battle = Battle::new(true);
+    battle.scrap = 1000;
+    battle.build_fence();
+    let texture_id = |index: usize| egui::TextureId::User(index as u64 + 1);
+    let art = std::array::from_fn(|index| {
+        Some(egui::load::SizedTexture::new(
+            texture_id(index),
+            [256., 256.],
+        ))
+    });
+
+    for (repair, reinforce, fence) in [
+        (RepairWall, ReinforceWall, OuterFence),
+        (MetalWall, MetalWall, TallFence),
+        (StoneWall, StoneWall, ReinforcedFence),
+    ] {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |view| perimeter(view, &mut battle, &art),
+        );
+        output.textures_delta.clear();
+        for (label, icon) in [
+            ("Repair wall", repair),
+            ("Reinforce wall", reinforce),
+            ("Repair fence", fence),
+        ] {
+            let title = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let has_expected_art = output.shapes.iter().any(|clipped| {
+                let thumbnail = clipped.shape.visual_bounding_rect();
+                matches!(&clipped.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id(icon as usize))
+                    && thumbnail.right() < title.left()
+                    && thumbnail.y_range().intersects(title.y_range())
+            });
+            assert!(has_expected_art, "{label} should show the installed tier");
+        }
+        battle.upgrade_material();
+        battle.upgrade_fence();
     }
 }
 

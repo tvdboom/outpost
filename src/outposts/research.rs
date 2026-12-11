@@ -224,7 +224,7 @@ impl Research {
             ),
             Self::SalvageSorting => (
                 "Salvage sorting",
-                "+11 scrap per Engineer",
+                "Adds 2 scrap per Engineer",
                 5,
                 39,
                 "art/research/salvage-sorting.jpg",
@@ -329,7 +329,7 @@ impl Research {
             ),
             Self::AmmunitionWorks => (
                 "Ammunition works",
-                "+29 ammo per Armorer",
+                "Adds 6 ammo per Armorer",
                 5,
                 45,
                 "art/research/ammunition-works.jpg",
@@ -566,9 +566,9 @@ impl Research {
 }
 
 pub(crate) const RANGEFINDERS_WEAPON_RANGE: f32 = 50.;
-pub(crate) const RANGEFINDERS_SIGHT_RANGE: f32 = 140.;
+pub(crate) const RANGEFINDERS_SIGHT_RANGE: f32 = 190.;
 pub(crate) const SURVEY_OPTICS_WEAPON_RANGE: f32 = 35.;
-pub(crate) const SURVEY_OPTICS_SIGHT_RANGE: f32 = 100.;
+pub(crate) const SURVEY_OPTICS_SIGHT_RANGE: f32 = 150.;
 
 pub struct ResearchSpec {
     pub name: &'static str,

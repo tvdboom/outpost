@@ -5,7 +5,7 @@ use super::{Battle, FORT, Phase, WallEquipment, WallTile};
 
 const FUEL_INTERVAL: f32 = 4.;
 const CONE_COSINE: f32 = 0.954;
-const RANGE: [f32; 3] = [760., 845., 925.];
+const RANGE: [f32; 3] = [880., 965., 1045.];
 const CLARITY: [u32; 3] = [8, 10, 12];
 
 #[derive(Clone, Copy)]

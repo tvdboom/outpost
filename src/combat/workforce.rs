@@ -145,6 +145,11 @@ impl Battle {
         let armorers = self.assigned(Job::Armory);
         let scouts = self.assigned(Job::Expeditions);
         let engineers = self.assigned(Job::Engineering);
+        let (ammo_bonus, scrap_bonus) = if self.solo_opponent() == Some(crate::hive::Side::Hive) {
+            (20, 13)
+        } else {
+            (0, 0)
+        };
         let ammo_per_armorer = self.specialist_yield(
             23,
             &[
@@ -183,9 +188,9 @@ impl Battle {
         );
         Income {
             supplies: [
-                armorers.saturating_mul(ammo_per_armorer),
+                armorers.saturating_mul(ammo_per_armorer + ammo_bonus),
                 scouts.saturating_mul(fuel_per_scout),
-                engineers.saturating_mul(scrap_per_engineer),
+                engineers.saturating_mul(scrap_per_engineer + scrap_bonus),
             ],
             research: self
                 .assigned(Job::Research)

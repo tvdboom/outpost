@@ -7,6 +7,7 @@ use crate::combat::Kind;
 
 pub(crate) mod animation;
 mod evolution;
+pub(crate) mod solo;
 use Evolution::*;
 pub(crate) use evolution::{Adaptations, Evolution, EvolutionBlocker, mutation_power};
 
@@ -61,6 +62,7 @@ pub(crate) enum Trait {
     Venom,
     Mortar,
     Burrow,
+    MoatBurrow,
     Leap,
     Split,
     Rally,
@@ -77,6 +79,7 @@ impl Trait {
             Self::Venom => "Spits venom from range",
             Self::Mortar => "Lobs acid at distant targets",
             Self::Burrow => "Tunnels under moats and outer fences",
+            Self::MoatBurrow => "Tunnels under moats and attacks outer fences",
             Self::Leap => "Leaps over moats and stakes",
             Self::Split => "Carries six grit gnawers that spill out on death",
             Self::Rally => "Speeds up nearby brood",
@@ -91,25 +94,39 @@ pub(crate) struct Brood {
     pub name: &'static str,
     pub tier: u32,
     pub cost: u32,
-    pub health: f32,
-    pub armor: f32,
-    pub damage: f32,
+    pub stats: BroodStats,
+    boss: BroodStats,
     pub speed: f32,
-    pub size: f32,
     pub interval: f32,
     pub ability: Trait,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BroodStats {
+    pub health: f32,
+    pub damage: f32,
+    pub armor: f32,
+    pub size: f32,
+}
+
+const fn stats(health: f32, damage: f32, armor: f32, size: f32) -> BroodStats {
+    BroodStats {
+        health,
+        damage,
+        armor,
+        size,
+    }
+}
+
+// Each pair gives health, damage per strike, armor and size for the brood and its boss.
 const BROODS: [Brood; 19] = [
     Brood {
         name: "Bark ripper",
         tier: 1,
         cost: 3,
-        health: 44.,
-        armor: 0.02,
-        damage: 6.,
+        stats: stats(50.6, 6.6, 0.02, 66.),
+        boss: stats(92., 11., 0.17, 76.56),
         speed: 114.,
-        size: 66.,
         interval: 0.82,
         ability: Trait::Ground,
     },
@@ -117,11 +134,9 @@ const BROODS: [Brood; 19] = [
         name: "Silt widow",
         tier: 1,
         cost: 4,
-        health: 55.,
-        armor: 0.05,
-        damage: 9.,
+        stats: stats(64., 10., 0.05, 76.),
+        boss: stats(110., 16., 0.2, 88.16),
         speed: 137.,
-        size: 76.,
         interval: 1.1,
         ability: Trait::Ground,
     },
@@ -129,11 +144,9 @@ const BROODS: [Brood; 19] = [
         name: "Gallowhorn",
         tier: 2,
         cost: 8,
-        health: 130.,
-        armor: 0.36,
-        damage: 22.,
+        stats: stats(182., 28., 0.36, 92.),
+        boss: stats(270., 42., 0.51, 106.72),
         speed: 78.,
-        size: 92.,
         interval: 1.25,
         ability: Trait::Ground,
     },
@@ -141,11 +154,9 @@ const BROODS: [Brood; 19] = [
         name: "Cinder lance",
         tier: 2,
         cost: 9,
-        health: 54.,
-        armor: 0.03,
-        damage: 12.,
+        stats: stats(76., 16., 0.03, 75.),
+        boss: stats(110., 23., 0.18, 87.),
         speed: 170.,
-        size: 75.,
         interval: 1.16,
         ability: Trait::Winged,
     },
@@ -153,11 +164,9 @@ const BROODS: [Brood; 19] = [
         name: "Bile drinker",
         tier: 3,
         cost: 9,
-        health: 87.,
-        armor: 0.13,
-        damage: 16.,
+        stats: stats(155., 25., 0.13, 84.),
+        boss: stats(205., 36., 0.28, 97.44),
         speed: 92.,
-        size: 84.,
         interval: 1.52,
         ability: Trait::Venom,
     },
@@ -165,11 +174,9 @@ const BROODS: [Brood; 19] = [
         name: "Undermaw",
         tier: 3,
         cost: 11,
-        health: 142.,
-        armor: 0.23,
-        damage: 20.,
+        stats: stats(250., 33., 0.23, 76.),
+        boss: stats(335., 48., 0.38, 88.16),
         speed: 69.,
-        size: 76.,
         interval: 1.26,
         ability: Trait::Burrow,
     },
@@ -177,11 +184,9 @@ const BROODS: [Brood; 19] = [
         name: "Ditchvault",
         tier: 4,
         cost: 10,
-        health: 94.,
-        armor: 0.12,
-        damage: 15.,
+        stats: stats(230., 32., 0.12, 87.),
+        boss: stats(295., 44., 0.27, 100.92),
         speed: 154.,
-        size: 87.,
         interval: 0.85,
         ability: Trait::Leap,
     },
@@ -189,11 +194,9 @@ const BROODS: [Brood; 19] = [
         name: "Hooktail",
         tier: 4,
         cost: 13,
-        health: 148.,
-        armor: 0.31,
-        damage: 28.,
+        stats: stats(365., 60., 0.31, 109.),
+        boss: stats(460., 85., 0.46, 126.44),
         speed: 95.,
-        size: 109.,
         interval: 1.02,
         ability: Trait::Ground,
     },
@@ -201,11 +204,9 @@ const BROODS: [Brood; 19] = [
         name: "Iron bastion",
         tier: 5,
         cost: 17,
-        health: 255.,
-        armor: 0.62,
-        damage: 37.,
+        stats: stats(850., 110., 0.62, 122.),
+        boss: stats(1040., 155., 0.77, 141.52),
         speed: 65.,
-        size: 122.,
         interval: 1.55,
         ability: Trait::Guard,
     },
@@ -213,11 +214,9 @@ const BROODS: [Brood; 19] = [
         name: "Hatchmother",
         tier: 5,
         cost: 15,
-        health: 138.,
-        armor: 0.19,
-        damage: 19.,
+        stats: stats(460., 57., 0.19, 114.),
+        boss: stats(560., 79., 0.34, 132.24),
         speed: 115.,
-        size: 114.,
         interval: 0.98,
         ability: Trait::Split,
     },
@@ -225,11 +224,9 @@ const BROODS: [Brood; 19] = [
         name: "War chanter",
         tier: 6,
         cost: 16,
-        health: 162.,
-        armor: 0.25,
-        damage: 17.,
+        stats: stats(710., 72., 0.25, 96.),
+        boss: stats(970., 100., 0.4, 111.36),
         speed: 101.,
-        size: 96.,
         interval: 1.23,
         ability: Trait::Rally,
     },
@@ -237,11 +234,9 @@ const BROODS: [Brood; 19] = [
         name: "Pike darter",
         tier: 6,
         cost: 18,
-        health: 96.,
-        armor: 0.14,
-        damage: 42.,
+        stats: stats(420., 165., 0.14, 105.),
+        boss: stats(590., 230., 0.29, 121.8),
         speed: 208.,
-        size: 105.,
         interval: 1.85,
         ability: Trait::Dive,
     },
@@ -249,23 +244,19 @@ const BROODS: [Brood; 19] = [
         name: "Gravecoil",
         tier: 7,
         cost: 20,
-        health: 216.,
-        armor: 0.32,
-        damage: 29.,
+        stats: stats(1250., 150., 0.32, 106.),
+        boss: stats(1660., 210., 0.47, 118.),
         speed: 138.,
-        size: 136.,
         interval: 0.91,
-        ability: Trait::Burrow,
+        ability: Trait::MoatBurrow,
     },
     Brood {
         name: "Mortarback",
         tier: 8,
         cost: 26,
-        health: 240.,
-        armor: 0.45,
-        damage: 38.,
+        stats: stats(1780., 225., 0.45, 124.),
+        boss: stats(2300., 315., 0.6, 143.84),
         speed: 81.,
-        size: 124.,
         interval: 1.58,
         ability: Trait::Mortar,
     },
@@ -273,11 +264,9 @@ const BROODS: [Brood; 19] = [
         name: "Ash shroud",
         tier: 9,
         cost: 28,
-        health: 210.,
-        armor: 0.26,
-        damage: 29.,
+        stats: stats(1940., 210., 0.26, 141.),
+        boss: stats(2600., 285., 0.41, 163.56),
         speed: 142.,
-        size: 141.,
         interval: 1.15,
         ability: Trait::Winged,
     },
@@ -285,11 +274,9 @@ const BROODS: [Brood; 19] = [
         name: "Crown tarantula",
         tier: 10,
         cost: 40,
-        health: 495.,
-        armor: 0.55,
-        damage: 54.,
+        stats: stats(5600., 470., 0.55, 240.),
+        boss: stats(20000., 1520., 0.7, 348.),
         speed: 86.,
-        size: 240.,
         interval: 1.34,
         ability: Trait::Queen,
     },
@@ -297,11 +284,9 @@ const BROODS: [Brood; 19] = [
         name: "Grit gnawer",
         tier: 1,
         cost: 8,
-        health: 5.,
-        armor: 0.,
-        damage: 0.65,
+        stats: stats(6., 0.72, 0., 27.),
+        boss: stats(10., 1.1, 0.15, 31.32),
         speed: 110.,
-        size: 27.,
         interval: 1.12,
         ability: Trait::Ground,
     },
@@ -309,11 +294,9 @@ const BROODS: [Brood; 19] = [
         name: "Vein awl",
         tier: 2,
         cost: 11,
-        health: 9.,
-        armor: 0.,
-        damage: 1.2,
+        stats: stats(12., 1.6, 0., 34.),
+        boss: stats(16., 2.2, 0.15, 39.44),
         speed: 146.,
-        size: 34.,
         interval: 1.03,
         ability: Trait::Ground,
     },
@@ -321,11 +304,9 @@ const BROODS: [Brood; 19] = [
         name: "Mire husk",
         tier: 3,
         cost: 11,
-        health: 33.,
-        armor: 0.15,
-        damage: 6.5,
+        stats: stats(60., 10., 0.15, 60.),
+        boss: stats(82., 14., 0.3, 69.6),
         speed: 93.,
-        size: 60.,
         interval: 1.18,
         ability: Trait::Ground,
     },
@@ -362,6 +343,15 @@ impl Kind {
         &BROODS[self.brood_index()]
     }
 
+    pub(crate) const fn stats(self, boss: bool) -> BroodStats {
+        let brood = self.brood();
+        let mut stats = if boss { brood.boss } else { brood.stats };
+        if !matches!(self, Self::CrownTarantula) {
+            stats.health *= 1. + 0.5 * (brood.tier - 1) as f32;
+        }
+        stats
+    }
+
     pub(crate) const fn hatch_count(self) -> usize {
         match self {
             Self::DustMite => 12,
@@ -373,6 +363,10 @@ impl Kind {
 
     pub(crate) fn ability(self) -> Trait {
         self.brood().ability
+    }
+
+    pub(crate) fn burrows(self) -> bool {
+        matches!(self.ability(), Trait::Burrow | Trait::MoatBurrow)
     }
 
     pub(crate) fn flies(self) -> bool {
@@ -437,6 +431,8 @@ pub(crate) struct Hive {
     brood_plan: [[u8; Approach::ALL.len()]; BROODS.len()],
     #[serde(default, alias = "queue")]
     pub wave: Vec<Hatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) solo_wave_tier: Option<u32>,
     pub spawned: usize,
     pub next_hatch: f64,
     pub charges: u8,
@@ -488,6 +484,7 @@ impl Default for Hive {
             mutation: [1; BROODS.len()],
             brood_plan: Default::default(),
             wave: Vec::new(),
+            solo_wave_tier: None,
             spawned: 0,
             next_hatch: 0.,
             charges: 0,
@@ -499,7 +496,6 @@ impl Default for Hive {
 }
 
 impl Hive {
-    pub(crate) const MAX_AUTOMATED_WAVE_TIER: u32 = 7;
     pub(crate) const FIRST_HATCH: f64 = 0.75;
 
     pub(crate) fn apply_cheat(&mut self, full_bonuses: bool) {
@@ -700,68 +696,6 @@ impl Hive {
         changed
     }
 
-    pub(crate) fn automated_wave_tier(night: u32) -> u32 {
-        night.clamp(1, Self::MAX_AUTOMATED_WAVE_TIER)
-    }
-
-    pub(crate) fn begin_automated_night(&mut self, night: u32, rng: &mut fastrand::Rng) {
-        let tier = Self::automated_wave_tier(night);
-        let mut roster = Kind::HIVE;
-        rng.shuffle(&mut roster);
-        let kind_at_level = |level| {
-            // Count individual attackers so each tier can reliably grow from night to night.
-            roster
-                .iter()
-                .copied()
-                .find(|kind| kind.difficulty_level() == level && kind.hatch_count() == 1)
-                .expect("each survival tier has an individual brood")
-        };
-        let mut kinds = Vec::new();
-        for level in 1..=tier {
-            let first_night_count = if level == 1 { 12 } else { 3 };
-            let count = first_night_count + (tier - level) as usize;
-            kinds.extend(std::iter::repeat_n(kind_at_level(level), count));
-        }
-        rng.shuffle(&mut kinds);
-
-        // Space the small swarms through the regular wave before the stronger finale hatches.
-        let regulars = kinds.len();
-        let swarms = tier.div_ceil(2) as usize;
-        for swarm in 0..swarms {
-            let index = regulars * (swarm + 1) / (swarms + 1) + swarm;
-            kinds.insert(index, Kind::DustMite);
-        }
-
-        let boss_chance = if night == 1 { 1 } else { 2 };
-        let boss = rng.u8(..4) < boss_chance;
-        // On night one, either late encounter uses the second species slot.
-        if (night > 1 || !boss) && rng.bool() {
-            let count = if night == 1 { 1 } else { rng.usize(1..=2) };
-            kinds.extend(std::iter::repeat_n(kind_at_level(tier + 1), count));
-        }
-        if boss {
-            kinds.push(kind_at_level(tier + 2));
-        }
-
-        let mut side_counts = [0; Approach::ALL.len()];
-        let wave = kinds
-            .into_iter()
-            .map(|kind| {
-                // Allow some unevenness while keeping any one side from dominating.
-                let limit = side_counts.into_iter().min().unwrap() + 1;
-                let mut approaches = Approach::ALL;
-                rng.shuffle(&mut approaches);
-                let approach = approaches
-                    .into_iter()
-                    .find(|&side| side_counts[side as usize] <= limit)
-                    .unwrap();
-                side_counts[approach as usize] += 1;
-                Hatch { kind, approach }
-            })
-            .collect();
-        self.start_wave(wave, 0);
-    }
-
     pub(crate) fn begin_night(&mut self) {
         let (wave, biomass) = self.forecast();
         self.resources[0] -= biomass;
@@ -770,6 +704,7 @@ impl Hive {
 
     fn start_wave(&mut self, wave: Vec<Hatch>, charges: u8) {
         self.wave = wave;
+        self.solo_wave_tier = None;
         self.ready = [false; 2];
         self.charges = charges;
         self.spawned = 0;
@@ -796,6 +731,7 @@ impl Hive {
     pub(crate) fn end_wave(&mut self) {
         self.fermented_today = false;
         self.wave.clear();
+        self.solo_wave_tier = None;
         self.spawned = 0;
     }
 }
@@ -840,8 +776,10 @@ fn legacy_hive_roster_loads_with_room_for_new_species() {
 
 #[test]
 fn legacy_hive_research_and_workers_load_in_both_save_formats() {
-    let mut hive = Hive::default();
-    hive.workers = [4, 2, 2, 0];
+    let mut hive = Hive {
+        workers: [4, 2, 2, 0],
+        ..Default::default()
+    };
     hive.evolution[ScavengerCastes as usize] = true;
     let assert_legacy = |loaded: Hive| {
         assert_eq!(loaded.workers, [4, 2, 2, 0]);
@@ -881,8 +819,10 @@ fn legacy_hive_research_and_workers_load_in_both_save_formats() {
 
 #[test]
 fn evolution_workers_fund_research_and_late_upgrades_require_earlier_tiers() {
-    let mut hive = Hive::default();
-    hive.research_points = 0;
+    let mut hive = Hive {
+        research_points: 0,
+        ..Default::default()
+    };
     let assign = |role: WorkerRole, workers| Order::Assign {
         chamber: role as usize,
         workers,

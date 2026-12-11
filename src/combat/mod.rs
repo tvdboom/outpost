@@ -10,7 +10,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    hive::Trait,
+    hive::{Adaptations, Trait, animation::FLIGHT_LIFTOFF, mutation_power},
     outposts::{
         expeditions::{Expeditions, Route},
         fort::{CAMP_PROPS, GATE_POS, JEEP_SIZE},
@@ -42,7 +42,10 @@ pub(crate) use wall::WALL_DEPTH;
 pub use wall::{
     WALL_COLLAPSE_TIME, WALL_RECOIL_TIME, WALL_SIDES, WALL_TILE_WIDTH, WallSection, WallTile,
 };
-pub(crate) use weapons::{AntiAirMode, CannonRange, FiringSetting, MAX_FLAME_POWER, MAX_GUN_LEVEL};
+pub(crate) use weapons::{
+    AntiAirMode, CannonRange, FiringSetting, MAX_FLAME_POWER, MAX_GUN_LEVEL,
+    MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE,
+};
 pub use weapons::{DamageKind, Gun, GunSpec, Mount, Rate, Target};
 pub(crate) use workforce::Job;
 use workforce::{Work, Workforce};
@@ -76,7 +79,7 @@ const FIELD_OFFSETS: [f32; 2] = [-140., 140.];
 pub(crate) const FIELD_MOUNTS_PER_SIDE: usize = FIELD_OFFSETS.len();
 pub const MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + WALL_SIDES.len() * FIELD_MOUNTS_PER_SIDE;
 const FIELD_EMPLACEMENT_RADIUS: f32 = 26.;
-const MISSILE_LAUNCH_SPACING: f32 = 0.075;
+const MORTAR_SALVO_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_6;
 const MOUNT_TURN_SPEED: f32 = 8.;
 const MOUNT_RECOIL_RECOVERY: f32 = 5.4;
 const MUZZLE_FLASH_LIFE: f32 = 0.13;
@@ -94,8 +97,10 @@ const WATCHTOWER_HEALTH: f32 = 55.;
 pub(crate) const FIRE_TRAP_RADIUS: f32 = 65.;
 pub const HOME: Vec2 = Vec2::new(0.0, 4.0);
 pub const EMERGE_TIME: f32 = 2.10;
+const FLYING_SPAWN_OFFSET: f32 = 96.;
 const FIRST_EMERGENCE: f32 = 7.2;
 pub(crate) const NIGHT_DURATION: f64 = 40.;
+pub(crate) const MAX_STEP: f64 = 0.05;
 const FINALE_START: f64 = 0.60;
 const FINALE_END: f64 = 0.90;
 const DIFFICULTY_RAMP_RATE: f64 = 4.;
@@ -113,6 +118,14 @@ pub(crate) fn moat_clearance(moat: bool, pos: Vec2) -> Option<f32> {
     let edge = pos.abs().max_element();
     (moat && (MOAT_INNER..=MOAT_OUTER).contains(&edge))
         .then(|| (edge - MOAT_INNER).min(MOAT_OUTER - edge))
+}
+
+fn ground_exit_clear(hidden_scenery: u64, traps: &[Trap], pos: Vec2, size: f32) -> bool {
+    !scenery::overlaps(hidden_scenery, pos, size * 0.21)
+        && traps.iter().all(|trap| {
+            trap.barrier_health() <= 0.
+                || pos.distance_squared(trap.pos) > (23. + size * 0.15).powi(2)
+        })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,8 +536,6 @@ pub enum Kind {
 
 pub struct EnemySpec {
     pub name: &'static str,
-    pub health: f32,
-    pub damage: f32,
     pub speed: f32,
     pub size: f32,
     pub interval: f32,
@@ -532,15 +543,18 @@ pub struct EnemySpec {
 
 impl Kind {
     const GROUND_SPAWNS: [Self; 3] = [Self::RootGrub, Self::WoodAnt, Self::SandSpider];
-    const MAX_LEVEL: u32 = 10;
+    pub(crate) const MAX_LEVEL: u32 = 10;
+
+    fn emergence_edge(self, edge: f32) -> f32 {
+        if self.flies() {
+            edge + FLYING_SPAWN_OFFSET
+        } else {
+            edge
+        }
+    }
 
     fn size(self, boss: bool) -> f32 {
-        let scale = match (self, boss) {
-            (Self::CrownTarantula, true) => 1.45,
-            (_, true) => 1.16,
-            (_, false) => 1.,
-        };
-        self.spec().size * scale
+        self.stats(boss).size
     }
 
     pub(crate) fn size_class(self, boss: bool) -> EnemySize {
@@ -562,8 +576,12 @@ impl Kind {
         self.brood().tier
     }
 
+    pub(crate) fn starting_health(self, boss: bool, mutation: u8, adaptations: Adaptations) -> f32 {
+        self.stats(boss).health * mutation_power(mutation) * adaptations.health(self)
+    }
+
     pub(crate) fn armor(self, boss: bool) -> f32 {
-        self.brood().armor + if boss { 0.15 } else { 0. }
+        self.stats(boss).armor
     }
 
     pub(crate) fn damage_multiplier(self, damage: DamageKind, boss: bool) -> f32 {
@@ -578,6 +596,8 @@ impl Kind {
         match self {
             Self::DustMite => 20.,
             Self::NeedleThrips => 25.,
+            Self::RootGrub => 32.,
+            Self::SandSpider | Self::VenomTick => 40.,
             Self::MossWeevil => 42.,
             _ => 57.,
         }
@@ -587,10 +607,8 @@ impl Kind {
         let brood = self.brood();
         EnemySpec {
             name: brood.name,
-            health: brood.health * 1.15,
-            damage: brood.damage * 1.10,
             speed: brood.speed,
-            size: brood.size,
+            size: brood.stats.size,
             interval: brood.interval,
         }
     }
@@ -620,13 +638,14 @@ pub enum EnemyState {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct EnemyBurrow {
-    landing: Vec2,
+    pub(crate) landing: Vec2,
     pub(crate) progress: f32,
 }
 
 impl EnemyBurrow {
     const DURATION: f32 = 1.16;
     pub(crate) const DIVE_END: f32 = 0.66;
+    pub(crate) const EXIT_PREVIEW: f32 = 0.24;
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -682,6 +701,8 @@ pub struct Enemy {
     pub(crate) empowered: bool,
     #[serde(default)]
     pub(crate) split_released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) solo_damage: Option<f32>,
     pub boss: bool,
     pub stride: f32,
     pub approach: Vec2,
@@ -736,6 +757,14 @@ impl Enemy {
         self.pos - self.facing * self.size() * 0.23
     }
 
+    pub(crate) fn burrow_entry(&self) -> Vec2 {
+        if self.kind == Kind::SlateCentipede {
+            self.pos + self.facing * self.size() * 0.25
+        } else {
+            self.emergence_pos()
+        }
+    }
+
     fn movement_sound(&self, moat: bool) -> Sound {
         let movement = if self.kind.flies() {
             EnemyMovement::Flying
@@ -765,13 +794,16 @@ impl Enemy {
         self.life > 0. && self.available()
     }
 
-    pub(crate) fn strike_damage(&self, power: f32) -> f32 {
-        self.kind.spec().damage
-            * power
-            * crate::hive::mutation_power(self.mutation)
+    pub(crate) fn strike_damage(&self) -> f32 {
+        self.solo_damage
+            .unwrap_or_else(|| self.kind.stats(self.boss).damage)
+            * mutation_power(self.mutation)
             * self.adaptations.damage(self.kind)
-            * if self.boss { 1.55 } else { 1. }
             * if self.empowered { 1.25 } else { 1. }
+    }
+
+    fn damage_after_shield(&self, damage: f32) -> f32 {
+        if self.shielded { damage * 0.72 } else { damage }
     }
 
     fn releases_spit(&self, time: f32, dt: f32) -> bool {
@@ -866,9 +898,10 @@ impl Enemy {
         let mut rng = fastrand::Rng::with_seed(!self.id);
         let phase = rng.f32() * std::f32::consts::TAU;
         let rate = 2.6 + 1.4 * rng.f32();
-        // Keep the offset parallel to the wall face and ease it out near contact.
+        // Fan out into separate lanes, then approach each part of the defense directly.
         let room = (radial - contact - 24.).clamp(0., 480.);
-        let drift = (time * rate + phase).sin() * room * 0.19;
+        let lane = (self.id % 3) as f32 - 1.;
+        let drift = room * (lane * 0.25 + (time * rate + phase).sin() * 0.11);
         target + WallTile::at_position(self.pos).tangent() * drift
     }
 
@@ -935,23 +968,20 @@ impl Enemy {
         true
     }
 
-    fn try_burrow(&mut self, boundary: f32, hidden_scenery: u64, traps: &[Trap]) -> bool {
-        let depth = 26. + self.size() * 0.23;
-        let inward = -self.pos.normalize();
-        let center = self.pos * ((boundary - depth) / self.pos.abs().max_element());
-        let landing = [0., -26., 26., -54., 54.]
+    fn try_burrow(&mut self, edges: [f32; 2], hidden_scenery: u64, traps: &[Trap]) -> bool {
+        let tile = WallTile::at_position(self.pos);
+        let radial = self.pos.abs().max_element();
+        let landing = edges
             .into_iter()
-            .map(|shift| center + inward.perp() * shift)
-            .find(|&pos| {
-                let edge = pos.abs().max_element();
-                edge > FORT + 16.
-                    && edge <= boundary - depth * 0.85
-                    && !scenery::overlaps(hidden_scenery, pos, self.size() * 0.21)
-                    && traps.iter().all(|trap| {
-                        trap.barrier_health() <= 0.
-                            || pos.distance_squared(trap.pos) > self.barrier_clearance().powi(2)
-                    })
-            });
+            .flat_map(|edge| {
+                let center = self.pos * (edge / radial);
+                let tangent = tile.tangent();
+                [0., -26., 26., -54., 54.].into_iter().map(move |shift| {
+                    let lateral = (center.dot(tangent) + shift).clamp(-edge + 4., edge - 4.);
+                    tile.outward() * edge + tangent * lateral
+                })
+            })
+            .find(|&pos| ground_exit_clear(hidden_scenery, traps, pos, self.size()));
         let Some(landing) = landing else {
             return false;
         };
@@ -1007,7 +1037,7 @@ pub struct Shot {
     pub start: Vec2,
     pub end: Vec2,
     pub elapsed: f32,
-    // Older saves already paid for every missile when the salvo started.
+    // Pending launches from saves made before salvos fired simultaneously.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch_ammo: Option<u32>,
     pub duration: f32,
@@ -1021,6 +1051,27 @@ pub struct Shot {
 
 impl Shot {
     const HEIGHT_DIRECTION: Vec2 = Vec2::new(0.31, 0.42);
+
+    fn impact_damage(&self, enemy: &Enemy, position: Vec2, penetration: f32) -> Option<f32> {
+        let distance = position.distance(self.end);
+        let direct = enemy.id == self.target && distance <= 36.;
+        let in_splash = self.splash > 0. && distance <= self.splash;
+        if !direct && !in_splash {
+            return None;
+        }
+        let falloff = if self.splash > 0. {
+            (1. - 0.48 * distance / self.splash).clamp(0.48, 1.)
+        } else {
+            1.
+        };
+        Some(
+            self.damage
+                * falloff
+                * self
+                    .gun
+                    .damage_multiplier_with_penetration(enemy.kind, enemy.boss, penetration),
+        )
+    }
 
     fn position(&self, t: f32) -> (Vec2, f32) {
         (self.start.lerp(self.end, t), self.arc * 4.0 * t * (1.0 - t))
@@ -1301,7 +1352,7 @@ impl Battle {
         (self.hive.is_some() && self.phase == Phase::Lost).then_some(crate::hive::Side::Hive)
     }
 
-    fn solo_opponent(&self) -> Option<crate::hive::Side> {
+    pub(crate) fn solo_opponent(&self) -> Option<crate::hive::Side> {
         (self.hive.is_some() && !self.lan).then(|| self.local_side.other())
     }
 
@@ -1463,6 +1514,10 @@ impl Battle {
     }
 
     pub fn start_night(&mut self) {
+        self.start_night_with_rng(&mut fastrand::Rng::new());
+    }
+
+    pub(crate) fn start_night_with_rng(&mut self, wave_rng: &mut fastrand::Rng) {
         use crate::hive::Side;
 
         if self.phase != Phase::Day {
@@ -1474,7 +1529,7 @@ impl Battle {
         }
         if let Some(hive) = &mut self.hive {
             if opponent == Some(Side::Hive) {
-                hive.begin_automated_night(self.night, &mut fastrand::Rng::new());
+                hive.begin_automated_night(self.night, wave_rng);
             } else {
                 hive.begin_night();
             }
@@ -1498,6 +1553,12 @@ impl Battle {
 
     pub(crate) fn night_reports(&self) -> &[NightReport] {
         &self.night_history.completed
+    }
+
+    #[cfg(all(feature = "playtest", not(target_arch = "wasm32")))]
+    pub(crate) fn take_playtest_reports(&mut self) -> Vec<NightReport> {
+        self.night_history.finish();
+        std::mem::take(&mut self.night_history.completed)
     }
 
     pub(crate) fn restore_legacy_jeep(&mut self) {
@@ -1913,9 +1974,9 @@ impl Battle {
 
     fn watchtower_bonuses(&self) -> (f32, f32) {
         match self.material {
-            Material::Wood => (125., 92.),
-            Material::Metal => (175., 117.),
-            Material::Stone => (225., 142.),
+            Material::Wood => (150., 92.),
+            Material::Metal => (200., 117.),
+            Material::Stone => (250., 142.),
         }
     }
 
@@ -2259,10 +2320,7 @@ impl Battle {
     pub fn apply_cheat(&mut self, shift: bool) {
         use crate::hive::Side;
 
-        let advance_day = match self.local_side {
-            Side::Outpost => !shift,
-            Side::Hive => shift,
-        };
+        let advance_day = self.local_side == Side::Outpost || shift;
         match self.phase {
             Phase::Day if advance_day => self.night = self.night.saturating_add(1),
             Phase::Night if advance_day => {
@@ -2277,16 +2335,21 @@ impl Battle {
             }
             return;
         }
-        let extra_survivors = if shift {
-            2
-        } else {
-            self.ammo = self.ammo.saturating_add(10_000);
-            self.fuel = self.fuel.saturating_add(10_000);
-            self.scrap = self.scrap.saturating_add(10_000);
-            self.research_points = self.research_points.saturating_add(10_000);
-            10
-        };
+        self.ammo = self.ammo.saturating_add(10_000);
+        self.fuel = self.fuel.saturating_add(10_000);
+        self.scrap = self.scrap.saturating_add(10_000);
+        self.research_points = self.research_points.saturating_add(10_000);
+        let extra_survivors = if shift { 2 } else { 10 };
         self.population = self.population.saturating_add(extra_survivors);
+        if shift {
+            for research in Research::ALL {
+                if research.available_in_workshop() && !self.researched(research) {
+                    self.mark_researched(research);
+                }
+            }
+            self.gun_levels
+                .extend(Gun::ALL.map(|gun| (gun, MAX_GUN_LEVEL)));
+        }
         if self.phase == Phase::Night {
             self.sync_guard_roster();
         }
@@ -2442,9 +2505,14 @@ impl Battle {
         if self.time < hive.next_hatch {
             return;
         }
+        let slot = hive.spawned;
         hive.spawned += 1;
+        // A saved wave from before solo tiers were spaced out used the night as its tier.
+        let solo_tier = hive
+            .solo_wave_tier
+            .unwrap_or_else(|| self.night.clamp(1, Kind::MAX_LEVEL - 2));
         // Bring a few solo attackers into sight early in the night and between distant waves.
-        let close_hatch = automated && hive.spawned % 6 == 1;
+        let close_hatch = automated && slot.is_multiple_of(6);
         let intervals = if automated {
             // Place the last attacker near the end of the night.
             (hive.wave.len() - 1).max(1)
@@ -2457,29 +2525,26 @@ impl Battle {
         let side = hatch.approach.bearing();
         let spread = if automated { 1.2 } else { 0.48 };
         let bearing = side.rotate(Vec2::from_angle((self.rand() - 0.5) * spread));
-        let boss = hatch.kind == Kind::CrownTarantula
-            || (automated
-                && hatch.kind.difficulty_level() == Hive::automated_wave_tier(self.night) + 2);
-        if hatch.kind.hatch_count() > 1 {
-            self.spawn_hive_group(hatch.kind, bearing);
-        } else if hatch.kind.ability() == Trait::Burrow || (close_hatch && !boss) {
-            let spawned = if automated {
-                let alternatives = [-0.55, -0.35, -0.15, 0., 0.15, 0.35, 0.55]
-                    .map(|angle| side.rotate(Vec2::from_angle(angle)));
-                self.try_spawn_near(
-                    hatch.kind,
-                    boss,
-                    std::iter::once(bearing).chain(alternatives),
-                )
-            } else {
-                self.spawn_near(hatch.kind, bearing)
-            };
-            if !spawned {
-                self.spawn_from(hatch.kind, boss, bearing);
-            }
-        } else {
-            self.spawn_from(hatch.kind, boss, bearing);
+        let kind = hatch.kind;
+        let level = kind.difficulty_level();
+        let boss = kind == Kind::CrownTarantula || (automated && level == solo_tier + 2);
+        let mut count = kind.hatch_count();
+        let later_wave = automated && self.night >= 4;
+        if later_wave && count > 1 {
+            let spread = count / 4;
+            count = count - spread + (self.rand() * (2 * spread + 1) as f32) as usize;
         }
+        let inner_hatch = later_wave && self.night >= 6 && count > 1 && slot % 3 == 2;
+        if count > 1 {
+            self.spawn_hive_group(kind, count, side, bearing, inner_hatch);
+            return;
+        }
+        if (inner_hatch || kind.burrows() || (close_hatch && !boss))
+            && self.try_spawn_from_approach(kind, boss, side, bearing, inner_hatch)
+        {
+            return;
+        }
+        self.spawn_from(kind, boss, bearing);
     }
 
     fn spawn_wave(&mut self) {
@@ -2493,7 +2558,18 @@ impl Battle {
             let roster = Kind::GROUND_SPAWNS;
             let kind = roster[(self.night.saturating_sub(1) as usize + emergence) % roster.len()];
             let bearing = Vec2::from_angle(self.spawn_angle());
-            self.spawn_near(kind, bearing);
+            let inner_hatch = self.night >= 3 && emergence % 2 == 1;
+            if !inner_hatch
+                || !self.try_spawn_from_approach(
+                    kind,
+                    false,
+                    WallTile::at_position(bearing).outward(),
+                    bearing,
+                    true,
+                )
+            {
+                self.spawn_near(kind, bearing);
+            }
             self.next_emergence += interval;
         }
         self.spawn_finale(progress);
@@ -2512,10 +2588,12 @@ impl Battle {
             pack += 1 + escalation.min(20) / 4;
         }
         let pack_angle = (self.night >= 4).then(|| self.spawn_angle());
+        let arc = pack.div_ceil(2);
         for i in 0..pack {
             let kind = self.wave_kind(surge);
-            if let Some(angle) = pack_angle.filter(|_| i < pack.div_ceil(2)) {
-                let bearing = Vec2::from_angle(angle + (self.rand() - 0.5) * 0.32);
+            if let Some(angle) = pack_angle.filter(|_| i < arc) {
+                let offset = (i as f32 - (arc - 1) as f32 * 0.5) * 0.16;
+                let bearing = Vec2::from_angle(angle + offset + (self.rand() - 0.5) * 0.10);
                 self.spawn_from(kind, false, bearing);
             } else {
                 self.spawn(kind, false);
@@ -2598,27 +2676,106 @@ impl Battle {
     }
 
     fn spawn_from(&mut self, kind: Kind, boss: bool, bearing: Vec2) {
-        let edge = FIELD - self.rand() * 24.;
+        let edge = kind.emergence_edge(FIELD - self.rand() * 24.);
         let pos = bearing * (edge / bearing.abs().max_element());
         self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
     }
 
-    fn spawn_hive_group(&mut self, kind: Kind, bearing: Vec2) {
-        let count = kind.hatch_count();
-        let columns = count.min(4);
-        let ranks = count.div_ceil(columns);
+    fn spawn_hive_group(
+        &mut self,
+        kind: Kind,
+        count: usize,
+        side: Vec2,
+        bearing: Vec2,
+        inner_hatch: bool,
+    ) {
+        let mut rng = fastrand::Rng::with_seed(self.random);
+        let formation = rng.u8(..3);
+        let arc = formation == 0;
+        let clusters = if count >= 6 && formation == 2 {
+            count.div_ceil(6).clamp(2, 3)
+        } else {
+            1
+        };
+        let heading = bearing.dot(side.perp()).atan2(bearing.dot(side));
         let spacing = kind.spec().size * 0.8;
-        let origin = bearing * ((FIELD - 24.) / bearing.abs().max_element());
-        let mut spacing_rng = fastrand::Rng::with_seed(self.random);
-        for member in 0..count {
-            let rank = member / columns;
-            let width = (count - rank * columns).min(columns);
-            let column = (member % columns) as f32 - (width - 1) as f32 * 0.5;
-            let lateral = (column + (spacing_rng.f32() - 0.5) * 0.32) * spacing;
-            let rank_depth = (ranks - 1 - rank) as f32 + (spacing_rng.f32() - 0.5) * 0.52;
-            let depth = rank_depth * spacing + lateral.abs() * 0.3;
-            let pos = origin + bearing.perp() * lateral - bearing * depth;
-            self.spawn_enemy(kind, false, pos, EnemyState::Emerging(0.));
+        let inner = self.inner_hatch_edges();
+        let perimeter = kind.emergence_edge(FIELD - 24.);
+        let radius = if inner_hatch { *inner.end() } else { perimeter };
+        for cluster in 0..clusters {
+            let members = count / clusters + usize::from(cluster < count % clusters);
+            let columns = members.min(if arc { 8 } else { 4 });
+            let ranks = members.div_ceil(columns);
+            let anchor =
+                heading.clamp(-0.25, 0.25) + (cluster as f32 - (clusters - 1) as f32 * 0.5) * 0.36;
+            let angular_spacing = (spacing / radius * 1.35).min(0.60 / columns as f32);
+            let rank_spacing = if inner_hatch {
+                spacing.min((radius - inner.start()) / ranks as f32)
+            } else {
+                spacing
+            };
+            for member in 0..members {
+                let rank = member / columns;
+                let width = (members - rank * columns).min(columns);
+                let lane = (member % columns) as f32 - (width - 1) as f32 * 0.5;
+                let lane = lane + (rng.f32() - 0.5) * 0.35;
+                let mut depth = (rank as f32 + rng.f32() * 0.55) * rank_spacing;
+                if arc {
+                    depth += lane * lane * rank_spacing * 0.12;
+                }
+                let angle = (anchor + lane * angular_spacing).clamp(-0.75, 0.75);
+                let bearing = side.rotate(Vec2::from_angle(angle));
+                let local = bearing / bearing.abs().max_element();
+                let close = local * (radius - depth).max(*inner.start());
+                let pos = if inner_hatch
+                    && ground_exit_clear(self.hidden_scenery, &self.traps, close, kind.size(false))
+                {
+                    close
+                } else {
+                    local * (perimeter - depth)
+                };
+                self.spawn_enemy(kind, false, pos, EnemyState::Emerging(0.));
+            }
+        }
+    }
+
+    fn inner_hatch_edges(&self) -> RangeInclusive<f32> {
+        let inner = if self.fence.has_standing_panels() {
+            FENCE + 24.
+        } else {
+            FORT + 62.
+        };
+        inner..=(inner + 68.).min(MOAT_INNER - 30.)
+    }
+
+    fn try_spawn_from_approach(
+        &mut self,
+        kind: Kind,
+        boss: bool,
+        side: Vec2,
+        bearing: Vec2,
+        inner_hatch: bool,
+    ) -> bool {
+        let alternatives = [-0.55, -0.35, -0.15, 0., 0.15, 0.35, 0.55]
+            .map(|angle| side.rotate(Vec2::from_angle(angle)));
+        let edges = if inner_hatch {
+            self.inner_hatch_edges()
+        } else {
+            self.near_hatch_edges()
+        };
+        self.try_spawn_on_ring(
+            kind,
+            boss,
+            std::iter::once(bearing).chain(alternatives),
+            edges,
+        )
+    }
+
+    fn near_hatch_edges(&self) -> RangeInclusive<f32> {
+        if self.moat {
+            (MOAT_OUTER + 28.)..=(MOAT_OUTER + 60.)
+        } else {
+            (FENCE + 99.)..=(FENCE + 181.)
         }
     }
 
@@ -2628,30 +2785,21 @@ impl Battle {
         let bearings =
             std::iter::successors(Some(bearing), |bearing| Some(bearing.rotate(alternate)))
                 .take(24);
-        self.try_spawn_near(kind, false, bearings)
+        self.try_spawn_on_ring(kind, false, bearings, self.near_hatch_edges())
     }
 
-    fn try_spawn_near(
+    fn try_spawn_on_ring(
         &mut self,
         kind: Kind,
         boss: bool,
         bearings: impl IntoIterator<Item = Vec2>,
+        edges: RangeInclusive<f32>,
     ) -> bool {
-        let (edge, spread) = if self.moat {
-            (MOAT_OUTER + 28., 32.)
-        } else {
-            (FENCE + 99., 82.)
-        };
-        let edge = edge + self.rand() * spread;
+        let edge = kind.emergence_edge(edges.start() + self.rand() * (edges.end() - edges.start()));
         let size = kind.size(boss);
         for bearing in bearings {
             let pos = bearing * (edge / bearing.abs().max_element());
-            if !scenery::overlaps(self.hidden_scenery, pos, size * 0.21)
-                && self.traps.iter().all(|trap| {
-                    trap.barrier_health() <= 0.
-                        || trap.pos.distance_squared(pos) > (23. + size * 0.15).powi(2)
-                })
-            {
+            if ground_exit_clear(self.hidden_scenery, &self.traps, pos, size) {
                 self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
                 return true;
             }
@@ -2660,17 +2808,20 @@ impl Battle {
     }
 
     fn spawn_enemy(&mut self, kind: Kind, boss: bool, pos: Vec2, state: EnemyState) {
+        use crate::hive::{Side, solo};
+
         self.night_history.enemy_spawned(kind);
         let id = self.id();
-        let hive = self
-            .hive
-            .as_ref()
-            .filter(|_| self.solo_opponent() != Some(crate::hive::Side::Hive));
+        let automated = self.solo_opponent() == Some(Side::Hive);
+        let hive = self.hive.as_ref().filter(|_| !automated);
         let mutation = hive.map_or(1, |hive| hive.mutation_level(kind));
         let adaptations = hive.map_or_else(Default::default, |hive| hive.adaptations());
-        let health = self.enemy_max_health(kind, boss)
-            * crate::hive::mutation_power(mutation)
-            * adaptations.health(kind);
+        let (health, solo_damage) = if automated {
+            let (health, damage) = solo::brood_health_and_damage(kind, boss, self.night);
+            (health, Some(damage))
+        } else {
+            (kind.starting_health(boss, mutation, adaptations), None)
+        };
         let stride = if matches!(state, EnemyState::Emerging(_)) {
             0.
         } else {
@@ -2692,6 +2843,7 @@ impl Battle {
             shielded: false,
             empowered: false,
             split_released: false,
+            solo_damage,
             boss,
             stride,
             damage_flash: 0.,
@@ -2708,29 +2860,6 @@ impl Battle {
             });
         }
         self.enemies.push(enemy);
-    }
-
-    pub(crate) fn enemy_max_health(&self, kind: Kind, boss: bool) -> f32 {
-        let escalation = self.night - 1;
-        let early_hive_bonus = if self.solo_opponent() == Some(crate::hive::Side::Hive) {
-            match self.night {
-                1 => 0.24,
-                2 => 0.12,
-                _ => 0.,
-            }
-        } else {
-            0.
-        };
-        let health_scale = 1.
-            + 0.16 * escalation.min(4) as f32
-            + 0.05 * escalation.saturating_sub(4) as f32
-            + early_hive_bonus;
-        kind.spec().health * health_scale * if boss { 1.42 } else { 1. }
-    }
-
-    pub(crate) fn enemy_attack_power(&self) -> f32 {
-        let escalation = self.night - 1;
-        1. + 0.13 * escalation.min(4) as f32 + 0.045 * escalation.saturating_sub(4) as f32
     }
 
     fn move_enemies(&mut self, dt: f32) {
@@ -2764,7 +2893,6 @@ impl Battle {
                 })
                 .then(|| self.fort_yard(avoid_camp_props))
         });
-        let power = self.enemy_attack_power();
         let mut effects = Vec::new();
         let mut splits = Vec::new();
         let flying = self.enemies.iter().any(|enemy| enemy.kind.flies());
@@ -2816,7 +2944,7 @@ impl Battle {
             }
             let previous_stride = enemy.stride;
             if enemy.kind.flies() && enemy.available() {
-                if enemy.fly_to_garrison(&mut self.guards, dt, power, &mut self.night_history) {
+                if enemy.fly_to_garrison(&mut self.guards, dt, &mut self.night_history) {
                     self.phase = Phase::Lost;
                 }
                 if enemy.stride < previous_stride {
@@ -2833,7 +2961,7 @@ impl Battle {
             let blocking_fence = fence_panel.filter(|_| !enemy.oversteps_barriers());
             if self.phase == Phase::Night
                 && !outside_fence
-                && !(enemy.kind.ability() == Trait::Burrow && self.moat && radial >= MOAT_INNER)
+                && !(enemy.kind.burrows() && self.moat && radial >= MOAT_INNER)
                 && matches!(
                     enemy.state,
                     EnemyState::Advance
@@ -2856,6 +2984,10 @@ impl Battle {
             let was_leaping = matches!(enemy.state, EnemyState::Leap(_));
             match enemy.state {
                 EnemyState::Emerging(time) => {
+                    let liftoff = EMERGE_TIME * FLIGHT_LIFTOFF;
+                    if enemy.kind.flies() && time < liftoff && time + dt >= liftoff {
+                        self.sounds.push(enemy.movement_sound(self.moat));
+                    }
                     if time + dt >= EMERGE_TIME {
                         enemy.state = if radial < FORT && !enemy.kind.flies() {
                             EnemyState::Assault {
@@ -2887,7 +3019,7 @@ impl Battle {
                     {
                         effects.push((
                             FxKind::DisturbedGround,
-                            enemy.emergence_pos(),
+                            enemy.burrow_entry(),
                             enemy.facing,
                             EMERGENCE_GROUND_SETTLE,
                             enemy.size(),
@@ -2895,8 +3027,15 @@ impl Battle {
                     }
                     if burrow.progress >= 1. {
                         enemy.pos = burrow.landing;
+                        enemy.facing = -enemy.pos.normalize();
+                        enemy.approach = WallTile::at_position(enemy.pos).outward();
                         enemy.stride = 0.;
-                        enemy.state = EnemyState::Emerging(0.);
+                        let time = if enemy.kind == Kind::SlateCentipede {
+                            EMERGE_TIME * EnemyBurrow::EXIT_PREVIEW
+                        } else {
+                            0.
+                        };
+                        enemy.state = EnemyState::Emerging(time);
                         self.sounds.push(Sound::BroodEmerge {
                             pos: enemy.emergence_pos(),
                             size: enemy.size(),
@@ -2921,22 +3060,34 @@ impl Battle {
                     }
                 }
                 EnemyState::Advance => {
-                    if enemy.kind.ability() == Trait::Burrow {
-                        let destination =
+                    if enemy.kind.burrows() {
+                        let reach = enemy.stand_off();
+                        let wall_exit = [FORT + reach + 16., FENCE - 25.];
+                        let tunnels_under_fence = enemy.kind.ability() == Trait::Burrow;
+                        let exits =
                             if self.moat && (MOAT_OUTER..=MOAT_OUTER + 30.).contains(&radial) {
-                                Some(MOAT_INNER)
-                            } else if fence_panel.is_some()
-                                && radial <= FENCE + enemy.stand_off().max(31.) + 4.
+                                let stop_at_fence = fence_standing
+                                    && (!tunnels_under_fence
+                                        || self.night <= 2
+                                        || enemy.id.is_multiple_of(3));
+                                Some(if stop_at_fence {
+                                    [FENCE + reach + 12., MOAT_INNER - 30.]
+                                } else {
+                                    wall_exit
+                                })
+                            } else if tunnels_under_fence
+                                && fence_panel.is_some()
+                                && radial <= FENCE + reach.max(31.) + 4.
                             {
-                                Some(FENCE)
+                                Some(wall_exit)
                             } else {
                                 None
                             };
-                        if let Some(boundary) = destination
-                            && enemy.try_burrow(boundary, self.hidden_scenery, &self.traps)
+                        if let Some(edges) = exits
+                            && enemy.try_burrow(edges, self.hidden_scenery, &self.traps)
                         {
                             self.sounds.push(Sound::BroodEmerge {
-                                pos: enemy.emergence_pos(),
+                                pos: enemy.burrow_entry(),
                                 size: enemy.size(),
                             });
                             continue;
@@ -3051,7 +3202,6 @@ impl Battle {
                             yard,
                             dt,
                             speed,
-                            power,
                             &mut self.night_history,
                         )
                     {
@@ -3123,7 +3273,7 @@ impl Battle {
                     }
                     time += dt;
                     if time >= strike && !landed {
-                        let hit = enemy.strike_damage(power);
+                        let hit = enemy.strike_damage();
                         match barrier {
                             Barrier::Fence => {
                                 fence_hits.push((self.night, enemy.kind, fence_panel.unwrap(), hit))
@@ -3476,6 +3626,9 @@ impl Battle {
     }
 
     fn fire_mount(&mut self, mount: &mut Mount, gun: Gun, bonus_range: f32, dt: f32) {
+        if gun == Gun::Flamethrower && self.flame_cone_active(mount.pos) {
+            return;
+        }
         let spec = self.gun_spec(gun);
         let Some(interval) = mount.shot_interval(gun, &spec) else {
             return;
@@ -3554,38 +3707,26 @@ impl Battle {
             return;
         }
 
-        let launch_length = launch.length();
-        let muzzle_distance = match gun {
-            Gun::Mortar | Gun::Missile => 20_f32.min(launch_length * 0.5),
-            Gun::Artillery => 27_f32.min(launch_length * 0.5),
-            Gun::Turret => 33_f32.min(launch_length * 0.5),
-            // Match the recoiling barrel tip and keep the jet facing forward at point-blank range.
-            Gun::Flamethrower => 25_f32.min(displacement.length() * 0.8),
-            _ => 33.,
-        };
-        let muzzle_direction = if gun == Gun::Flamethrower {
-            mount.aim
+        let direct = if salvo {
+            None
         } else {
-            aim
-        };
-        let start = mount.pos + muzzle_direction * muzzle_distance;
-        if fort_entry(fort, mount.pos, start).is_some() {
-            return;
-        }
-        let range_squared = displacement.length_squared();
-        // Fill out a missile salvo on the primary target after trying the rest of the firing line.
-        let repeats = if gun == Gun::Missile { limit - 1 } else { 0 };
-        let targets = std::iter::once(primary)
-            .chain(ranked.into_iter().skip(1).map(|(index, _)| index))
-            .chain(std::iter::repeat_n(primary, repeats as usize));
-        let mut fired = 0;
-        for index in targets {
-            let id = self.enemies[index].id;
-            let (end, duration, arc) = if gun == Gun::Turret {
+            let launch_length = launch.length();
+            let (muzzle_distance, muzzle_direction) = match gun {
+                Gun::Artillery => (27_f32.min(launch_length * 0.5), aim),
+                Gun::Turret => (33_f32.min(launch_length * 0.5), aim),
+                // Match the recoiling barrel tip and keep the jet facing forward at point-blank range.
+                Gun::Flamethrower => (25_f32.min(displacement.length() * 0.8), mount.aim),
+                _ => (33., aim),
+            };
+            let start = mount.pos + muzzle_direction * muzzle_distance;
+            if fort_entry(fort, mount.pos, start).is_some() {
+                return;
+            }
+            let trajectory = if gun == Gun::Turret {
                 let end = mount.pos + aim * range;
                 let reach = fort_entry(fort, start, end).unwrap_or_else(|| start.distance(end));
                 (start + aim * reach, reach / spec.speed, 0.)
-            } else if index == primary {
+            } else {
                 let end = if gun == Gun::Cannon && self.rand() < mount.cannon_range.miss_chance() {
                     let side = if self.rand() < 0.5 { -1. } else { 1. };
                     let miss = aim.perp() * side * (splash.max(36.) + 52.);
@@ -3602,63 +3743,90 @@ impl Battle {
                     return;
                 }
                 (end, duration, arc)
-            } else {
-                let (lead, duration, target_arc) =
-                    self.shot_trajectory(mount.pos, gun, spec.speed, &self.enemies[index]);
-                let projection = (lead - mount.pos).dot(displacement);
-                if projection <= 0. {
-                    continue;
-                }
-                // Scale the reach and arc together so each round leaves the same muzzle at the same angle.
-                let scale = (projection / range_squared).min(target_arc / arc);
-                let end = mount.pos + displacement * scale;
-                if end.distance_squared(lead) >= splash * splash
-                    || launch_length * scale <= muzzle_distance
-                {
-                    continue;
-                }
-                (end, duration, arc * scale)
             };
-            let shot_id = self.id();
+            Some((start, trajectory))
+        };
+
+        let targets =
+            std::iter::once(primary).chain(ranked.into_iter().skip(1).map(|(index, _)| index));
+        let first_shot = self.shots.len();
+        let damage = spec.damage * self.weapon_damage_bonus(gun.damage_kind());
+        let mut fired = 0;
+        for index in targets {
+            let enemy = &self.enemies[index];
+            let id = enemy.id;
+            if gun == Gun::Mortar && index != primary {
+                let (end, _, _) = self.shot_trajectory(mount.pos, gun, spec.speed, enemy);
+                if displacement.angle_to(end - mount.pos).abs() > MORTAR_SALVO_HALF_ANGLE {
+                    continue;
+                }
+            }
+            let rounds = if salvo {
+                self.salvo_rounds_needed(
+                    enemy,
+                    &self.shots[first_shot..],
+                    gun,
+                    damage,
+                    spec.penetration,
+                )
+            } else {
+                1
+            };
             let air_damage = match gun {
-                Gun::HeavyMachineGun if self.enemies[index].kind.flies() => 1.8,
+                Gun::HeavyMachineGun if enemy.kind.flies() => 1.8,
                 Gun::HeavyMachineGun => 0.55,
                 _ => 1.,
             };
-            let delayed = gun == Gun::Missile && fired > 0;
-            self.shots.push(Shot {
-                id: shot_id,
-                gun,
-                guard_weapon: None,
-                guard_marine: false,
-                start,
-                end,
-                // Negative elapsed time keeps the rocket at the launcher until its turn to fire.
-                elapsed: if delayed {
-                    -MISSILE_LAUNCH_SPACING * fired as f32
-                } else {
-                    0.
-                },
-                launch_ammo: delayed.then_some(price),
-                duration,
-                damage: spec.damage * self.weapon_damage_bonus(gun.damage_kind()) * air_damage,
-                penetration: Some(spec.penetration),
-                splash,
-                target: id,
-                arc,
-            });
-            fired += 1;
+            for _ in 0..rounds.min(limit - fired) {
+                let (start, (end, duration, arc)) = direct.unwrap_or_else(|| {
+                    let start = mount.salvo_tube(gun, fired as usize);
+                    let trajectory =
+                        self.shot_trajectory(start, gun, spec.speed, &self.enemies[index]);
+                    (start, trajectory)
+                });
+                let shot_id = self.id();
+                self.shots.push(Shot {
+                    id: shot_id,
+                    gun,
+                    guard_weapon: None,
+                    guard_marine: false,
+                    start,
+                    end,
+                    elapsed: 0.,
+                    launch_ammo: None,
+                    duration,
+                    damage: damage * air_damage,
+                    penetration: Some(spec.penetration),
+                    splash,
+                    target: id,
+                    arc,
+                });
+                if salvo {
+                    let direction = Shot::screen_tangent(end - start, arc, 0.).normalize_or(aim);
+                    self.effect(
+                        FxKind::Muzzle(gun),
+                        start,
+                        direction,
+                        MUZZLE_FLASH_LIFE,
+                        18.,
+                    );
+                }
+                fired += 1;
+            }
             if fired == limit {
                 break;
             }
         }
-        if gun != Gun::Flamethrower {
+        let Some(first) = self.shots.get(first_shot) else {
+            return;
+        };
+        let start = first.start;
+        if !salvo && gun != Gun::Flamethrower {
             self.effect(FxKind::Muzzle(gun), start, aim, MUZZLE_FLASH_LIFE, 52.);
         }
 
         match gun {
             Gun::Flamethrower => self.fuel -= fired * price,
-            Gun::Missile => self.ammo -= price,
             _ => self.ammo -= fired * price,
         }
         // Carry the elapsed part of this tick into the next shot for weapons with per-second controls.
@@ -3672,6 +3840,50 @@ impl Battle {
         mount.cooldown = carry + interval;
         mount.recoil = 1.;
         self.sounds.push(Sound::Fire { gun, pos: start });
+    }
+
+    fn salvo_rounds_needed(
+        &self,
+        enemy: &Enemy,
+        planned: &[Shot],
+        gun: Gun,
+        damage: f32,
+        penetration: f32,
+    ) -> u32 {
+        let cap = match enemy.kind.size_class(enemy.boss) {
+            EnemySize::Large => 3,
+            EnemySize::Huge => 5,
+            _ => 1,
+        };
+        let mut incoming = planned.iter().filter_map(|shot| {
+            let position = self.predicted_target_position(enemy, shot.duration);
+            shot.impact_damage(enemy, position, penetration)
+        });
+        if cap == 1 {
+            return u32::from(incoming.next().is_none());
+        }
+        let remaining_life = enemy.life - enemy.damage_after_shield(incoming.sum());
+        let damage_per_round = enemy.damage_after_shield(
+            damage * gun.damage_multiplier_with_penetration(enemy.kind, enemy.boss, penetration),
+        );
+        (remaining_life / damage_per_round)
+            .ceil()
+            .clamp(0., cap as f32) as u32
+    }
+
+    fn flame_cone_active(&self, mount_pos: Vec2) -> bool {
+        // Mounts are spaced far enough apart to identify the source from the nozzle position,
+        // including older saves that used a 33-unit muzzle offset before the fort was resized.
+        const MAX_MUZZLE_OFFSET: f32 = 33. * FORT_SCALE + 0.01;
+        let from_mount =
+            |start: Vec2| start.distance_squared(mount_pos) <= MAX_MUZZLE_OFFSET.powi(2);
+        self.shots
+            .iter()
+            .any(|shot| shot.gun == Gun::Flamethrower && from_mount(shot.start))
+            || self.effects.iter().any(|fx| {
+                matches!(fx.kind, FxKind::FlameImpact { start, .. } if from_mount(start))
+                    && fx.age < fx.life
+            })
     }
 
     fn shot_trajectory(
@@ -3694,6 +3906,15 @@ impl Battle {
             ),
             _ => ((range / speed).clamp(0.06, 1.3), 0.),
         };
+        (
+            self.predicted_target_position(target, duration),
+            duration,
+            arc,
+        )
+    }
+
+    fn predicted_target_position(&self, target: &Enemy, duration: f32) -> Vec2 {
+        let pos = target.pos;
         let target_speed = if matches!(target.state, EnemyState::Advance) {
             target.movement_speed(self.moat)
                 * self
@@ -3703,7 +3924,7 @@ impl Battle {
             0.
         };
         let lead = (target_speed * duration).min((pos.abs().max_element() - FORT - 24.).max(0.));
-        (pos + target.facing * lead, duration, arc)
+        pos + target.facing * lead
     }
 
     fn projectiles(&mut self, dt: f32) {
@@ -3752,24 +3973,9 @@ impl Battle {
                 if !enemy.available() || (enemy.kind.flies() && !shot.gun.can_hit_air()) {
                     continue;
                 }
-                let distance = enemy.pos.distance(shot.end);
-                let direct = enemy.id == shot.target && distance <= 36.;
-                let in_splash = shot.splash > 0. && distance <= shot.splash;
-                if !direct && !in_splash {
+                let Some(damage) = shot.impact_damage(enemy, enemy.pos, penetration) else {
                     continue;
-                }
-                let falloff = if shot.splash > 0. {
-                    (1. - 0.48 * distance / shot.splash).clamp(0.48, 1.)
-                } else {
-                    1.
                 };
-                let damage = shot.damage
-                    * falloff
-                    * shot.gun.damage_multiplier_with_penetration(
-                        enemy.kind,
-                        enemy.boss,
-                        penetration,
-                    );
                 if self.night_history.hit_enemy(enemy, damage, source) {
                     self.kills += 1;
                     self.night_kills += 1;
@@ -3890,11 +4096,7 @@ impl Battle {
 }
 
 fn hit_enemy(enemy: &mut Enemy, damage: f32) -> bool {
-    let damage = if enemy.shielded {
-        damage * 0.72
-    } else {
-        damage
-    };
+    let damage = enemy.damage_after_shield(damage);
     enemy.life = (enemy.life - damage).max(0.);
     if enemy.life > 0. {
         if damage >= 3. && enemy.damage_flash == 0. {

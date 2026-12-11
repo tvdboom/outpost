@@ -52,7 +52,7 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle) {
 
 #[cfg(test)]
 #[test]
-fn electricity_fence_only_appears_at_night_above_resupply_in_the_top_right() {
+fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel() {
     use bevy::prelude::{NextState, Vec2, World};
     use egui::{Id, Rect, epaint::ClippedShape};
 
@@ -149,6 +149,7 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_top_right() {
                 && points[1].x >= resupply[0].x
     )));
     let panel_layer = egui::LayerId::new(egui::Order::Foreground, Id::new("battle-controls"));
+    let scale = super::hud_transform(viewport).scaling;
     assert_eq!(ctx.layer_id_at(label), Some(panel_layer));
     for row in resupply {
         assert_eq!(ctx.layer_id_at(row), Some(panel_layer));
@@ -166,7 +167,10 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_top_right() {
             .iter()
             .find_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(track)
-                    if track.rect.size() == vec2(35., 18.)
+                    if (track.rect.size() - vec2(35., 18.) * scale)
+                        .abs()
+                        .max_elem()
+                        <= 0.1
                         && (track.rect.center().y - label.y).abs() < 3. =>
                 {
                     Some((track.rect, track.fill))

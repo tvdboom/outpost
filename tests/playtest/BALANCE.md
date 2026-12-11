@@ -1,0 +1,157 @@
+# Solo Outpost balance results
+
+## Changes to the solo campaign
+
+- Ammo and scrap production multiply by the assigned workforce. Each Armorer
+  produces 43 ammo and each Engineer produces 22 scrap before research bonuses.
+  An empty department produces zero.
+- Solo Hive waves introduce stronger brood over more nights. Small swarms
+  enter gradually, and the health and strike damage of solo brood are set by
+  the night's wave. The Crown tarantula can first appear on Night 12. Past Night
+  14, larger and heavier waves continue escalating.
+- The enemy overview uses solo stats for the current night. The live enemy
+  tooltip shows that individual enemy's actual health and damage.
+
+The tuning target was a falling share of all starts through Night 12, with
+roughly similar percentage-point losses each night. A strategy may lose more
+heavily on a particular matchup. The batch includes basic openings as well as
+garrison, perimeter, weapons, expedition, and economy specialists.
+
+## Validation on the rebalanced game
+
+The main batch played 20,000 campaigns from seeds 410001–412000 at 20 Hz,
+with 2,000 starts per strategy and a 20-night cap. It processed 180,593 nights
+in 245 seconds on 14 workers. The percentages use all campaign starts.
+
+| Night | Clears | Clear rate | Drop from prior night |
+|---:|---:|---:|---:|
+| 1 | 19,954 | 99.8% | |
+| 2 | 18,432 | 92.2% | 7.6 pp |
+| 3 | 16,849 | 84.2% | 7.9 pp |
+| 4 | 15,094 | 75.5% | 8.8 pp |
+| 5 | 14,014 | 70.1% | 5.4 pp |
+| 6 | 12,403 | 62.0% | 8.1 pp |
+| 7 | 11,005 | 55.0% | 7.0 pp |
+| 8 | 9,855 | 49.3% | 5.8 pp |
+| 9 | 8,583 | 42.9% | 6.4 pp |
+| 10 | 7,265 | 36.3% | 6.6 pp |
+| 11 | 6,140 | 30.7% | 5.6 pp |
+| 12 | 4,267 | 21.3% | 9.4 pp |
+| 13 | 3,025 | 15.1% | 6.2 pp |
+| 14 | 2,641 | 13.2% | 1.9 pp |
+| 15 | 2,509 | 12.5% | 0.7 pp |
+| 16 | 2,406 | 12.0% | 0.5 pp |
+| 17 | 2,277 | 11.4% | 0.6 pp |
+| 18 | 2,063 | 10.3% | 1.1 pp |
+| 19 | 1,811 | 9.1% | 1.3 pp |
+| 20 | 1,470 | 7.3% | 1.7 pp |
+
+The average loss from Night 2 through Night 12 was 7.1 percentage points per
+night. The curve tapers after Night 13 as a few strategies account for most
+remaining campaigns. Night 3 clearers killed a median of 36 brood, down from
+91 in the baseline. In the new batch, 7,560 campaigns reached Bazookas, 6,507
+reached Marines, and 6,221 reached Mortar research.
+
+| Strategy | Night 6 clear rate | Night 12 clears | Night 20 clears |
+|---|---:|---:|---:|
+| Stock | 4.8% | 0 | 0 |
+| Starter | 9.4% | 0 | 0 |
+| Perimeter | 56.9% | 248 | 0 |
+| Gunline | 93.2% | 0 | 0 |
+| Infantry | 68.2% | 780 | 39 |
+| Combined | 90.0% | 494 | 0 |
+| Fortress | 47.5% | 866 | 800 |
+| Electric | 57.6% | 202 | 0 |
+| Logistics | 98.5% | 819 | 242 |
+| Salvage | 94.0% | 858 | 389 |
+
+The main batch ended with 16,889 defeats, 1,470 campaigns clearing the cap,
+and 1,641 fights still unresolved at the 240-second limit. Those timeouts
+count as uncleared nights in the table. The median timed-out fight had one
+hostile left, and 767 had zero ammo. The clear rates describe the behavior
+observed within the time limit. The long tail after Night 13 and the
+unresolved fights are the main remaining issues in this sample.
+
+### Frame-size check
+
+The same build played 5,000 more campaigns at 60 Hz with the first 500 seeds per
+strategy. At Night 12, 1,194 cleared at 60 Hz (23.9%) and 1,112 cleared in the
+matched 20 Hz sample (22.2%). Clear rates at 60 Hz fell by 5.6 to 9.1 percentage
+points per night from Night 2 through Night 12. The second batch had 421
+timeouts and 414 clears through Night 20.
+
+The test suite passed all 282 tests, including a dawn with zero assigned
+Armorers and Engineers in both solo and LAN. Clippy and the browser build check
+passed.
+
+## Baseline before the rebalance
+
+The original campaign was too steep for the tested openings. Night 1 cleared in
+10,110 of 10,240 campaigns. Only 1,698 cleared Night 3, two cleared Night 4,
+and zero cleared Night 5. The strongest openings stockpiled ammunition or sent
+road scouts. Both still ran into the surge in wave size on Nights 3 and 4.
+
+### Survival by strategy
+
+Each percentage uses all 1,024 starts for that strategy. The main run used
+seeds 100001–101024, 60 Hz simulation steps, and a 20-night cap. It processed
+30,177 nights in 45 seconds with 12 workers, after compilation.
+
+| Strategy | Cleared Night 1 | Cleared Night 2 | Cleared Night 3 | Night 4 clears |
+|---|---:|---:|---:|---:|
+| Stock | 100.0% | 74.8% | 0.1% | 0 |
+| Starter | 100.0% | 64.9% | 0.0% | 0 |
+| Perimeter | 100.0% | 65.2% | 9.6% | 0 |
+| Gunline | 99.9% | 81.1% | 15.7% | 0 |
+| Infantry | 100.0% | 99.9% | 12.2% | 0 |
+| Combined | 100.0% | 84.7% | 18.3% | 0 |
+| Fortress | 87.4% | 65.6% | 0.1% | 0 |
+| Electric | 100.0% | 67.7% | 15.8% | 0 |
+| Logistics | 100.0% | 99.6% | 47.0% | 0 |
+| Salvage | 100.0% | 90.1% | 47.1% | 2 |
+
+Salvage seeds 100056 and 100902 reached Night 5. The first 256 seeds per
+strategy were also played at 20 Hz. In that paired sample, Logistics cleared
+Night 3 in 113 games at 60 Hz and 108 at 20 Hz. Salvage cleared 115 and 114,
+respectively, with one Night 4 clear at each frequency.
+
+### What the baseline exposed
+
+1. **Spread out the Night 3–4 swarm ramp.** Cleared Night 2 runs killed a
+   median of 29 enemies. Cleared Night 3 runs killed a median of 91. The solo
+   wave generator adds Dust mite and Needle thrips pairs on Night 3, and combat
+   spawning also starts multiplying some low-tier hatches and bringing some in
+   closer to the fort. A wall section was open at the end of 8,112 of the 8,127
+   Night 3 attempts. Try removing one swarm pair from Night 3 first and shifting
+   part of the Night 4 increase to later nights. Night 2 casualties are worth
+   checking by seed. Hooktails and Ditchvaults accounted for 85% of credited
+   soldier kills that night.
+2. **Make early ammunition and a counter to groups affordable together.**
+   Logistics and Salvage entered Night 3 with median stocks of 369 and 382 ammo,
+   compared with 231 for Infantry. They cleared substantially more often, yet
+   366 of their 972 Night 3 defeats still ended with at least 12 ammo in stock.
+   Across all strategies, 76% of Night 4 attempts went below 12 ammo.
+   Consider a small early dawn ammo allowance or a cheaper first emergency batch,
+   then check whether survivors can afford the research and construction for a
+   group-damage weapon. The Gunline strategy unlocked cannons by Night 2 in
+   1,023 campaigns and still cleared Night 3 only 161 times.
+3. **Check the progression gates once more campaigns reach them.** Bazookas,
+   Marines, Mortar, and Missile launcher research had zero completions in the
+   main batch. Balance beyond the opening remains unmeasured.
+
+Eleven main-run games stayed in Night 3 for 240 simulated seconds. All had zero
+ammo, less than the 75 scrap price of emergency ammo, and at least one hostile
+remaining. Check for an ammunition stalemate with seed 100503 and Gunline at
+60 Hz. That run had seven soldiers, zero combat casualties, and one remaining
+enemy at the time limit.
+
+### Scope and verification
+
+The 60 Hz results evaluate the current working tree's solo rules and ten
+scripted strategies. Each gets the same wave seeds, five seconds of simulated
+day preparation movement, and at most one resupply decision per second. How
+far human tactics can reach remains an open question.
+
+The five output CSVs matched byte for byte when the same 240 campaigns ran
+with one worker and eight workers. The existing combat test suite passed all
+149 tests. See [the runner instructions](README.md) to reproduce the batch.

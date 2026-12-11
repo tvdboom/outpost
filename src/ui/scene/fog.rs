@@ -25,6 +25,22 @@ fn fog_sight(battle: &Battle) -> SightArea {
     sight
 }
 
+fn beam_extent(beam: Searchlight) -> f32 {
+    beam.position().abs().max_element() + beam.range() * SEARCHLIGHT_FADE_END
+}
+
+pub(super) fn pan_extent(battle: &Battle) -> f32 {
+    let base = FIELD + 75.;
+    if battle.local_side == Side::Hive {
+        return base;
+    }
+    // Include installed lights so tracking a new target does not move the camera boundary.
+    battle.searchlights().map(beam_extent).fold(
+        base.max(fog_sight(battle).farthest() * MASK_EXTENT),
+        f32::max,
+    )
+}
+
 pub(super) fn south_edge(battle: &Battle) -> Option<f32> {
     if battle.local_side == Side::Hive {
         return None;
@@ -149,13 +165,10 @@ impl Fog {
             .iter()
             .map(|light| (light.position(), light.aim, light.range()))
             .collect();
-        let extent = beams
-            .iter()
-            .map(|beam| beam.position().abs().max_element() + beam.range() * SEARCHLIGHT_FADE_END)
-            .fold(
-                SEARCHLIGHT_EXTENT.max(sight.farthest() * MASK_EXTENT),
-                f32::max,
-            );
+        let extent = beams.iter().copied().map(beam_extent).fold(
+            SEARCHLIGHT_EXTENT.max(sight.farthest() * MASK_EXTENT),
+            f32::max,
+        );
         let step = 2. * extent / MASK_SIZE as f32;
         let rescale = self.scaled_sight != Some((sight, extent));
         if !rescale && shapes == self.beam_shapes {
@@ -282,8 +295,8 @@ mod tests {
             let extent = fog.compose_mask(&mut images, battle.sight_area(), &[]);
             let mask = images.get(&fog.illuminated).unwrap();
             let in_range = direction * 800.;
-            let near_edge = direction * 850.;
-            let beyond = direction * 900.;
+            let near_edge = direction * 875.;
+            let beyond = direction * 920.;
             assert!(battle.can_see(in_range));
             assert!(!battle.can_see(-in_range));
             assert!(!battle.can_see(beyond));

@@ -4,7 +4,10 @@ use image::{RgbImage, RgbaImage, imageops};
 
 use super::{
     Options, Result,
-    animation::{BROOD_BREAKS_SURFACE, GROUND_COLUMNS, GROUND_FRAMES, GROUND_HEIGHT, GROUND_WIDTH},
+    animation::{
+        BROOD_BREAKS_SURFACE, GROUND_COLUMNS, GROUND_FRAMES, GROUND_HEIGHT, GROUND_VARIANTS,
+        GROUND_WIDTH,
+    },
     pixels::{ease, sprite},
     update,
 };
@@ -26,16 +29,17 @@ fn stage(t: f32, a: f32, b: f32) -> f32 {
 }
 
 fn emergence(patch: &RgbImage) -> RgbaImage {
-    let rows = GROUND_FRAMES.div_ceil(GROUND_COLUMNS);
+    let rows = (GROUND_FRAMES * GROUND_VARIANTS as u32).div_ceil(GROUND_COLUMNS);
     let mut sheet = RgbaImage::new(GROUND_COLUMNS * GROUND_WIDTH, rows * GROUND_HEIGHT);
     let texture = imageops::resize(patch, GROUND_WIDTH, GROUND_HEIGHT, imageops::CatmullRom);
-    for frame in 0..GROUND_FRAMES {
-        let t = frame as f32 / (GROUND_FRAMES - 1) as f32;
+    for index in 0..GROUND_FRAMES * GROUND_VARIANTS as u32 {
+        let t = (index % GROUND_FRAMES) as f32 / (GROUND_FRAMES - 1) as f32;
+        let relief = &CUTS[(index / GROUND_FRAMES) as usize];
         let mound = RgbaImage::from_fn(GROUND_WIDTH, GROUND_HEIGHT, |col, row| {
             let x = 2. * (col as f32 + 0.5) / GROUND_WIDTH as f32 - 1.;
             let y = 2. * (row as f32 + 0.5) / GROUND_HEIGHT as f32 - 1.;
-            let soil = Relief::at(t, x, y);
-            let slope = Relief::at(t, x - 0.016, y - 0.021).height - soil.height;
+            let soil = relief.at(t, x, y);
+            let slope = relief.at(t, x - 0.016, y - 0.021).height - soil.height;
             let loose = soil.disturbed * stage(soil.height, 0.04, 0.62);
             let [r, g, b] = texture.get_pixel(col, row).0.map(|c| f32::from(c) / 255.);
             let shade = (0.94 + loose * 0.43 + slope * 2.9 - soil.opening * 0.58).max(0.23);
@@ -53,8 +57,8 @@ fn emergence(patch: &RgbImage) -> RgbaImage {
         imageops::replace(
             &mut sheet,
             &mound,
-            i64::from(frame % GROUND_COLUMNS * GROUND_WIDTH),
-            i64::from(frame / GROUND_COLUMNS * GROUND_HEIGHT),
+            i64::from(index % GROUND_COLUMNS * GROUND_WIDTH),
+            i64::from(index / GROUND_COLUMNS * GROUND_HEIGHT),
         );
     }
     sheet
@@ -66,13 +70,42 @@ struct Relief {
     opening: f32,
 }
 
-impl Relief {
-    fn at(t: f32, x: f32, y: f32) -> Self {
+struct Cut {
+    skew: f32,
+    mouth: [f32; 2],
+    spoil: [f32; 3],
+    seam: f32,
+}
+
+const CUTS: [Cut; GROUND_VARIANTS] = [
+    Cut {
+        skew: 0.04,
+        mouth: [0.35, 0.30],
+        spoil: [1., 0.86, 0.64],
+        seam: 0.,
+    },
+    Cut {
+        skew: -0.37,
+        mouth: [0.29, 0.44],
+        spoil: [0.52, 1.18, 0.36],
+        seam: 1.,
+    },
+    Cut {
+        skew: 0.31,
+        mouth: [0.46, 0.23],
+        spoil: [1.12, 0.60, 0.22],
+        seam: 2.,
+    },
+];
+
+impl Cut {
+    fn at(&self, t: f32, x: f32, y: f32) -> Relief {
         let arrival = stage(t, 0., 0.29);
         let rise = stage(t, 0.17, 0.40);
         let break_open = stage(t, BROOD_BREAKS_SURFACE + 0.08, 0.66);
         let settle = stage(t, 0.64, 1.);
-        let grain = 0.035 * (x * 52. + y * 31.).sin() + 0.023 * (x * 91. - y * 41.).cos();
+        let grain = 0.035 * (x * 52. + y * 31. + self.seam * 1.9).sin()
+            + 0.023 * (x * 91. - y * 41. - self.seam * 2.1).cos();
         let bump_y = 0.66 * (1. - arrival);
         let bump_x = 0.119 * (arrival * TAU * 1.4).sin() * (1. - arrival);
         let pulse = 0.86 + 0.14 * (arrival * TAU * 2.).cos();
@@ -82,17 +115,38 @@ impl Relief {
             * arrival
             * 0.33;
 
-        let dome = hill(x + 0.015, y - 0.025, 0.54, 0.40, grain) * rise * (1. - break_open);
-        let spoil = (hill(x - 0.34 + settle * 0.04, y - 0.015, 0.37, 0.42, grain)
-            + hill(x + 0.32 - settle * 0.03, y + 0.055, 0.35, 0.38, grain) * 0.86
-            + hill(x + 0.07, y - 0.22, 0.40, 0.28, grain) * 0.64)
+        let x = x - y * self.skew;
+        let dome = hill(
+            x + 0.015,
+            y - 0.025,
+            0.34 + self.mouth[0] * 0.55,
+            self.mouth[1] + 0.12,
+            grain,
+        ) * rise
+            * (1. - break_open);
+        let spoil = (hill(
+            x - 0.34 + settle * 0.04,
+            y - 0.015 - self.skew * 0.31,
+            0.37,
+            0.42,
+            grain,
+        ) * self.spoil[0]
+            + hill(
+                x + 0.32 - settle * 0.03,
+                y + 0.055 + self.skew * 0.22,
+                0.35,
+                0.38,
+                grain,
+            ) * self.spoil[1]
+            + hill(x + 0.07, y - 0.22, 0.40, 0.28, grain) * self.spoil[2])
             * break_open
             * (0.95 - settle * 0.26);
-        let opening = hill(x + 0.035, y + 0.07, 0.31, 0.28, grain) * break_open;
+        let [width, depth] = self.mouth;
+        let opening = hill(x + 0.035, y + 0.035, width, depth, grain) * break_open;
         let apron = hill(x - 0.028, y - 0.03, 0.77, 0.54, grain) * rise;
         let height = bump + wake + dome * 0.98 + spoil;
         let disturbed = stage(height * 0.7 + apron + opening, 0.012, 0.47);
-        Self {
+        Relief {
             disturbed,
             height: height - opening * 0.54,
             opening,

@@ -75,7 +75,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         }
         RepairTarget::Fence(panel) => (
             battle.fence.tier.name(),
-            EngineeringArt::OuterFence,
+            battle.fence.tier.into(),
             battle.fence_panel_repair_cost(panel),
         ),
     };

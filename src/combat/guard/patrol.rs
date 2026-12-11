@@ -5,6 +5,7 @@ use super::{
     armory_interior,
 };
 
+const MAX_DAY_PATROLLERS: u32 = 15;
 const PATROL_EDGE: f32 = FORT - 54.;
 const PATROL_STOPS: [Vec2; 8] = [
     Vec2::new(0., PATROL_EDGE),
@@ -19,10 +20,7 @@ const PATROL_STOPS: [Vec2; 8] = [
 
 impl Battle {
     pub(crate) fn day_patrol_size(&self) -> u32 {
-        let growth = (self.night.saturating_sub(1) / 2).min(3);
-        let seed = self.random ^ u64::from(self.night) ^ 0xda7a_2011;
-        let limit = fastrand::Rng::with_seed(seed).u32(2 + growth.min(2)..=3 + growth);
-        limit.min(self.field_soldiers())
+        self.field_soldiers().min(MAX_DAY_PATROLLERS)
     }
 
     pub(in crate::combat) fn begin_day_patrol(&mut self) {
@@ -177,17 +175,14 @@ mod tests {
     #[test]
     fn daytime_patrol_walks_and_rebalances_through_the_armory() {
         let mut battle = Battle::new(false);
-        assert!((2..=3).contains(&battle.day_patrol_size()));
-        battle.population = 22;
-        battle.night = (7..40)
-            .find(|&day| {
-                battle.night = day;
-                battle.day_patrol_size() == 6
-            })
-            .unwrap();
+        assert_eq!(battle.day_patrol_size(), 4);
+        battle.population = 52;
+        assert_eq!(battle.assigned(Job::Soldiers), 40);
+        assert_eq!(battle.day_patrol_size(), 15);
 
         advance_day(&mut battle, 220);
-        assert_eq!(battle.guards.len(), 6);
+        assert_eq!(battle.guards.len(), 15);
+        assert!(battle.guards.iter().all(|guard| !guard.in_armory_doorway()));
         assert!(battle.guards.iter().any(|guard| guard.patrol_stop > 0));
         let positions: Vec<_> = battle.guards.iter().map(|guard| guard.pos).collect();
         advance_day(&mut battle, 40);
@@ -197,9 +192,10 @@ mod tests {
             })
         );
 
-        assert!(battle.issue_fort(FortOrder::Assign(Job::Research, 10)));
-        assert_eq!(battle.day_patrol_size(), 3);
-        assert_eq!(battle.guards.len(), 6);
+        assert!(battle.issue_fort(FortOrder::Assign(Job::Research, 37)));
+        assert_eq!(battle.assigned(Job::Soldiers), 6);
+        assert_eq!(battle.day_patrol_size(), 6);
+        assert_eq!(battle.guards.len(), 15);
         let entering = (0..220)
             .find_map(|_| {
                 advance_day(&mut battle, 1);
@@ -217,17 +213,25 @@ mod tests {
         let mut restored = crate::platform::save::load_bytes(&saved).unwrap();
         assert_eq!(restored.guards[entering].pos, battle.guards[entering].pos);
         advance_day(&mut restored, 220);
-        assert_eq!(restored.guards.len(), 3);
+        assert_eq!(restored.guards.len(), 6);
         assert_eq!(restored.armory_door_opening(), 0.);
 
-        assert!(restored.issue_fort(FortOrder::Assign(Job::Research, 3)));
+        assert!(restored.issue_fort(FortOrder::Assign(Job::Research, 29)));
+        assert_eq!(restored.day_patrol_size(), 14);
         advance_day(&mut restored, 1);
-        assert_eq!(restored.guards.len(), 6);
+        assert_eq!(restored.guards.len(), 14);
         assert!(
-            restored.guards[3..]
+            restored.guards[6..]
                 .iter()
                 .all(|guard| guard.inside_armory())
         );
+
+        assert!(restored.issue_fort(FortOrder::Assign(Job::Research, 28)));
+        assert_eq!(restored.assigned(Job::Soldiers), 15);
+        assert_eq!(restored.day_patrol_size(), 15);
+        advance_day(&mut restored, 1);
+        assert_eq!(restored.guards.len(), 15);
+        assert!(restored.guards[14].inside_armory());
         advance_day(&mut restored, 100);
         assert!(
             restored
@@ -235,11 +239,19 @@ mod tests {
                 .iter()
                 .all(|guard| !guard.in_armory_doorway())
         );
+
+        assert!(restored.issue_fort(FortOrder::Assign(Job::Research, 3)));
+        assert_eq!(restored.assigned(Job::Soldiers), 40);
+        assert_eq!(restored.day_patrol_size(), 15);
+        advance_day(&mut restored, 1);
+        assert_eq!(restored.guards.len(), 15);
+        assert_eq!(restored.armory_door_opening(), 0.);
     }
 
     #[test]
     fn dawn_reuses_the_garrison_and_dusk_deploys_from_current_positions() {
         let mut battle = Battle::new(false);
+        battle.population = 32;
         battle.start_night();
         for _ in 0..220 {
             battle.tick_guards(0.05);

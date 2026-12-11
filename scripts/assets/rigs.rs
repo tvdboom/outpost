@@ -6,17 +6,43 @@ pub struct Rig {
     pub stride: f32,
     pub jaw: f32,
     pub attack: Option<AttackRig>,
-    pub wings: Option<[f32; 3]>,
-    pub segments: Option<SegmentRig>,
+    pub wings: Option<WingRig>,
+    pub joints: Option<LegRig>,
     pub fast: bool,
     pub accent: ([f32; 3], [f32; 2], [f32; 2]),
     pub eyes: Option<[f32; 2]>,
 }
 
-pub struct SegmentRig {
+impl Rig {
+    pub fn burrows(&self) -> bool {
+        self.joints.as_ref().is_some_and(|rig| rig.gait.ripples())
+    }
+}
+
+pub struct WingRig {
+    pub flutter: [f32; 3],
+    // Trace the wing blades in the source tile. x is measured outward from the centerline.
+    pub outline: &'static [[f32; 2]],
+}
+
+pub struct LegRig {
     // Each path runs from hip to knee to toe. x is measured outward from the centerline.
-    pub legs: &'static [[[f32; 2]; 3]],
-    pub body_slim: f32,
+    pub legs: &'static [&'static [[f32; 2]]],
+    pub gait: Gait,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Gait {
+    Alternating,
+    Scorpion,
+    Undermaw,
+    Gravecoil,
+}
+
+impl Gait {
+    pub fn ripples(self) -> bool {
+        matches!(self, Self::Undermaw | Self::Gravecoil)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +117,7 @@ const SPIT: AttackRig = AttackRig {
 };
 
 // The rows follow Kind::HIVE in the game.
+#[allow(clippy::approx_constant)] // The joint coordinates are traced from the source art.
 pub const RIGS: [Rig; 19] = [
     Rig {
         name: "Bark ripper",
@@ -101,7 +128,7 @@ pub const RIGS: [Rig; 19] = [
         jaw: 0.15,
         attack: None,
         wings: None,
-        segments: None,
+        joints: None,
         fast: true,
         accent: ([147.0, 115.0, 91.0], [0.05, 0.77], [0.27, 0.29]),
         eyes: None,
@@ -118,7 +145,15 @@ pub const RIGS: [Rig; 19] = [
             ..GRAPPLE
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.10, 0.48], [0.27, 0.36], [0.25, 0.21], [0.12, 0.06]],
+                &[[0.11, 0.54], [0.26, 0.58], [0.41, 0.40], [0.39, 0.11]],
+                &[[0.11, 0.60], [0.26, 0.71], [0.40, 0.64], [0.43, 0.48]],
+                &[[0.12, 0.66], [0.17, 0.83], [0.26, 0.88], [0.34, 0.79]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: true,
         accent: ([146.0, 127.0, 108.0], [0.28, 0.34], [0.25, 0.39]),
         eyes: Some([0.031, 0.505]),
@@ -136,7 +171,7 @@ pub const RIGS: [Rig; 19] = [
             ..RAM
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: false,
         accent: ([145.0, 128.0, 101.0], [0.16, 0.21], [0.25, 0.31]),
         eyes: None,
@@ -152,8 +187,20 @@ pub const RIGS: [Rig; 19] = [
             wing_tuck: 0.46,
             ..FLIGHT
         }),
-        wings: Some([0.53, 0.95, 0.09]),
-        segments: None,
+        wings: Some(WingRig {
+            flutter: [0.53, 0.95, 0.09],
+            outline: &[
+                [0.062, 0.615],
+                [0.19, 0.598],
+                [0.38, 0.557],
+                [0.50, 0.562],
+                [0.50, 0.964],
+                [0.21, 0.897],
+                [0.113, 0.757],
+                [0.062, 0.685],
+            ],
+        }),
+        joints: None,
         fast: false,
         accent: ([156.0, 116.0, 82.0], [0.29, 0.72], [0.24, 0.33]),
         eyes: None,
@@ -167,7 +214,15 @@ pub const RIGS: [Rig; 19] = [
         jaw: 0.15,
         attack: Some(SPIT),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.08, 0.39], [0.17, 0.32], [0.19, 0.19], [0.12, 0.07]],
+                &[[0.10, 0.43], [0.23, 0.41], [0.33, 0.28], [0.32, 0.14]],
+                &[[0.12, 0.47], [0.26, 0.50], [0.38, 0.38], [0.37, 0.29]],
+                &[[0.15, 0.53], [0.32, 0.57], [0.40, 0.55], [0.41, 0.45]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: true,
         accent: ([128.0, 135.0, 107.0], [0.12, 0.78], [0.29, 0.27]),
         eyes: Some([0.03, 0.404]),
@@ -175,33 +230,33 @@ pub const RIGS: [Rig; 19] = [
     Rig {
         name: "Undermaw",
         legs: &[
-            [0.29, 0.28],
-            [0.41, 0.4],
-            [0.52, 0.48],
-            [0.63, 0.63],
+            [0.36, 0.24],
+            [0.43, 0.33],
+            [0.50, 0.44],
+            [0.58, 0.53],
             [0.75, 0.77],
             [0.84, 0.86],
         ],
-        hips: 0.18,
+        hips: 0.11,
         palette: [1.04, 1.00, 0.92],
         stride: 0.72,
-        jaw: 0.19,
+        jaw: 0.22,
         attack: Some(AttackRig {
             gape: 0.41,
             clamp: 0.20,
             ..COIL
         }),
         wings: None,
-        segments: Some(SegmentRig {
+        joints: Some(LegRig {
             legs: &[
-                [[0.171, 0.398], [0.226, 0.421], [0.284, 0.213]],
-                [[0.173, 0.478], [0.257, 0.512], [0.331, 0.368]],
-                [[0.168, 0.563], [0.258, 0.593], [0.345, 0.501]],
-                [[0.158, 0.659], [0.246, 0.704], [0.335, 0.631]],
-                [[0.134, 0.754], [0.233, 0.784], [0.237, 0.841]],
-                [[0.114, 0.828], [0.174, 0.857], [0.179, 0.932]],
+                &[[0.100, 0.355], [0.157, 0.380], [0.24, 0.24]],
+                &[[0.112, 0.425], [0.181, 0.455], [0.32, 0.34]],
+                &[[0.110, 0.500], [0.192, 0.530], [0.33, 0.45]],
+                &[[0.103, 0.580], [0.180, 0.620], [0.32, 0.54]],
+                &[[0.088, 0.665], [0.152, 0.693], [0.18, 0.74]],
+                &[[0.075, 0.730], [0.114, 0.755], [0.12, 0.82]],
             ],
-            body_slim: 0.14,
+            gait: Gait::Undermaw,
         }),
         fast: false,
         accent: ([151.0, 120.0, 105.0], [0.02, 0.23], [0.3, 0.31]),
@@ -221,7 +276,7 @@ pub const RIGS: [Rig; 19] = [
             ..GRAPPLE
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: true,
         accent: ([139.0, 133.0, 103.0], [0.28, 0.74], [0.23, 0.36]),
         eyes: None,
@@ -240,7 +295,14 @@ pub const RIGS: [Rig; 19] = [
             ..GRAPPLE
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.10, 0.47], [0.23, 0.55], [0.36, 0.42]],
+                &[[0.10, 0.53], [0.20, 0.64], [0.32, 0.55]],
+                &[[0.09, 0.60], [0.17, 0.71], [0.33, 0.61]],
+            ],
+            gait: Gait::Scorpion,
+        }),
         fast: true,
         accent: ([149.0, 106.0, 88.0], [0.34, 0.27], [0.24, 0.34]),
         eyes: None,
@@ -258,7 +320,7 @@ pub const RIGS: [Rig; 19] = [
             ..RAM
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: false,
         accent: ([136.0, 129.0, 117.0], [0.15, 0.78], [0.28, 0.32]),
         eyes: None,
@@ -277,7 +339,15 @@ pub const RIGS: [Rig; 19] = [
             ..GRAPPLE
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.10, 0.43], [0.24, 0.45], [0.30, 0.28], [0.18, 0.05]],
+                &[[0.11, 0.49], [0.29, 0.60], [0.42, 0.48], [0.43, 0.23]],
+                &[[0.12, 0.54], [0.22, 0.67], [0.30, 0.61]],
+                &[[0.17, 0.64], [0.26, 0.86], [0.40, 0.75], [0.44, 0.57]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: true,
         accent: ([150.0, 116.0, 99.0], [0.1, 0.77], [0.26, 0.29]),
         eyes: Some([0.033, 0.399]),
@@ -296,7 +366,7 @@ pub const RIGS: [Rig; 19] = [
             ..BITE
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: true,
         accent: ([129.0, 137.0, 123.0], [0.28, 0.61], [0.24, 0.4]),
         eyes: None,
@@ -313,8 +383,20 @@ pub const RIGS: [Rig; 19] = [
             wing_tuck: 0.96,
             ..FLIGHT
         }),
-        wings: Some([0.13, 0.57, 0.06]),
-        segments: None,
+        wings: Some(WingRig {
+            flutter: [0.13, 0.57, 0.06],
+            outline: &[
+                [0.062, 0.242],
+                [0.20, 0.174],
+                [0.36, 0.086],
+                [0.50, 0.105],
+                [0.50, 0.574],
+                [0.28, 0.542],
+                [0.145, 0.411],
+                [0.055, 0.308],
+            ],
+        }),
+        joints: None,
         fast: false,
         accent: ([126.0, 133.0, 131.0], [0.02, 0.59], [0.15, 0.54]),
         eyes: Some([0.048, 0.12]),
@@ -340,17 +422,17 @@ pub const RIGS: [Rig; 19] = [
             ..COIL
         }),
         wings: None,
-        segments: Some(SegmentRig {
+        joints: Some(LegRig {
             legs: &[
-                [[0.125, 0.414], [0.193, 0.480], [0.337, 0.290]],
-                [[0.134, 0.520], [0.191, 0.570], [0.307, 0.395]],
-                [[0.144, 0.625], [0.191, 0.661], [0.318, 0.506]],
-                [[0.144, 0.704], [0.181, 0.740], [0.303, 0.600]],
-                [[0.139, 0.778], [0.174, 0.823], [0.285, 0.702]],
-                [[0.112, 0.851], [0.153, 0.913], [0.263, 0.859]],
-                [[0.066, 0.902], [0.082, 0.946], [0.067, 0.967]],
+                &[[0.125, 0.414], [0.193, 0.480], [0.337, 0.290]],
+                &[[0.134, 0.520], [0.191, 0.570], [0.307, 0.395]],
+                &[[0.144, 0.625], [0.191, 0.661], [0.318, 0.506]],
+                &[[0.144, 0.704], [0.181, 0.740], [0.303, 0.600]],
+                &[[0.139, 0.778], [0.174, 0.823], [0.285, 0.702]],
+                &[[0.112, 0.851], [0.153, 0.913], [0.263, 0.859]],
+                &[[0.066, 0.902], [0.082, 0.946], [0.067, 0.967]],
             ],
-            body_slim: 0.,
+            gait: Gait::Gravecoil,
         }),
         fast: true,
         accent: ([132.0, 128.0, 123.0], [0.31, 0.53], [0.2, 0.58]),
@@ -370,7 +452,15 @@ pub const RIGS: [Rig; 19] = [
             ..SPIT
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.09, 0.36], [0.19, 0.31], [0.19, 0.16], [0.12, 0.06]],
+                &[[0.11, 0.42], [0.26, 0.44], [0.36, 0.25], [0.34, 0.13]],
+                &[[0.13, 0.50], [0.33, 0.55], [0.43, 0.45], [0.43, 0.30]],
+                &[[0.18, 0.64], [0.27, 0.75], [0.35, 0.74]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: false,
         accent: ([144.0, 124.0, 94.0], [0.09, 0.76], [0.27, 0.28]),
         eyes: None,
@@ -386,8 +476,20 @@ pub const RIGS: [Rig; 19] = [
             foreleg: 0.047,
             ..FLIGHT
         }),
-        wings: Some([0.39, 0.86, 0.1]),
-        segments: None,
+        wings: Some(WingRig {
+            flutter: [0.39, 0.86, 0.1],
+            outline: &[
+                [0.058, 0.594],
+                [0.15, 0.532],
+                [0.29, 0.459],
+                [0.50, 0.429],
+                [0.50, 0.912],
+                [0.26, 0.881],
+                [0.13, 0.790],
+                [0.070, 0.717],
+            ],
+        }),
+        joints: None,
         fast: false,
         accent: ([151.0, 137.0, 117.0], [0.3, 0.68], [0.22, 0.29]),
         eyes: None,
@@ -407,7 +509,15 @@ pub const RIGS: [Rig; 19] = [
             ..GRAPPLE
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.10, 0.46], [0.22, 0.44], [0.26, 0.27], [0.20, 0.12]],
+                &[[0.11, 0.50], [0.27, 0.53], [0.38, 0.30], [0.33, 0.06]],
+                &[[0.12, 0.56], [0.25, 0.62], [0.44, 0.48], [0.44, 0.31]],
+                &[[0.13, 0.61], [0.26, 0.70], [0.36, 0.76]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: false,
         accent: ([160.0, 114.0, 97.0], [0.19, 0.37], [0.26, 0.35]),
         eyes: Some([0.031, 0.43]),
@@ -426,7 +536,15 @@ pub const RIGS: [Rig; 19] = [
             ..BITE
         }),
         wings: None,
-        segments: None,
+        joints: Some(LegRig {
+            legs: &[
+                &[[0.11, 0.28], [0.25, 0.24], [0.23, 0.15]],
+                &[[0.20, 0.41], [0.32, 0.38], [0.42, 0.51]],
+                &[[0.22, 0.57], [0.31, 0.61], [0.40, 0.79]],
+                &[[0.19, 0.72], [0.23, 0.81], [0.15, 0.96]],
+            ],
+            gait: Gait::Alternating,
+        }),
         fast: true,
         accent: ([124.0, 135.0, 121.0], [0.3, 0.57], [0.25, 0.49]),
         eyes: Some([0.094, 0.225]),
@@ -444,7 +562,7 @@ pub const RIGS: [Rig; 19] = [
             ..BITE
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: true,
         accent: ([141.0, 124.0, 118.0], [0.0, 0.49], [0.15, 0.53]),
         eyes: Some([0.061, 0.197]),
@@ -463,7 +581,7 @@ pub const RIGS: [Rig; 19] = [
             ..BITE
         }),
         wings: None,
-        segments: None,
+        joints: None,
         fast: true,
         accent: ([133.0, 129.0, 100.0], [0.08, 0.74], [0.25, 0.33]),
         eyes: Some([0.055, 0.234]),

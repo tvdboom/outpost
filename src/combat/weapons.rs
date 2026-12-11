@@ -9,7 +9,33 @@ const EXTRA_SUPPLY_BY_LEVEL: [u32; MAX_GUN_LEVEL as usize] = [0, 2, 4, 7, 11];
 const ANTI_AIR_RATE_GAIN_PER_LEVEL: f32 = 0.15;
 const TURRET_RATE_GAIN_PER_LEVEL: f32 = 0.05;
 const MORTAR_SALVO_SIZES: [u8; MAX_GUN_LEVEL as usize] = [3, 4, 4, 5, 5];
-const MISSILE_SALVO_SIZES: [u8; MAX_GUN_LEVEL as usize] = [3, 4, 6, 8, 10];
+const MISSILE_SALVO_SIZES: [u8; MAX_GUN_LEVEL as usize] = [3, 4, 6, 8, MISSILE_TUBES.len() as u8];
+pub(crate) const MOUNT_WEAPON_SCALE: f32 = 0.9;
+pub(crate) const MOUNT_RECOIL_DISTANCE: f32 = 5.2;
+pub(crate) const MISSILE_LAUNCHER_SPRITE: (Vec2, Vec2) = (Vec2::new(34., 36.), Vec2::Y);
+pub(crate) const MORTAR_SPRITE: (Vec2, Vec2) = (Vec2::new(48., 50.), Vec2::ZERO);
+// Tube centers in mortar.png.
+const MORTAR_TUBES: [Vec2; 6] = [
+    Vec2::new(58., 31.),
+    Vec2::new(76., 31.),
+    Vec2::new(58., 17.),
+    Vec2::new(76., 17.),
+    Vec2::new(76., 46.),
+    Vec2::new(58., 46.),
+];
+// Tube centers in missile-launcher.png, starting near the middle and spreading outward.
+const MISSILE_TUBES: [Vec2; 10] = [
+    Vec2::new(100., 27.),
+    Vec2::new(50., 44.),
+    Vec2::new(150., 44.),
+    Vec2::new(70., 11.),
+    Vec2::new(130., 11.),
+    Vec2::new(50., 11.),
+    Vec2::new(150., 11.),
+    Vec2::new(70., 44.),
+    Vec2::new(130., 44.),
+    Vec2::new(110., 44.),
+];
 const FLAME_POWER_SAVE_CODES: [u8; 6] = [0, 1, 2, 4, 5, 6];
 const FLAME_FUEL_MULTIPLIERS: [u32; FLAME_POWER_SAVE_CODES.len()] = [0, 1, 2, 4, 6, 8];
 pub(crate) const MAX_FLAME_POWER: u8 = (FLAME_FUEL_MULTIPLIERS.len() - 1) as u8;
@@ -444,7 +470,7 @@ impl Gun {
                 95,
                 7,
                 1.40,
-                690.,
+                790.,
                 320.,
                 0.,
                 1850.,
@@ -591,6 +617,21 @@ impl Mount {
             Gun::Turret => self.target,
             _ => gun.default_target(),
         }
+    }
+
+    pub(super) fn salvo_tube(self, gun: Gun, index: usize) -> Vec2 {
+        let (pixel, image_size, (size, offset)) = match gun {
+            Gun::Mortar => (MORTAR_TUBES[index], Vec2::new(134., 142.), MORTAR_SPRITE),
+            Gun::Missile => (
+                MISSILE_TUBES[index],
+                Vec2::new(200., 170.),
+                MISSILE_LAUNCHER_SPRITE,
+            ),
+            _ => unreachable!("Only salvo weapons have multiple tubes"),
+        };
+        let mouth = (pixel / image_size - Vec2::splat(0.5)) * Vec2::new(size.x, -size.y);
+        let recoiled = (mouth + offset - Vec2::Y * MOUNT_RECOIL_DISTANCE) * MOUNT_WEAPON_SCALE;
+        self.pos + Vec2::from_angle(Vec2::Y.angle_to(self.aim)).rotate(recoiled)
     }
 
     pub(crate) fn set_anti_air_mode(&mut self, mode: AntiAirMode) {

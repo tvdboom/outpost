@@ -22,7 +22,6 @@ impl BroodMotion {
         Self::Attack,
         Self::Leap,
     ];
-
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Walk => "walk",
@@ -52,12 +51,73 @@ impl BroodMotion {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BroodDetailSheet {
+    Travel,
+    Action,
+}
+
+impl BroodDetailSheet {
+    pub(crate) const ALL: [Self; 2] = [Self::Travel, Self::Action];
+    pub(crate) const COLUMNS: u32 = 10;
+
+    pub(crate) const fn cell(kind: usize) -> u32 {
+        // Larger silhouettes in the source atlas can use more of the original detail.
+        match kind {
+            2 | 4 | 6..=14 => 256,
+            15 => 384,
+            _ => 192,
+        }
+    }
+
+    pub(crate) fn name(self, kind: usize) -> String {
+        let sequence = match self {
+            Self::Travel => "travel",
+            Self::Action => "action",
+        };
+        format!("brood-detail-{kind}-{sequence}.png")
+    }
+
+    pub(crate) fn motions(self, kind: usize, flying: bool) -> &'static [BroodMotion] {
+        use BroodMotion::*;
+        match self {
+            Self::Travel if flying => &[Fly],
+            // Ditchvault is the only brood that leaps.
+            Self::Travel if kind == 6 => &[Walk, Run, Swim, Leap],
+            Self::Travel => &[Walk, Run, Swim],
+            Self::Action => &[Emerge, Die, Attack],
+        }
+    }
+
+    pub(crate) fn offset(self, motion: BroodMotion, kind: usize, flying: bool) -> Option<usize> {
+        let mut offset = 0;
+        for &sequence in self.motions(kind, flying) {
+            if sequence == motion {
+                return Some(offset);
+            }
+            offset += sequence.frames() as usize;
+        }
+        None
+    }
+}
+
 pub(crate) const GROUND_FRAMES: u32 = BroodMotion::Emerge.frames();
 pub(crate) const GROUND_COLUMNS: u32 = 12;
+pub(crate) const GROUND_VARIANTS: usize = 3;
 pub(crate) const GROUND_WIDTH: u32 = 160;
 pub(crate) const GROUND_HEIGHT: u32 = 128;
 pub(crate) const BROOD_BREAKS_SURFACE: f32 = 0.32;
+pub(crate) const FLIGHT_WINGS_OPEN: f32 = 0.66;
+pub(crate) const FLIGHT_LIFTOFF: f32 = 0.83;
 pub(crate) const WORKER_WALK_FRAMES: usize = 16;
+
+pub(crate) fn flying_brood_rise(progress: f32) -> f32 {
+    if progress <= BROOD_BREAKS_SURFACE {
+        return progress;
+    }
+    let rise = (progress - BROOD_BREAKS_SURFACE) / (FLIGHT_WINGS_OPEN - BROOD_BREAKS_SURFACE);
+    BROOD_BREAKS_SURFACE + (1. - BROOD_BREAKS_SURFACE) * rise.min(1.)
+}
 
 pub(crate) const ATTACK_IMPACT: f32 = 0.48;
 pub(crate) const SPIT_RELEASE: f32 = 0.32;

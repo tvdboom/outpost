@@ -187,7 +187,7 @@ impl FortTarget {
                     && battle.trap(id).is_some_and(|trap| battle.can_see(trap.pos))
             }
             Self::Searchlight(tile) => {
-                battle.phase == Phase::Night
+                battle.phase != Phase::Lost
                     && battle.searchlight(tile).is_some()
                     && battle.wall_section(tile).integrity > 0.
             }
@@ -294,9 +294,6 @@ impl FortTarget {
     }
 
     fn searchlight_at(battle: &Battle, point: Vec2) -> Option<Self> {
-        if battle.phase != Phase::Night {
-            return None;
-        }
         let half_size = Searchlight::SIZE * 0.5;
         battle
             .searchlights()
@@ -361,6 +358,11 @@ mod tests {
         let [first, second] = [slots[0], slots[1]];
         assert!(battle.place_wall_equipment(WallEquipment::Searchlight, first));
         assert!(!FortTarget::WallBuild(first).accessible(&battle));
+        let light_pos = battle.searchlight(first).unwrap().position();
+        assert_eq!(
+            FortTarget::at(&battle, light_pos, false),
+            Some(FortTarget::Searchlight(first))
+        );
         assert!(battle.place_wall_equipment(WallEquipment::Searchlight, second));
         let shared_slot = battle.wall_build_position(first);
         assert_eq!(shared_slot, battle.watchtower_position(first));
@@ -371,6 +373,10 @@ mod tests {
         assert!(battle.place_wall_equipment(WallEquipment::Watchtower, first));
         assert!(!FortTarget::WallBuild(first).accessible(&battle));
         assert!(!FortTarget::WallBuild(second).accessible(&battle));
+        assert_eq!(
+            FortTarget::at(&battle, shared_slot, false),
+            Some(FortTarget::Watchtower(first))
+        );
 
         battle.start_night();
         for tile in slots {
@@ -382,9 +388,8 @@ mod tests {
         );
         assert!(!battle.sell_watchtower(first));
         assert!(battle.watchtower(first).is_some());
-        let light = battle.searchlight(first).unwrap();
         assert_eq!(
-            FortTarget::at(&battle, light.position(), false),
+            FortTarget::at(&battle, light_pos, false),
             Some(FortTarget::Searchlight(first))
         );
     }

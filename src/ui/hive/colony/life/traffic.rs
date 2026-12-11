@@ -104,7 +104,7 @@ impl Brood {
         if alpha <= 0. {
             return;
         }
-        let size = self.kind.brood().size * 0.86 * recess_scale;
+        let size = self.kind.stats(false).size * 0.86 * recess_scale;
         let unit = scale(map);
         let ground = project(map, self.ground());
         let height = if flying {
@@ -160,7 +160,7 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
             let phase = if kind.flies() {
                 time * 4.4
             } else {
-                trip.stride / (kind.brood().size * 0.43)
+                trip.stride / (kind.stats(false).size * 0.43)
             };
             Brood { kind, trip, phase }
         })

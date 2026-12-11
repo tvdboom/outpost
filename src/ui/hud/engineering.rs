@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::combat::orders::FortOrder;
 use bevy::prelude::Vec2;
 use bevy_egui::egui::{
@@ -6,7 +8,7 @@ use bevy_egui::egui::{
 
 use super::{
     DETAIL_POPOVER_WIDTH, Glyph, PurchaseBlocker, TOUCH_POPOVER_WIDTH, WALL_DANGER,
-    currency_amount, glyph, icon_button, row_surface, sell_button, within_popover,
+    currency_amount, glyph, icon_button, row_surface, searchlight, sell_button, within_popover,
 };
 use crate::{
     combat::{Battle, EngineeringBlocker, Phase, WallEquipment, WallTile, Watchtower},
@@ -18,7 +20,8 @@ use crate::{
     },
 };
 
-const TOWER_DESCRIPTION: &str = "Extends night vision and mounted weapon range. Two soldiers hold the tower while at least one patrols the fort.";
+const TOWER_DESCRIPTION: &str =
+    "Extends night vision and mounted weapon range. Two soldiers hold the tower.";
 
 pub(super) fn draw_markers(
     painter: &egui::Painter,
@@ -62,6 +65,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         let position = match target {
             FortTarget::WallBuild(tile) => battle.wall_build_position(tile),
             FortTarget::Watchtower(tile) => battle.watchtower_position(tile),
+            FortTarget::Searchlight(tile) => battle.searchlight(tile)?.position(),
             FortTarget::Trap(id) => battle.trap(id)?.pos,
             _ => return None,
         };
@@ -69,6 +73,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         Some(vp.center() + vec2(offset.x, -offset.y))
     };
     let target = match ui.selected {
+        Some(target @ FortTarget::Searchlight(_)) => Some(target),
         Some(target) if ui.touch_input => Some(target),
         None if !ui.touch_input => ui
             .hovered
@@ -90,6 +95,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
     if !ui.touch_input && !vp.contains(anchor) {
         return;
     }
+    let selected = ui.selected == Some(target);
 
     let max_width = if matches!(target, FortTarget::WallBuild(_)) {
         242.
@@ -123,7 +129,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         window_frame().inner_margin(9).show(view, |view| {
             view.set_width(width - 20.);
             match target {
-                FortTarget::Watchtower(_) | FortTarget::Trap(_) => {
+                FortTarget::Watchtower(_) | FortTarget::Searchlight(_) | FortTarget::Trap(_) => {
                     equipment_details(view, battle, ui, target);
                 }
                 FortTarget::WallBuild(tile) => {
@@ -151,7 +157,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
             }
         });
     });
-    if target.accessible(battle) && (!ui.touch_input || ui.selected.is_some()) {
+    if target.accessible(battle) && (!selected || ui.selected == Some(target)) {
         ui.engineering_popover = Some((target, result.response.rect));
     }
 }
@@ -162,13 +168,18 @@ fn equipment_details(
     ui: &mut Interface,
     target: FortTarget,
 ) {
-    let (name, art, description, refund, sale) = match target {
+    let (name, art, description, sale) = match target {
         FortTarget::Watchtower(tile) => (
             WallEquipment::Watchtower.name(),
             EngineeringArt::Tower,
-            TOWER_DESCRIPTION,
-            Watchtower::SELL_VALUE,
-            FortOrder::SellWatchtower(tile),
+            Cow::Borrowed(TOWER_DESCRIPTION),
+            Some((Watchtower::SELL_VALUE, FortOrder::SellWatchtower(tile))),
+        ),
+        FortTarget::Searchlight(_) => (
+            WallEquipment::Searchlight.name(),
+            EngineeringArt::Searchlight,
+            Cow::Owned(searchlight::description(battle)),
+            None,
         ),
         FortTarget::Trap(id) => {
             let Some(trap) = battle.trap(id) else { return };
@@ -176,32 +187,46 @@ fn equipment_details(
             (
                 kind.name(),
                 kind.into(),
-                kind.description(),
-                kind.sell_value(),
-                FortOrder::SellTrap(id),
+                Cow::Borrowed(kind.description()),
+                Some((kind.sell_value(), FortOrder::SellTrap(id))),
             )
         }
         _ => return,
     };
-    view.horizontal(|view| {
-        view.label(RichText::new(name).size(16.).strong());
-        view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-            if battle.phase == Phase::Day
-                && sell_button(view, refund, ui.touch_input)
-                && battle.issue_fort(sale)
-            {
-                ui.selected = None;
-            }
-            if ui.touch_input && icon_button(view, Glyph::Close, "Close", mobile::TAP_HEIGHT) {
-                ui.selected = None;
-            }
-        });
-    });
+    let label = view
+        .horizontal(|view| {
+            let label = view.label(RichText::new(name).size(16.).strong());
+            view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+                if battle.phase == Phase::Day
+                    && let Some((refund, order)) = sale
+                    && sell_button(view, refund, ui.touch_input)
+                    && battle.issue_fort(order)
+                {
+                    ui.selected = None;
+                }
+                if ui.selected == Some(target) {
+                    let size = if ui.touch_input {
+                        mobile::TAP_HEIGHT
+                    } else {
+                        23.
+                    };
+                    if icon_button(view, Glyph::Close, "Close", size) {
+                        ui.selected = None;
+                    }
+                }
+            });
+            label.id
+        })
+        .inner;
     view.horizontal(|view| {
         let (rect, _) = view.allocate_exact_size(vec2(40., 38.), egui::Sense::hover());
         equipment_image(view, ui, art, rect.center(), 38.);
         view.add(egui::Label::new(RichText::new(description).size(12.).color(MUTED)).wrap());
     });
+    if let FortTarget::Searchlight(tile) = target {
+        view.separator();
+        searchlight::power_controls(view, battle, Some(tile), label);
+    }
 }
 
 pub(super) fn equipment_image(
@@ -330,10 +355,7 @@ fn build_row(
     );
     let description = match equipment {
         WallEquipment::Watchtower => TOWER_DESCRIPTION.to_owned(),
-        WallEquipment::Searchlight => format!(
-            "Reveals and slows enemies. At standard power, uses 1 fuel every {:.0}s.",
-            battle.searchlight_fuel_interval(),
-        ),
+        WallEquipment::Searchlight => searchlight::description(battle),
     };
     let response = if enabled {
         response.on_hover_text(description)
@@ -460,6 +482,15 @@ fn wall_popovers_build_and_sell_at_the_targeted_slot() {
     assert!(battle.searchlight(light_tile).is_some());
     assert_eq!(battle.scrap, scrap - light.cost());
     assert!(ui.selected.is_none());
+
+    let light_pos = battle.searchlight(light_tile).unwrap().position();
+    ui.selected = FortTarget::at(&battle, light_pos, false);
+    assert_eq!(ui.selected, Some(FortTarget::Searchlight(light_tile)));
+    frame(&mut battle, &mut ui, vec![]);
+    let details = frame(&mut battle, &mut ui, vec![]);
+    assert!(details.contains_key(&searchlight::description(&battle)));
+    assert!(details.contains_key("Standard"));
+    ui.selected = None;
 
     assert!(battle.place_wall_equipment(tower, tower_tile));
     battle.start_night();

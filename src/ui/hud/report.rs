@@ -139,7 +139,9 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &mut Interface, b
     view.spacing_mut().item_spacing.x = 8.;
     view.horizontal(|view| {
         view.set_height(button_size);
-        view.heading("Weapon damage");
+        view.heading("Weapon damage").on_hover_text(
+            "Enemy health removed after armor and shields. Each hit can only count the health the target had left.",
+        );
         view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
             view.spacing_mut().item_spacing.x = 5.;
             for (average, icon, label, tooltip) in [
@@ -147,7 +149,7 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &mut Interface, b
                     true,
                     Glyph::Average,
                     "Average per weapon",
-                    "Average damage per weapon.",
+                    "Total damage divided by the number of weapons deployed at dusk.",
                 ),
                 (false, Glyph::NightReport, "Total", "Total weapon damage."),
             ] {
@@ -194,7 +196,7 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &mut Interface, b
                     view.label(weapon.source.name())
                         .on_hover_text(format!("{} deployed at dusk", weapon.count));
                     view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-                        view.label(RichText::new(damage_label(damage)).monospace());
+                        view.label(RichText::new(weapon_damage_label(damage)).monospace());
                     });
                 });
                 let (bar, _) = view
@@ -316,59 +318,105 @@ fn enemy_table(
     let column_gap = if width >= 350. { 18. } else { 12. };
     let tally_widths = [36., 60., 55.];
     let name_width = (width - tally_widths.iter().sum::<f32>() - 3. * column_gap).max(60.);
-    let tally_cell = |view: &mut egui::Ui, width, text| {
-        view.allocate_ui_with_layout(
-            vec2(width, 0.),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |view| {
-                view.set_min_width(width);
-                view.add(egui::Label::new(text).halign(egui::Align::RIGHT));
-            },
-        );
+    let tally_cell = |view: &mut egui::Ui, size, valign, text| {
+        view.allocate_ui_with_layout(size, egui::Layout::right_to_left(valign), |view| {
+            view.set_min_size(size);
+            view.add(egui::Label::new(text).extend().halign(egui::Align::RIGHT))
+        })
+        .inner
     };
+    let heading = |text| RichText::new(text).color(MUTED).size(12.);
+    let heading_height = 2.
+        * view
+            .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(12.)))
+            .ceil();
     egui::Grid::new("night-report-enemies")
         .min_col_width(0.)
         .spacing(vec2(column_gap, 8.))
         .striped(true)
         .show(view, |view| {
-            view.label(RichText::new("Enemy").color(MUTED).size(12.));
-            for (width, label) in
-                tally_widths
-                    .into_iter()
-                    .zip(["Killed", "Structure\ndamage", "Soldiers\nkilled"])
-            {
-                tally_cell(view, width, RichText::new(label).color(MUTED).size(12.));
+            let size = vec2(name_width, heading_height);
+            view.allocate_ui_with_layout(
+                size,
+                egui::Layout::left_to_right(egui::Align::TOP),
+                |view| {
+                    view.set_min_size(size);
+                    view.label(heading("Enemy"));
+                },
+            );
+            let headings = [
+                ("Killed", "Enemies of this type killed by your defenses."),
+                (
+                    "Structure\ndamage",
+                    "Damage this enemy type dealt to your defenses.",
+                ),
+                ("Soldiers\nlost", "Your soldiers killed by this enemy type."),
+            ];
+            for (width, (label, tooltip)) in tally_widths.into_iter().zip(headings) {
+                tally_cell(
+                    view,
+                    vec2(width, heading_height),
+                    egui::Align::TOP,
+                    heading(label),
+                )
+                .on_hover_text(tooltip);
             }
             view.end_row();
             for (kind, tally) in enemies {
-                view.horizontal(|view| {
-                    view.set_width(name_width);
-                    let size = egui::Vec2::splat(THUMBNAIL);
-                    if let Some(texture) = texture {
-                        view.add(
-                            egui::Image::new((texture, size))
-                                .uv(brood_portrait_uv(kind.brood_index()))
-                                .corner_radius(4),
-                        );
-                    } else {
-                        view.allocate_space(size);
-                    }
-                    view.add(egui::Label::new(kind.spec().name).wrap());
-                });
+                let name = egui::WidgetText::from(kind.spec().name).into_galley(
+                    view,
+                    Some(egui::TextWrapMode::Wrap),
+                    name_width - THUMBNAIL - view.spacing().item_spacing.x,
+                    egui::FontSelection::Default,
+                );
+                let height = name.size().y.max(THUMBNAIL);
+                let size = vec2(name_width, height);
+                view.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |view| {
+                        view.set_min_size(size);
+                        let portrait_size = egui::Vec2::splat(THUMBNAIL);
+                        if let Some(texture) = texture {
+                            view.add(
+                                egui::Image::new((texture, portrait_size))
+                                    .uv(brood_portrait_uv(kind.brood_index()))
+                                    .corner_radius(4),
+                            );
+                        } else {
+                            view.allocate_space(portrait_size);
+                        }
+                        view.label(name);
+                    },
+                );
                 let values = [
                     tally.killed.to_string(),
-                    damage_label(tally.structure_damage),
+                    structure_damage_label(tally.structure_damage),
                     tally.soldiers_killed.to_string(),
                 ];
                 for (width, value) in tally_widths.into_iter().zip(values) {
-                    tally_cell(view, width, RichText::new(value).monospace());
+                    tally_cell(
+                        view,
+                        vec2(width, height),
+                        egui::Align::Center,
+                        RichText::new(value).monospace(),
+                    );
                 }
                 view.end_row();
             }
         });
 }
 
-fn damage_label(damage: f32) -> String {
+fn weapon_damage_label(damage: f32) -> String {
+    let rounded = damage.round();
+    if damage > 0. && rounded == 0. {
+        "<1".into()
+    } else {
+        format!("{rounded:.0}")
+    }
+}
+
+fn structure_damage_label(damage: f32) -> String {
     if damage == 0. {
         "0".into()
     } else if damage < 0.05 {
@@ -564,7 +612,7 @@ fn crowded_night_tabs_scroll_horizontally_with_the_vertical_mouse_wheel() {
 
 #[cfg(test)]
 #[test]
-fn enemy_activity_shows_portraits_in_difficulty_order() {
+fn enemy_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
     use crate::combat::Kind;
     use egui::{ColorImage, Pos2, Rect, TextureOptions};
 
@@ -608,33 +656,56 @@ fn enemy_activity_shows_portraits_in_difficulty_order() {
         };
         frame();
         let output = frame();
-        let text_rect = |label| {
+        let text = |label| {
             output
                 .shapes
                 .iter()
                 .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.visual_bounding_rect())
-                    }
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text),
                     _ => None,
                 })
                 .unwrap()
         };
+        let text_rect = |label| text(label).visual_bounding_rect();
+        let header_y = text("Enemy").pos.y;
+        for header in ["Killed", "Structure\ndamage", "Soldiers\nlost"] {
+            assert!((header_y - text(header).pos.y).abs() <= 1.);
+        }
         assert!(text_rect("Grit gnawer").bottom() < text_rect("Crown tarantula").top());
-        assert!(viewport.contains_rect(text_rect("Soldiers\nkilled")));
+        assert!(viewport.contains_rect(text_rect("Soldiers\nlost")));
         for (short, long) in [("1", "111"), ("9.5", "999.5"), ("7", "77")] {
             assert!((text_rect(short).right() - text_rect(long).right()).abs() <= 1.);
         }
         for (left, right) in [("111", "999.5"), ("999.5", "77")] {
             assert!(text_rect(right).left() - text_rect(left).right() >= 12.);
         }
-        assert!(
-            ctx.tessellate(output.shapes, output.pixels_per_point)
-                .iter()
-                .any(
-                    |item| matches!(&item.primitive, egui::epaint::Primitive::Mesh(mesh)
-                if mesh.texture_id == atlas.id() && !mesh.is_empty())
-                )
-        );
+        let stripe_color = ctx.global_style().visuals.faint_bg_color;
+        let stripe = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == stripe_color => Some(rect.rect),
+                _ => None,
+            })
+            .unwrap();
+        let row_y = stripe.center().y;
+        for label in ["Grit gnawer", "1", "9.5", "7"] {
+            let label = text(label);
+            assert!((label.pos.y + label.galley.size().y / 2. - row_y).abs() <= 1.);
+        }
+        assert!(output.shapes.iter().any(
+            |clipped| matches!(&clipped.shape, egui::Shape::Rect(rect)
+            if rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == atlas.id())
+                && (rect.rect.center().y - row_y).abs() <= 1.)
+        ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn weapon_damage_uses_whole_numbers_without_hiding_small_hits() {
+    assert_eq!(weapon_damage_label(20_284.5), "20285");
+    assert_eq!(weapon_damage_label(210.6), "211");
+    assert_eq!(weapon_damage_label(0.25), "<1");
+    assert_eq!(weapon_damage_label(0.), "0");
 }

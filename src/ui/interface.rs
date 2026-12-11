@@ -12,7 +12,7 @@ use bevy_kira_audio::{Audio, AudioInstance};
 use crate::utils::math::smoothstep;
 use crate::{
     Screen,
-    combat::{Battle, Gun, Job, Kind, Phase, Resupply, Sound, TrapKind, WallTile},
+    combat::{Battle, Gun, Job, Kind, Phase, Resupply, Sound, TrapKind},
     hive::{Evolution, Side},
     outposts::{
         expeditions::{ExpeditionMovement, ExpeditionReturn, Route},
@@ -105,7 +105,6 @@ pub struct Interface {
     pub hovered: Option<FortTarget>,
     pub(crate) mount_popover: Option<(usize, Rect)>,
     pub(crate) engineering_popover: Option<(FortTarget, Rect)>,
-    pub(crate) searchlight_popover: Option<(WallTile, Rect)>,
     pub(crate) antenna_popover: Option<Rect>,
     pub(crate) repair_popover: Option<(crate::outposts::fort::RepairTarget, Rect)>,
     pub hovered_enemy: Option<u64>,
@@ -287,7 +286,6 @@ impl Default for Interface {
             hovered: None,
             mount_popover: None,
             engineering_popover: None,
-            searchlight_popover: None,
             antenna_popover: None,
             repair_popover: None,
             hovered_enemy: None,
@@ -671,7 +669,6 @@ impl Interface {
             self.engineering_popover = None;
             self.antenna_popover = None;
             self.repair_popover = None;
-            self.searchlight_popover = None;
             self.clear_touch_inspection();
             self.placement = None;
             self.placement_preview = None;
@@ -714,7 +711,6 @@ pub fn load_field(
     ui.engineering_popover = None;
     ui.antenna_popover = None;
     ui.repair_popover = None;
-    ui.searchlight_popover = None;
     ui.hovered_enemy = None;
     ui.enemy_overview_open = false;
     ui.night_report_open = false;
@@ -796,7 +792,6 @@ pub fn advance_presentation(
             ui.hovered = None;
             ui.mount_popover = None;
             ui.engineering_popover = None;
-            ui.searchlight_popover = None;
             ui.hovered_enemy = None;
             ui.enemy_overview_open = false;
             ui.night_report_open = false;
@@ -1207,10 +1202,14 @@ fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
         (Some(trap), Some(point)) => battle.can_place_trap(trap, point),
         (Some(_), None) => false,
         (None, _) => match ui.hovered.filter(|target| target.accessible(battle)) {
-            Some(FortTarget::Site(_) | FortTarget::Antenna | FortTarget::Repair(_)) => true,
+            Some(
+                FortTarget::Site(_)
+                | FortTarget::Antenna
+                | FortTarget::Repair(_)
+                | FortTarget::Searchlight(_),
+            ) => true,
             Some(
                 FortTarget::Mount(_)
-                | FortTarget::Searchlight(_)
                 | FortTarget::WallBuild(_)
                 | FortTarget::Watchtower(_)
                 | FortTarget::Trap(_),

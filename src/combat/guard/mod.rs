@@ -298,7 +298,6 @@ impl Enemy {
         &mut self,
         guards: &mut [Guard],
         dt: f32,
-        power: f32,
         night_history: &mut NightHistory,
     ) -> bool {
         let tile = WallTile::at_position(self.approach * FORT);
@@ -328,7 +327,7 @@ impl Enemy {
             let impact = interval * ATTACK_IMPACT;
             let time = attacking.unwrap_or(0.);
             if time < impact && time + dt >= impact {
-                guard.health = (guard.health - self.strike_damage(power)).max(0.);
+                guard.health = (guard.health - self.strike_damage()).max(0.);
                 night_history.soldier_kills(self.spawn_night, self.kind, u32::from(!guard.alive()));
             }
             self.state = EnemyState::Assault {
@@ -352,7 +351,6 @@ impl Enemy {
         yard: &Yard,
         dt: f32,
         speed: f32,
-        power: f32,
         night_history: &mut NightHistory,
     ) -> Option<Vec2> {
         let EnemyState::Assault { tile, attack } = self.state else {
@@ -377,7 +375,7 @@ impl Enemy {
             let impact = interval * ATTACK_IMPACT;
             let time = attack.unwrap_or(0.);
             if time < impact && time + dt >= impact {
-                guard.health = (guard.health - self.strike_damage(power)).max(0.);
+                guard.health = (guard.health - self.strike_damage()).max(0.);
                 night_history.soldier_kills(self.spawn_night, self.kind, u32::from(!guard.alive()));
             }
             self.state = EnemyState::Assault {
@@ -1300,9 +1298,9 @@ mod tests {
                 1
             );
         }
-        for index in 2..4 {
+        for (index, initial_guard) in start[..4].iter().enumerate().skip(2) {
             assert!(battle.guard_on_watchtower(index));
-            assert_eq!(battle.guards[index].pos, start[index].pos);
+            assert_eq!(battle.guards[index].pos, initial_guard.pos);
         }
     }
 

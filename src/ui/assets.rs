@@ -8,7 +8,7 @@ use bevy::{
 use bevy_kira_audio::AudioSource;
 
 use crate::{
-    combat::{Construction, EnemyMovement, Gun, Material, TrapKind, WallEquipment},
+    combat::{Construction, EnemyMovement, FenceTier, Gun, Material, TrapKind, WallEquipment},
     hive::{Evolution, Side, WorkerRole, animation::BroodMotion},
     outposts::{expeditions::Route, fort::Site, research::Research},
 };
@@ -209,6 +209,8 @@ pub(crate) enum EngineeringArt {
     MetalWall,
     StoneWall,
     OuterFence,
+    TallFence,
+    ReinforcedFence,
     WaterMoat,
     MetalBarrier,
     Gate,
@@ -223,6 +225,16 @@ impl From<TrapKind> for EngineeringArt {
             TrapKind::Pit => Self::Pit,
             TrapKind::Fire => Self::Fire,
             TrapKind::Shock => Self::Shock,
+        }
+    }
+}
+
+impl From<FenceTier> for EngineeringArt {
+    fn from(tier: FenceTier) -> Self {
+        match tier {
+            FenceTier::Simple => Self::OuterFence,
+            FenceTier::Tall => Self::TallFence,
+            FenceTier::Reinforced => Self::ReinforcedFence,
         }
     }
 }
@@ -247,6 +259,8 @@ impl EngineeringArt {
         Self::MetalWall,
         Self::StoneWall,
         Self::OuterFence,
+        Self::TallFence,
+        Self::ReinforcedFence,
         Self::WaterMoat,
         Self::MetalBarrier,
         Self::Gate,
@@ -272,7 +286,9 @@ impl EngineeringArt {
             Self::MetalWall => &art.perimeter_cards[2],
             Self::StoneWall => &art.perimeter_cards[3],
             Self::OuterFence => &art.perimeter_cards[4],
-            Self::WaterMoat => &art.perimeter_cards[5],
+            Self::TallFence => &art.perimeter_cards[5],
+            Self::ReinforcedFence => &art.perimeter_cards[6],
+            Self::WaterMoat => &art.perimeter_cards[7],
             Self::Gate => &art.gate,
         }
     }
@@ -289,7 +305,7 @@ pub struct Art {
     pub stone: Handle<Image>,
     pub metal: Handle<Image>,
     pub fence: Handle<Image>,
-    perimeter_cards: [Handle<Image>; 6],
+    perimeter_cards: [Handle<Image>; 8],
     pub post: Handle<Image>,
     pub stone_post: Handle<Image>,
     pub metal_post: Handle<Image>,
@@ -562,6 +578,8 @@ impl Art {
                 image!("art/engineering/metal-wall.jpg"),
                 image!("art/engineering/stone-wall.jpg"),
                 image!("art/engineering/fence.jpg"),
+                image!("art/engineering/tall-fence.jpg"),
+                image!("art/engineering/reinforced-fence.jpg"),
                 image!("art/engineering/moat.jpg"),
             ],
             post: image!("art/post.png"),

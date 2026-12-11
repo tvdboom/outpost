@@ -339,7 +339,7 @@ pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         }
     } else if battle.phase == Phase::Night && active {
         if ui.enemy_overview_open {
-            crate::ui::hud::draw_brood_overview(ctx, vp, battle, ui);
+            crate::ui::hud::draw_brood_overview(ctx, vp, ui);
         } else {
             night_orders(ctx, battle);
             if !ctx.is_pointer_over_egui() {
@@ -530,7 +530,7 @@ fn hatchery_controls(
         "{planned} / {} daily brood slots  ·  {biomass} Biomass at dusk",
         hive.capacity()
     ));
-    view.small("Set daily hatches and their approaches. Groups use one slot and emerge together.");
+    view.small("Set daily hatches and their approaches. A group uses one slot and may split into smaller clusters.");
     if wave.len() < planned {
         view.colored_label(
             Color32::LIGHT_RED,
@@ -577,15 +577,12 @@ fn hatchery_controls(
                         return;
                     }
                     let boss = kind == Kind::CrownTarantula;
-                    let health = battle.enemy_max_health(kind, boss) * adaptations.health(kind);
-                    let damage = kind.spec().damage
-                        * battle.enemy_attack_power()
-                        * adaptations.damage(kind)
-                        * if boss { 1.55 } else { 1. };
+                    let health = kind.starting_health(boss, level, adaptations);
+                    let damage = kind.stats(boss).damage * adaptations.damage(kind);
                     let current = mutation_power(level);
                     view.small(format!(
                         "{:.1} HP  ·  {:.1} damage per hit  ·  {:.1} m/s",
-                        health * current,
+                        health,
                         damage * current,
                         crate::combat::world_to_meters(brood.speed * adaptations.speed(kind)),
                     ));

@@ -10,11 +10,12 @@ use image::{Rgba, RgbaImage, imageops};
 use super::{
     Options, Result,
     animation::{
-        ATTACK_IMPACT, AttackPhase, BROOD_BREAKS_SURFACE, BroodMotion as Motion, SPIT_RELEASE,
+        ATTACK_IMPACT, AttackPhase, BROOD_BREAKS_SURFACE, BroodDetailSheet, BroodMotion as Motion,
+        FLIGHT_LIFTOFF, FLIGHT_WINGS_OPEN, SPIT_RELEASE, flying_brood_rise,
     },
     legs::Articulation,
     pixels::{FloatImage, ease, ellipse, polygon, sample, sprite},
-    rigs::{AttackRig, RIGS, Rig},
+    rigs::{AttackRig, Gait, RIGS, Rig},
     update,
 };
 
@@ -42,11 +43,7 @@ pub fn build(art: &Path, options: &Options) -> Result<bool> {
     let articulated: Vec<_> = tiles
         .iter()
         .zip(&RIGS)
-        .map(|(tile, rig)| {
-            rig.segments
-                .as_ref()
-                .map(|rig| Articulation::new(tile, rig))
-        })
+        .map(|(tile, rig)| rig.joints.as_ref().map(|rig| Articulation::new(tile, rig)))
         .collect();
     let rows = RIGS.len() as u32;
     let mut portraits = RgbaImage::new(
@@ -72,33 +69,17 @@ pub fn build(art: &Path, options: &Options) -> Result<bool> {
         let columns = motion.columns();
         let mut sheet = RgbaImage::new(columns * CELL, (rows * frames).div_ceil(columns) * CELL);
         for (row, (tile, rig)) in tiles.iter().zip(&RIGS).enumerate() {
-            let articulated = articulated[row].as_ref();
-            let parts = if motion == Motion::Die {
-                death_parts(tile, rig)
-            } else {
-                Vec::new()
-            };
-            let rest = (motion == Motion::Emerge).then(|| {
-                let travel = if rig.wings.is_some() {
-                    Motion::Fly
-                } else if rig.fast {
-                    Motion::Run
-                } else {
-                    Motion::Walk
-                };
-                motion_frame(tile, rig, articulated, travel, 0)
-            });
-            for frame in 0..frames {
-                let cel = match motion {
-                    Motion::Emerge => {
-                        emerging_brood(tile, rig, articulated, frame, rest.as_ref().unwrap())
-                    }
-                    Motion::Die => death_frame(tile, rig, &parts, frame),
-                    _ => motion_frame(tile, rig, articulated, motion, frame),
-                };
-                let (x, y) = cell(motion, row as u32, frame);
-                imageops::replace(&mut sheet, &cel, i64::from(x), i64::from(y));
-            }
+            render_sequence(
+                tile,
+                rig,
+                articulated[row].as_ref(),
+                motion,
+                CELL,
+                |frame, cel| {
+                    let (x, y) = cell(motion, row as u32, frame);
+                    imageops::replace(&mut sheet, &cel, i64::from(x), i64::from(y));
+                },
+            );
         }
         let path = art.join(format!("brood-{}.png", motion.name()));
         current = update(&sheet, &path, options)? && current;
@@ -106,6 +87,33 @@ pub fn build(art: &Path, options: &Options) -> Result<bool> {
             review(directory, motion, &sheet, &mut index)?;
         }
         println!("{}: {rows} sequences, {frames} cels each", motion.name());
+    }
+    for (row, rig) in RIGS.iter().enumerate() {
+        let size = BroodDetailSheet::cell(row);
+        let flying = rig.wings.is_some();
+        for layout in BroodDetailSheet::ALL {
+            let motions = layout.motions(row, flying);
+            let frames: u32 = motions.iter().map(|motion| motion.frames()).sum();
+            let columns = BroodDetailSheet::COLUMNS;
+            let mut sheet = RgbaImage::new(columns * size, frames.div_ceil(columns) * size);
+            for &motion in motions {
+                let offset = layout.offset(motion, row, flying).unwrap() as u32;
+                render_sequence(
+                    &tiles[row],
+                    rig,
+                    articulated[row].as_ref(),
+                    motion,
+                    size,
+                    |frame, cel| {
+                        let index = offset + frame;
+                        let x = index % columns * size;
+                        let y = index / columns * size;
+                        imageops::replace(&mut sheet, &cel, i64::from(x), i64::from(y));
+                    },
+                );
+            }
+            current = update(&sheet, &art.join(layout.name(row)), options)? && current;
+        }
     }
     if let Some(directory) = &options.review {
         fs::write(
@@ -118,6 +126,57 @@ pub fn build(art: &Path, options: &Options) -> Result<bool> {
         )?;
     }
     Ok(current)
+}
+
+fn render_sequence(
+    tile: &FloatImage,
+    rig: &Rig,
+    articulation: Option<&Articulation>,
+    motion: Motion,
+    size: u32,
+    mut write: impl FnMut(u32, RgbaImage),
+) {
+    let parts = if motion == Motion::Die {
+        death_parts(tile, rig, size)
+    } else {
+        Vec::new()
+    };
+    let wing_layers = if motion == Motion::Emerge {
+        rig.wings
+            .as_ref()
+            .map(|wings| WingLayers::new(tile, wings.outline))
+    } else {
+        None
+    };
+    let rest = (motion == Motion::Emerge).then(|| {
+        let travel = if rig.wings.is_some() {
+            Motion::Fly
+        } else if rig.fast {
+            Motion::Run
+        } else {
+            Motion::Walk
+        };
+        let tile = wing_layers.as_ref().map_or(tile, |layers| &layers.body);
+        motion_frame(tile, rig, articulation, travel, 0, size)
+    });
+    for frame in 0..motion.frames() {
+        let cel = match motion {
+            Motion::Emerge => {
+                let progress = frame as f32 / (motion.frames() - 1) as f32;
+                let rest = rest.as_ref().unwrap();
+                match (&wing_layers, articulation) {
+                    (Some(layers), _) => flying_emergence(tile, rig, layers, progress, rest),
+                    (None, Some(legs)) if legs.gait.ripples() => {
+                        crawling_emergence(legs, rig.fast, progress, rest)
+                    }
+                    (None, _) => rising_brood(tile, rig, progress, rest),
+                }
+            }
+            Motion::Die => death_frame(tile, rig, &parts, frame, size),
+            _ => motion_frame(tile, rig, articulation, motion, frame, size),
+        };
+        write(frame, cel);
+    }
 }
 
 fn luma(rgb: [f32; 3]) -> f32 {
@@ -168,24 +227,41 @@ fn source_tile(atlas: &RgbaImage, row: u32, rig: &Rig) -> FloatImage {
         };
         Rgba([shade(0), shade(1), shade(2), alpha])
     });
-    let slim = rig.segments.as_ref().map_or(0., |rig| rig.body_slim);
-    if slim == 0. {
+    if !rig
+        .joints
+        .as_ref()
+        .is_some_and(|rig| rig.gait == Gait::Undermaw)
+    {
         return tile;
     }
+    // Narrow the carapace and compress the head around the teeth. Keep more
+    // of the reach at the feet so the shrunken body still has a broad stance.
     FloatImage::from_fn(width, height, |x, y| {
         let reach = (x as f32 + 0.5) / width as f32 - 0.5;
-        let taper = 1. - ease((reach.abs() - 0.19) / 0.18);
-        let x = 0.5 + reach * (1. + slim * taper);
-        Rgba(sample(&tile, x, (y as f32 + 0.5) / height as f32))
+        let y = (y as f32 + 0.5) / height as f32;
+        let source_y = 0.38 + (y - 0.34) * if y < 0.34 { 1.84 } else { 1.14 };
+        let head = 1. - ease((source_y - 0.29) / 0.19);
+        let scale = 0.64 - 0.17 * head;
+        let body_edge = 0.21 * scale;
+        let original_reach = if reach.abs() <= body_edge {
+            reach.abs() / scale
+        } else {
+            0.21 + (reach.abs() - body_edge) * (0.35 - 0.21) / (0.32 - body_edge)
+        };
+        Rgba(sample(
+            &tile,
+            0.5 + original_reach.copysign(reach),
+            source_y,
+        ))
     })
 }
 
-fn coordinate(pixel: u32) -> f32 {
-    pixel as f32 / CELL as f32 * 1.40 - 0.20
+fn coordinate(pixel: u32, size: u32) -> f32 {
+    pixel as f32 / size as f32 * 1.40 - 0.20
 }
 
-fn pixel(value: f32) -> f32 {
-    ((value + 0.20) * CELL as f32 / 1.40).round()
+fn pixel(value: f32, size: u32) -> f32 {
+    ((value + 0.20) * size as f32 / 1.40).round()
 }
 
 fn legs(rig: &Rig, x: f32, y: f32, phase: f32, sweep: f32, lift: f32) -> (f32, f32) {
@@ -195,7 +271,7 @@ fn legs(rig: &Rig, x: f32, y: f32, phase: f32, sweep: f32, lift: f32) -> (f32, f
     if extension == 0. || sweep + lift == 0. {
         return (x, y);
     }
-    let (band, delay) = if rig.segments.is_some() {
+    let (band, delay) = if rig.burrows() {
         (0.035, 1.12)
     } else {
         (0.066, PI)
@@ -215,9 +291,10 @@ fn legs(rig: &Rig, x: f32, y: f32, phase: f32, sweep: f32, lift: f32) -> (f32, f
 }
 
 fn wings(rig: &Rig, x: f32, y: f32, phase: f32, strength: f32) -> (f32, f32) {
-    let Some([fore, aft, root]) = rig.wings else {
+    let Some(wings) = &rig.wings else {
         return (x, y);
     };
+    let [fore, aft, root] = wings.flutter;
     let blade =
         ease(((x - 0.5).abs() - root) / 0.12) * ease((y - fore) / 0.08) * ease((aft - y) / 0.08);
     (
@@ -248,6 +325,7 @@ fn attack_frame(
     articulation: Option<&Articulation>,
     attack: AttackRig,
     progress: f32,
+    size: u32,
 ) -> RgbaImage {
     let release = if attack.spit {
         SPIT_RELEASE
@@ -271,10 +349,10 @@ fn attack_frame(
             0.035 * load + 0.021 * recoil,
         )
     });
-    RgbaImage::from_fn(CELL, CELL, |col, row| {
-        let (mut x, mut y) = (coordinate(col), coordinate(row));
-        if let Some(hinge) = rig.wings {
-            (x, y) = attack_wings(hinge, x, y, beat, wing_tuck);
+    RgbaImage::from_fn(size, size, |col, row| {
+        let (mut x, mut y) = (coordinate(col, size), coordinate(row, size));
+        if let Some(wings) = &rig.wings {
+            (x, y) = attack_wings(wings.flutter, x, y, beat, wing_tuck);
         }
 
         let side = (x - 0.5).signum();
@@ -298,7 +376,7 @@ fn attack_frame(
     })
 }
 
-fn bark_ripper_bite(tile: &FloatImage, rig: &Rig, progress: f32) -> RgbaImage {
+fn bark_ripper_bite(tile: &FloatImage, rig: &Rig, progress: f32, size: u32) -> RgbaImage {
     let jaw_keys = [(0., 0.), (0.34, 1.), (0.48, -0.64), (0.62, -0.20), (1., 0.)];
     let open_jaw = jaw_keys
         .windows(2)
@@ -307,8 +385,8 @@ fn bark_ripper_bite(tile: &FloatImage, rig: &Rig, progress: f32) -> RgbaImage {
             (progress <= b).then(|| v + (w - v) * (progress - a) / (b - a))
         })
         .unwrap_or(0.);
-    RgbaImage::from_fn(CELL, CELL, |col, row| {
-        let (mut x, mut y) = (coordinate(col), coordinate(row));
+    RgbaImage::from_fn(size, size, |col, row| {
+        let (mut x, mut y) = (coordinate(col, size), coordinate(row, size));
         let bite = (-((y - rig.jaw) / 0.26).powi(2)).exp();
         let spread = ease((x - 0.5).abs() / 0.18);
         x -= (x - 0.5) * bite * (spread + 0.25) * open_jaw * 0.28;
@@ -331,18 +409,37 @@ fn motion_frame(
     articulation: Option<&Articulation>,
     motion: Motion,
     frame: u32,
+    size: u32,
 ) -> RgbaImage {
     let cycle = frame as f32 / motion.frames() as f32 * TAU;
     let progress = frame as f32 / (motion.frames() - 1) as f32;
     if motion == Motion::Attack {
+        let articulation = articulation.filter(|legs| legs.gait.ripples());
         return match rig.attack {
-            Some(attack) => attack_frame(tile, rig, articulation, attack, progress),
-            None => bark_ripper_bite(tile, rig, progress),
+            Some(attack) => attack_frame(tile, rig, articulation, attack, progress, size),
+            None => bark_ripper_bite(tile, rig, progress, size),
         };
+    }
+    if matches!(motion, Motion::Walk | Motion::Run | Motion::Swim)
+        && let Some(legs) = articulation
+    {
+        let (stride, lift) = step_extent(motion, legs.gait);
+        let posed = legs.stepping(cycle, stride, lift, 1.2);
+        return RgbaImage::from_fn(size, size, |col, row| {
+            let (mut x, mut y) = (coordinate(col, size), coordinate(row, size));
+            if motion == Motion::Swim {
+                x -= 0.028 * (cycle - y * 5.2).sin();
+                y += 0.010 * (cycle * 2.).cos();
+            } else if legs.gait.ripples() {
+                x -= crawl_sway(cycle, y);
+            } else {
+                x -= 0.010 * cycle.sin();
+            }
+            sprite(posed.sample(x, y), 1.)
+        });
     }
     let tuck = (progress * PI).sin();
     let (phase, sweep, lift) = match motion {
-        Motion::Walk if articulation.is_some() => (cycle, 0.096, 0.062),
         Motion::Walk => (cycle, 0.063, 0.040),
         Motion::Run => (cycle, 0.100, 0.061),
         Motion::Fly => (cycle, 0.024, 0.061),
@@ -353,12 +450,11 @@ fn motion_frame(
         }
     };
     let (sweep, lift) = (sweep * rig.stride, lift * rig.stride);
-    let posed = articulation.map(|rig| rig.pose(phase, sweep, lift));
-    RgbaImage::from_fn(CELL, CELL, |col, row| {
-        let (mut x, mut y) = (coordinate(col), coordinate(row));
-        if posed.is_some() && matches!(motion, Motion::Walk | Motion::Run) {
-            x -= 0.018 * (cycle - y * 7.).sin() * (y.clamp(0., 1.) * PI).sin();
-        }
+    let posed = articulation
+        .filter(|legs| legs.gait.ripples())
+        .map(|rig| rig.pose(phase, sweep, lift));
+    RgbaImage::from_fn(size, size, |col, row| {
+        let (mut x, mut y) = (coordinate(col, size), coordinate(row, size));
         match motion {
             Motion::Walk => y -= 0.009 * (cycle * 2.).sin(),
             Motion::Run => {
@@ -388,6 +484,24 @@ fn motion_frame(
     })
 }
 
+fn step_extent(motion: Motion, gait: Gait) -> (f32, f32) {
+    if motion == Motion::Swim {
+        return (0.068, 0.083);
+    }
+    match (gait, motion) {
+        (Gait::Undermaw, Motion::Run) => (0.097, 0.067),
+        (Gait::Undermaw, _) => (0.085, 0.055),
+        (Gait::Gravecoil, Motion::Run) => (0.105, 0.058),
+        (Gait::Gravecoil, _) => (0.096, 0.043),
+        (_, Motion::Run) => (0.096, 0.055),
+        _ => (0.082, 0.046),
+    }
+}
+
+fn crawl_sway(phase: f32, y: f32) -> f32 {
+    0.024 * (phase - (y - 0.42) * 9.).sin() * ease((y - 0.28) / 0.37)
+}
+
 fn sample_pose(
     tile: &FloatImage,
     rig: &Rig,
@@ -404,24 +518,146 @@ fn sample_pose(
     }
 }
 
-fn emerging_brood(
+struct WingLayers {
+    body: FloatImage,
+    blades: FloatImage,
+}
+
+impl WingLayers {
+    fn new(tile: &FloatImage, outline: &[[f32; 2]]) -> Self {
+        let (width, height) = tile.dimensions();
+        let mut mask = RgbaImage::new(width, height);
+        for side in [-1., 1.] {
+            let points: Vec<_> = outline
+                .iter()
+                .map(|&[reach, y]| {
+                    [
+                        (0.5 + side * reach) * width as f32 - 0.5,
+                        y * height as f32 - 0.5,
+                    ]
+                })
+                .collect();
+            polygon(&mut mask, &points, Rgba([255; 4]));
+        }
+        let layer = |wing| {
+            FloatImage::from_fn(width, height, |x, y| {
+                if (mask.get_pixel(x, y).0[3] != 0) == wing {
+                    *tile.get_pixel(x, y)
+                } else {
+                    Rgba([0.; 4])
+                }
+            })
+        };
+        Self {
+            body: layer(false),
+            blades: layer(true),
+        }
+    }
+
+    fn unfold(&self, rig: &Rig, spread: f32, size: u32) -> RgbaImage {
+        let span = 0.12 + 0.88 * spread;
+        let sweep = 0.27 * (1. - spread);
+        let opacity = ease(spread / 0.23);
+        RgbaImage::from_fn(size, size, |col, row| {
+            // End on the same pose as the first flight cel.
+            let (x, y) = wings(rig, coordinate(col, size), coordinate(row, size), 0., 1.35);
+            let (x, y) = legs(
+                rig,
+                x,
+                y - 0.021,
+                0.,
+                0.024 * rig.stride,
+                0.061 * rig.stride,
+            );
+            let body = sample(&self.body, x, y);
+            let reach = (x - 0.5) / span;
+            let blade = sample(&self.blades, 0.5 + reach, y - sweep * reach.abs());
+            sprite(
+                std::array::from_fn(|i| body[i] + blade[i] * opacity * (1. - body[3])),
+                1.,
+            )
+        })
+    }
+}
+
+fn flying_emergence(
     tile: &FloatImage,
     rig: &Rig,
-    articulation: Option<&Articulation>,
-    frame: u32,
+    layers: &WingLayers,
+    progress: f32,
     rest: &RgbaImage,
 ) -> RgbaImage {
-    let last = Motion::Emerge.frames() - 1;
-    if frame == last {
+    if progress <= FLIGHT_WINGS_OPEN {
+        return rising_brood(&layers.body, rig, flying_brood_rise(progress), rest);
+    }
+    if progress < FLIGHT_LIFTOFF {
+        let spread = ease((progress - FLIGHT_WINGS_OPEN) / (FLIGHT_LIFTOFF - FLIGHT_WINGS_OPEN));
+        return layers.unfold(rig, spread, rest.width());
+    }
+    let takeoff = (progress - FLIGHT_LIFTOFF) / (1. - FLIGHT_LIFTOFF);
+    let frame = (takeoff * Motion::Fly.frames() as f32).round() as u32 % Motion::Fly.frames();
+    motion_frame(tile, rig, None, Motion::Fly, frame, rest.width())
+}
+
+fn crawling_emergence(
+    legs: &Articulation,
+    running: bool,
+    progress: f32,
+    rest: &RgbaImage,
+) -> RgbaImage {
+    let size = rest.width();
+    if progress <= BROOD_BREAKS_SURFACE {
+        return RgbaImage::new(size, size);
+    }
+    if progress >= 1. {
         return rest.clone();
     }
-    let progress = frame as f32 / last as f32;
+    let stage = |start, end| ease((progress - start) / (end - start));
+    let probe = stage(BROOD_BREAKS_SURFACE, 0.50);
+    let brace = stage(0.44, 0.61);
+    let pull = stage(0.55, 0.84);
+    let tail = stage(0.72, 0.99);
+    let phase = TAU * (-1.20 + 0.20 * brace + 0.72 * pull + 0.28 * tail);
+    let travel_motion = if running { Motion::Run } else { Motion::Walk };
+    let (stride, lift) = step_extent(travel_motion, legs.gait);
+    let exposed = 0.10 + 0.27 * probe + 0.18 * brace + 0.36 * pull + 0.29 * tail;
+    let posed = legs.stepping(phase, stride, lift, exposed);
+    let head_inset = if legs.gait == Gait::Undermaw {
+        0.11
+    } else {
+        0.
+    };
+    let travel =
+        0.68 - head_inset * (1. - probe) - 0.17 * probe - 0.09 * brace - 0.34 * pull - 0.08 * tail;
+    let length = 0.79 + 0.21 * tail;
+    let width = 0.68 + 0.17 * brace + 0.15 * pull;
+    let roll = 0.036 * (PI * pull).sin();
+    let lip = 0.69 + 0.39 * tail;
+    RgbaImage::from_fn(size, size, |col, row| {
+        let (cx, cy) = (coordinate(col, size), coordinate(row, size));
+        let y = (cy - travel) / length;
+        let x = 0.5 + (cx - 0.5) / width - crawl_sway(phase, y) - roll * (y * 9. - phase).sin();
+        let depth = lip - cy - 0.10 * (cx - 0.5).powi(2);
+        let opacity = ease((depth + 0.012) / 0.043) * stage(BROOD_BREAKS_SURFACE, 0.43);
+        let mut color = posed.sample(x, y);
+        for channel in &mut color[..3] {
+            *channel *= 0.70 + 0.30 * ease(depth / 0.085);
+        }
+        sprite(color, opacity)
+    })
+}
+
+fn rising_brood(tile: &FloatImage, rig: &Rig, progress: f32, rest: &RgbaImage) -> RgbaImage {
+    let size = rest.width();
+    if progress >= 1. {
+        return rest.clone();
+    }
     if progress <= BROOD_BREAKS_SURFACE {
-        return RgbaImage::new(CELL, CELL);
+        return RgbaImage::new(size, size);
     }
     let probe = ease((progress - BROOD_BREAKS_SURFACE) / 0.22);
     let brace = ease((progress - 0.45) / 0.13);
-    let pull = ease((progress - 0.50) / if articulation.is_some() { 0.47 } else { 0.39 });
+    let pull = ease((progress - 0.50) / 0.39);
     let clear = ease((progress - 0.69) / 0.31);
     let travel = 0.53 - 0.21 * probe + 0.030 * brace - 0.33 * pull - 0.02 * clear;
     let strain = (pull * PI).sin();
@@ -430,16 +666,11 @@ fn emerging_brood(
     let phase = (progress - BROOD_BREAKS_SURFACE) * TAU * 2.4;
     let sweep = (0.05 + 0.12 * strain) * (1. - clear);
     let lift = (0.06 + 0.10 * strain) * (1. - clear);
-    let posed = articulation.map(|rig| rig.pose(phase, sweep, lift));
-    RgbaImage::from_fn(CELL, CELL, |col, row| {
-        let (cx, cy) = (coordinate(col), coordinate(row));
-        let mut y = (cy - travel - 0.45) / (1. - 0.24 * (1. - clear)) + 0.45;
+    RgbaImage::from_fn(size, size, |col, row| {
+        let (cx, cy) = (coordinate(col, size), coordinate(row, size));
+        let y = (cy - travel - 0.45) / (1. - 0.24 * (1. - clear)) + 0.45;
         let mut x = 0.5 + (cx - 0.5) * (1. + 0.58 * (1. - pull) + 0.10 * (1. - clear));
         x -= 0.035 * (progress * TAU * 1.6).sin() * (1. - clear) * (1. + strain);
-        if articulation.is_some() {
-            x -= 0.082 * (y * 7. - pull * TAU).sin() * strain * ease((y - 0.43) / 0.39);
-        }
-        (x, y) = wings(rig, x, y, progress * TAU * 3., 1.8 * (1. - clear));
         // The narrow opening occludes the body and legs until they rise past its lip.
         let lip = 0.69
             + 0.52 * ease((progress - 0.57) / 0.40)
@@ -448,7 +679,8 @@ fn emerging_brood(
         let visibility = (1. - ease((cy - lip + 0.012) / 0.042))
             * ease((progress - BROOD_BREAKS_SURFACE) / 0.10)
             * (1. - ease(((cx - 0.5).abs() - mouth + 0.025) / 0.055));
-        let mut color = sample_pose(tile, rig, posed.as_ref(), x, y, (phase, sweep, lift));
+        let (x, y) = legs(rig, x, y, phase, sweep, lift);
+        let mut color = sample(tile, x, y);
         for c in &mut color[..3] {
             *c *= (0.66 + 0.34 * ease((lip - cy) / 0.12)) * visibility;
         }
@@ -469,10 +701,10 @@ struct Part {
     piece: FloatImage,
 }
 
-fn death_parts(tile: &FloatImage, rig: &Rig) -> Vec<Part> {
+fn death_parts(tile: &FloatImage, rig: &Rig, size: u32) -> Vec<Part> {
     // Take the leg tip with the strongest coverage at the front and back.
-    let body = FloatImage::from_fn(CELL, CELL, |x, y| {
-        Rgba(sample(tile, coordinate(x), coordinate(y)))
+    let body = FloatImage::from_fn(size, size, |x, y| {
+        Rgba(sample(tile, coordinate(x, size), coordinate(y, size)))
     });
     [-1., 1.]
         .into_iter()
@@ -481,7 +713,7 @@ fn death_parts(tile: &FloatImage, rig: &Rig) -> Vec<Part> {
             let mut peak = 0.;
             let (mut cx, mut cy) = (0., 0.);
             for (x, y, texel) in body.enumerate_pixels() {
-                let (x, y) = (coordinate(x), coordinate(y));
+                let (x, y) = (coordinate(x, size), coordinate(y, size));
                 let strip = (-((y - toe) / 0.08).powi(2)).exp();
                 let coverage =
                     texel.0[3] * strip * ease(((x - 0.5) * side - rig.hips - 0.035) / 0.07);
@@ -489,17 +721,17 @@ fn death_parts(tile: &FloatImage, rig: &Rig) -> Vec<Part> {
                     (peak, cx, cy) = (coverage, x, y);
                 }
             }
-            let cut = FloatImage::from_fn(CELL, CELL, |col, row| {
-                let (x, y) = (coordinate(col), coordinate(row));
+            let cut = FloatImage::from_fn(size, size, |col, row| {
+                let (x, y) = (coordinate(col, size), coordinate(row, size));
                 let distance = ((x - cx) / 0.105).hypot((y - cy) / 0.14);
                 let mask = (1. - ease((distance - 0.70) / 0.30))
                     * ease(((x - 0.5) * side - rig.hips - 0.02) / 0.04);
                 Rgba([mask; 4])
             });
-            let piece = FloatImage::from_fn(CELL, CELL, |x, y| {
+            let piece = FloatImage::from_fn(size, size, |x, y| {
                 Rgba(body.get_pixel(x, y).0.map(|c| c * cut.get_pixel(x, y).0[3]))
             });
-            let (mut left, mut top, mut right, mut bottom) = (CELL, CELL, 0, 0);
+            let (mut left, mut top, mut right, mut bottom) = (size, size, 0, 0);
             for (x, y, _) in piece
                 .enumerate_pixels()
                 .filter(|(_, _, rgba)| rgba.0[3] >= 0.5 / 255.)
@@ -517,13 +749,13 @@ fn death_parts(tile: &FloatImage, rig: &Rig) -> Vec<Part> {
         .collect()
 }
 
-fn death_frame(tile: &FloatImage, rig: &Rig, parts: &[Part], frame: u32) -> RgbaImage {
+fn death_frame(tile: &FloatImage, rig: &Rig, parts: &[Part], frame: u32, size: u32) -> RgbaImage {
     let t = frame as f32 / (Motion::Die.frames() - 1) as f32;
     let collapse = ease(t / 0.49);
     let settle = ease((t - 0.53) / 0.47);
     let scatter = ease((t - 0.28) / 0.69);
     let kick = (t * TAU * 2.).sin() * (1. - collapse);
-    let angle = (if rig.segments.is_some() {
+    let angle = (if rig.burrows() {
         0.51
     } else {
         0.88 - rig.hips * 0.5
@@ -531,8 +763,8 @@ fn death_frame(tile: &FloatImage, rig: &Rig, parts: &[Part], frame: u32) -> Rgba
         + 0.10 * kick
         - 0.10 * settle;
     let (sin, cos) = angle.sin_cos();
-    let body = RgbaImage::from_fn(CELL, CELL, |col, row| {
-        let (cx, cy) = (coordinate(col), coordinate(row));
+    let body = RgbaImage::from_fn(size, size, |col, row| {
+        let (cx, cy) = (coordinate(col, size), coordinate(row, size));
         let (x, y) = (cx - 0.5 - 0.08 * collapse, cy - 0.5 + 0.11 * collapse);
         let x1 = 0.5 + (x * cos - y * sin) / (0.98 + 0.08 * collapse);
         let y1 = 0.5 + (x * sin + y * cos) / (1. - 0.30 * collapse);
@@ -551,13 +783,13 @@ fn death_frame(tile: &FloatImage, rig: &Rig, parts: &[Part], frame: u32) -> Rgba
             })
             .product();
         let edge = (0.70 - (cx - 0.5).abs()).min(0.70 - (cy - 0.5).abs());
-        let border = ease((edge * CELL as f32 / 1.40 - 1.) / 2.);
+        let border = ease((edge * size as f32 / 1.40 - 1.) / 2.);
         sprite(
             sample(tile, x, y),
             remaining * border * (1. - 0.10 * collapse),
         )
     });
-    let mut layer = blood(rig, t);
+    let mut layer = blood(rig, t, size);
     imageops::overlay(&mut layer, &body, 0, 0);
     if scatter > 0. {
         for part in parts {
@@ -580,20 +812,20 @@ fn death_frame(tile: &FloatImage, rig: &Rig, parts: &[Part], frame: u32) -> Rgba
             let [cx, cy] = part.pixel;
             let center_x = cx + part.side * (0.014 + 0.105 * scatter);
             let center_y = cy + (0.10 * scatter - 0.12 * (scatter * PI).sin()) * part.side;
-            let left = (pixel(center_x) as i64 - i64::from(bounds_x / 2))
+            let left = (pixel(center_x, size) as i64 - i64::from(bounds_x / 2))
                 .max(1)
-                .min(i64::from(CELL - 1) - i64::from(bounds_x));
-            let top = (pixel(center_y) as i64 - i64::from(bounds_y / 2))
+                .min(i64::from(size - 1) - i64::from(bounds_x));
+            let top = (pixel(center_y, size) as i64 - i64::from(bounds_y / 2))
                 .max(1)
-                .min(i64::from(CELL - 1) - i64::from(bounds_y));
+                .min(i64::from(size - 1) - i64::from(bounds_y));
             imageops::overlay(&mut layer, &piece, left, top);
         }
     }
     layer
 }
 
-fn blood(rig: &Rig, progress: f32) -> RgbaImage {
-    let mut layer = RgbaImage::new(CELL, CELL);
+fn blood(rig: &Rig, progress: f32, size: u32) -> RgbaImage {
+    let mut layer = RgbaImage::new(size, size);
     if progress < 0.26 {
         return layer;
     }
@@ -606,8 +838,8 @@ fn blood(rig: &Rig, progress: f32) -> RgbaImage {
                 * scale
                 * (0.89 + 0.13 * (angle * 5. + rig.hips * 19.).sin() + 0.09 * (angle * 9.).cos());
             [
-                pixel(0.51 + angle.cos() * radius * 0.34),
-                pixel(0.54 + angle.sin() * radius * 0.24),
+                pixel(0.51 + angle.cos() * radius * 0.34, size),
+                pixel(0.54 + angle.sin() * radius * 0.24, size),
             ]
         });
         polygon(&mut layer, &points, Rgba([r, g, b, alpha]));
@@ -615,10 +847,10 @@ fn blood(rig: &Rig, progress: f32) -> RgbaImage {
     for i in 0..13 {
         let angle = i as f32 * 2.399 + rig.hips * 13.;
         let radius = spread * (0.24 + (i % 5) as f32 * 0.046);
-        let x = pixel(0.51 + angle.cos() * radius);
-        let y = pixel(0.54 + angle.sin() * radius * 0.75);
+        let x = pixel(0.51 + angle.cos() * radius, size);
+        let y = pixel(0.54 + angle.sin() * radius * 0.75, size);
         let r1 = (0.011 + (i % 4) as f32 * 0.005) * (spread * 4.).min(1.);
-        let r1 = r1 * CELL as f32 / 1.40;
+        let r1 = r1 * size as f32 / 1.40;
         ellipse(
             &mut layer,
             x,

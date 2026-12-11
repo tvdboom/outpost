@@ -5,6 +5,10 @@ mod platform;
 mod ui;
 mod utils;
 
+#[cfg(all(feature = "playtest", not(target_arch = "wasm32")))]
+#[path = "../tests/playtest/mod.rs"]
+mod playtest;
+
 use bevy::{
     asset::AssetMetaCheck,
     prelude::*,
@@ -35,6 +39,17 @@ enum Screen {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    #[cfg(feature = "playtest")]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("--playtest") {
+            if let Err(error) = playtest::run(args) {
+                eprintln!("Playtest: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     run();
 }
 
@@ -179,7 +194,7 @@ fn simulate_battle(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<In
     } else if ui.game_paused(battle.phase) {
         return;
     }
-    const MAX_STEP: f64 = 0.05;
+    use crate::combat::MAX_STEP;
     let delta = time.delta_secs_f64();
     battle.guard_jeep = Some((
         ui.show_parked_jeep(&battle),

@@ -557,6 +557,8 @@ pub(crate) fn play_battle_sounds(
 ) {
     let level = ui.menu.audio.effects_level();
     let night = battle.phase == Phase::Night;
+    let hive_colony = battle.local_side == Side::Hive
+        && ui.presented_phase().unwrap_or(battle.phase) == Phase::Day;
     let sounds = battle.sounds.drain(..);
     if level <= 0. {
         return;
@@ -584,6 +586,7 @@ pub(crate) fn play_battle_sounds(
                 effects.play(&audio, source, -5., level, 1.);
                 continue;
             }
+            Sound::Door { .. } if hive_colony => continue,
             Sound::Door { opening } => {
                 let source = if opening {
                     &art.door_open
@@ -729,6 +732,42 @@ mod tests {
                     .level
                     > 1.
             );
+        }
+    }
+
+    #[test]
+    fn armory_door_cues_are_silent_in_the_hive_colony() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<Interface>()
+            .init_resource::<Audio>();
+        let art = Art::load(app.world().resource::<AssetServer>(), true);
+        let expected = [art.door_open.id(), art.door_close.id()];
+        app.insert_resource(art);
+        let world = app.world_mut();
+        world.spawn((Window::default(), PrimaryWindow));
+
+        for (side, phase, audible) in [
+            (Side::Hive, Phase::Day, false),
+            (Side::Outpost, Phase::Day, true),
+            (Side::Hive, Phase::Night, true),
+        ] {
+            let mut battle = Battle::siege(side);
+            battle.phase = phase;
+            battle.sounds.extend([
+                Sound::Door { opening: true },
+                Sound::Door { opening: false },
+            ]);
+            world.insert_resource(battle);
+            world.insert_resource(EffectsPlayback::default());
+            world.run_system_once(play_battle_sounds).unwrap();
+
+            let voices = &world.resource::<EffectsPlayback>().voices;
+            let played: Vec<_> = voices.iter().map(|voice| voice.source).collect();
+            assert_eq!(played.as_slice(), if audible { &expected[..] } else { &[] });
+            assert!(world.resource::<Battle>().sounds.is_empty());
         }
     }
 
