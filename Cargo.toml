@@ -12,7 +12,7 @@ path = "scripts/build-assets.rs"
 required-features = ["asset-pipeline"]
 
 [features]
-asset-pipeline = ["image/png"]
+asset-pipeline = ["image/png", "dep:libm"]
 playtest = []
 
 [dependencies]
@@ -27,6 +27,7 @@ bevy_kira_audio = "0.26.0"
 ciborium = "0.2.2"
 fastrand = "2"
 image = { version = "0.25", default-features = false }
+libm = { version = "0.2", optional = true }
 ron = "0.12.2"
 serde = { version = "1", features = ["derive"] }
 

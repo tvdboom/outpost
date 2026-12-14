@@ -4,6 +4,7 @@ use std::{f32::consts::TAU, path::Path};
 
 use bevy::math::{Mat3, Vec3, vec3};
 use image::{Rgba, RgbaImage};
+use libm::{cosf, sincosf, sinf};
 
 use crate::{
     Options, Result,
@@ -138,7 +139,7 @@ fn model(species: Species, phase: f32) -> Vec<Part> {
         SandSpider | DustMite => &[-12., -4., 4., 12.],
         _ => &[-10., 0., 10.],
     };
-    let bob = (phase * TAU * 2.).cos()
+    let bob = cosf(phase * TAU * 2.)
         * if matches!(species, SandSpider) {
             0.9
         } else {
@@ -192,7 +193,7 @@ fn model(species: Species, phase: f32) -> Vec<Part> {
                     0.,
                     13. + i * 0.6,
                     12. - i * 0.6,
-                    12. + (i * 1.3).sin() * 2.4,
+                    12. + sinf(i * 1.3) * 2.4,
                     9. - i * 0.2,
                     shell_color,
                 );
@@ -248,7 +249,7 @@ fn model(species: Species, phase: f32) -> Vec<Part> {
                 (phase + ((index + side_index) % 2) as f32 * 0.5 + index as f32 * 0.035).fract();
             let swing = (cycle / 0.4).min(1.);
             let sweep = -0.5 + ease(swing) - ((cycle - 0.4) / 0.6).max(0.);
-            let raise = (swing * std::f32::consts::PI).sin().max(0.) * lift;
+            let raise = sinf(swing * std::f32::consts::PI).max(0.) * lift;
             let fan = x / 12.;
             let splay = 1. - 0.18 * fan.abs();
             let root = vec3(x * 0.76, side * hips, 10. + bob);
@@ -274,7 +275,7 @@ fn model(species: Species, phase: f32) -> Vec<Part> {
             oval(&mut parts, joint, Vec3::splat(1.47 * thickness), leg);
         }
 
-        let part_motion = (phase * TAU + side * 0.7).sin();
+        let part_motion = sinf(phase * TAU + side * 0.7);
         let feeler = match species {
             WoodAnt => [
                 [17., 6., 17.],
@@ -400,13 +401,13 @@ fn paint(part: &Part, rotation: Mat3, camera: &Camera, samples: &mut [(f32, Vec3
 fn shade(shell: Shell, hit: Vec3, normal: Vec3, camera: &Camera) -> Vec3 {
     // Grain adheres to each body part as it turns. Grooves follow the length or
     // span of the shell depending on the species, catching light on their lips.
-    let swirl = hit.dot(vec3(14., 23., -9.)).sin();
-    let mottling = (hit.dot(vec3(19., 11., 15.)) + 2.8 * swirl).sin()
-        * (hit.dot(vec3(9., -18., 23.)) - 1.9 * swirl).sin();
-    let pores = (hit.dot(vec3(117., 61., 87.)) + 2. * mottling).sin()
-        * (hit.dot(vec3(71., -137., 25.)) + 2. * swirl).cos();
-    let rib = ((hit.x + 0.18 * hit.y * hit.y) * shell.ribs * TAU).sin();
-    let ridge = (hit.y * shell.ridges * TAU + hit.x * 0.9 + swirl * 0.15).sin();
+    let swirl = sinf(hit.dot(vec3(14., 23., -9.)));
+    let mottling = sinf(hit.dot(vec3(19., 11., 15.)) + 2.8 * swirl)
+        * sinf(hit.dot(vec3(9., -18., 23.)) - 1.9 * swirl);
+    let pores = sinf(hit.dot(vec3(117., 61., 87.)) + 2. * mottling)
+        * cosf(hit.dot(vec3(71., -137., 25.)) + 2. * swirl);
+    let rib = sinf((hit.x + 0.18 * hit.y * hit.y) * shell.ribs * TAU);
+    let ridge = sinf(hit.y * shell.ridges * TAU + hit.x * 0.9 + swirl * 0.15);
     let groove = rib.powi(10) * rib.signum() * 0.22
         + ridge.powi(8) * ridge.signum() * (shell.ridges * 0.043);
     let diffuse = 0.34 + 0.78 * normal.dot(camera.light).max(0.) + 0.12 * normal.z.max(0.);
@@ -426,7 +427,9 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
         for frame in 0..FRAMES {
             let parts = model(model_kind, frame as f32 / FRAMES as f32);
             for facing in 0..FACINGS {
-                let rotation = Mat3::from_rotation_z(facing as f32 / FACINGS as f32 * TAU);
+                // Use the same trigonometry on each platform so silhouettes rasterize alike.
+                let (sin, cos) = sincosf(facing as f32 / FACINGS as f32 * TAU);
+                let rotation = Mat3::from_cols(vec3(cos, sin, 0.), vec3(-sin, cos, 0.), Vec3::Z);
                 samples.fill((f32::NEG_INFINITY, Vec3::ZERO));
                 for part in &parts {
                     paint(part, rotation, &camera, &mut samples);

@@ -4032,6 +4032,7 @@ dependencies = [
  "fastrand",
  "image",
  "js-sys",
+ "libm",
  "rfd",
  "ron",
  "serde",
