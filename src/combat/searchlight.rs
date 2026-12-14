@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Battle, FORT, Phase, WallEquipment, WallTile};
 
-const FUEL_INTERVAL: f32 = 4.;
 const CONE_COSINE: f32 = 0.954;
 const RANGE: [f32; 3] = [880., 965., 1045.];
 const CLARITY: [u32; 3] = [8, 10, 12];
@@ -71,9 +70,12 @@ pub(crate) struct Searchlight {
     // Keep upgrades already earned in older saves.
     range_rank: u8,
     clarity_rank: u8,
+    #[serde(default)]
+    dust_time: f32,
 }
 
 impl Searchlight {
+    pub(crate) const FUEL_INTERVAL: f32 = 4.;
     // The texture is centered on the swivel and the lens faces local +Y.
     pub(crate) const SIZE: Vec2 = Vec2::new(37.2, 54.);
 
@@ -86,6 +88,7 @@ impl Searchlight {
             fuel_remaining: 0.,
             range_rank: 0,
             clarity_rank: 0,
+            dust_time: 0.,
         }
     }
 
@@ -95,7 +98,7 @@ impl Searchlight {
 
     pub fn range(self) -> f32 {
         let base_range = RANGE[usize::from(self.range_rank).min(RANGE.len() - 1)];
-        base_range * self.power.range_multiplier()
+        base_range * self.power.range_multiplier() * if self.dust_time > 0. { 0.55 } else { 1. }
     }
 
     pub fn clarity(self) -> Clarity {
@@ -128,6 +131,36 @@ pub(super) fn strongest_beam(lights: &[Option<Searchlight>], point: Vec2) -> Opt
         .filter(|light| light.covers(point))
         .max_by_key(|light| light.clarity_rank)
         .map(|light| light.clarity())
+}
+
+impl super::Enemy {
+    pub(super) fn dim_searchlight(
+        &mut self,
+        lights: &mut [Option<Searchlight>],
+        dt: f32,
+        effects: &mut Vec<(super::FxKind, Vec2, Vec2, f32, f32)>,
+    ) {
+        self.ability_state.cooldown = (self.ability_state.cooldown - dt).max(0.);
+        if self.ability_state.cooldown > 0. {
+            return;
+        }
+        let target = lights
+            .iter_mut()
+            .flatten()
+            .filter(|light| light.dust_time == 0. && light.covers(self.pos))
+            .min_by(|a, b| {
+                a.position()
+                    .distance_squared(self.pos)
+                    .total_cmp(&b.position().distance_squared(self.pos))
+            });
+        if let Some(light) = target {
+            light.dust_time = 3.2;
+            self.ability_state.cooldown = 7.;
+            let origin = light.position();
+            let cloud = origin + (self.pos - origin).clamp_length_max(light.range() * 0.9);
+            effects.push((super::FxKind::ScaleCloud, cloud, light.aim, 3.2, 148.));
+        }
+    }
 }
 
 impl Battle {
@@ -192,16 +225,8 @@ impl Battle {
     pub(super) fn extinguish_searchlights(&mut self) {
         for light in self.searchlights.iter_mut().flatten() {
             light.active = false;
+            light.dust_time = 0.;
         }
-    }
-
-    pub(crate) fn searchlight_fuel_interval(&self) -> f32 {
-        FUEL_INTERVAL
-            + if self.researched(super::Research::EfficientBallasts) {
-                2.
-            } else {
-                0.
-            }
     }
 
     fn searchlight_target(&self, light: Searchlight) -> Option<Vec2> {
@@ -226,12 +251,13 @@ impl Battle {
     }
 
     pub(super) fn tick_searchlights(&mut self, dt: f32) {
-        let fuel_interval = self.searchlight_fuel_interval();
+        let fuel_interval = Searchlight::FUEL_INTERVAL;
         for index in 0..self.searchlights.len() {
             let Some(mut light) = self.searchlights[index] else {
                 continue;
             };
             light.active = false;
+            light.dust_time = (light.dust_time - dt).max(0.);
             if let Some(offset) = self.searchlight_target(light) {
                 let turn = light.aim.angle_to(offset).clamp(-dt * 2.8, dt * 2.8);
                 light.aim = light.aim.rotate(Vec2::from_angle(turn));

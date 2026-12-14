@@ -1,8 +1,9 @@
 use bevy_egui::egui::{self, Color32, RichText, vec2};
 
 use super::{
-    Glyph, TAB_GAP, TAB_WIDTH, enemy, engineering::equipment_image, glyph, gun_icon,
-    inspector_header_row, inspector_heading, inspector_panel, inspector_tab_strip, row_surface,
+    Glyph, TAB_GAP, TAB_WIDTH, day_panel_transform, enemy, engineering::equipment_image, glyph,
+    gun_icon, inspector_header_row, inspector_heading, inspector_panel, inspector_tab_strip,
+    row_surface,
 };
 use crate::{
     combat::{Battle, GuardWeapon, NightReport, WeaponSource},
@@ -18,10 +19,16 @@ use crate::{
 
 const THUMBNAIL: f32 = 38.;
 
-pub(super) fn draw(ctx: &egui::Context, vp: egui::Rect, battle: &Battle, ui: &mut Interface) {
+pub(crate) fn draw(
+    ctx: &egui::Context,
+    vp: egui::Rect,
+    battle: &Battle,
+    ui: &mut Interface,
+) -> egui::Response {
     inspector_panel(
         ctx,
         vp,
+        day_panel_transform(vp, battle.phase, ui.touch_input),
         egui::Id::new("night-report"),
         enemy::OVERVIEW_MAX_WIDTH,
         enemy::OVERVIEW_MARGIN,
@@ -55,7 +62,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: egui::Rect, battle: &Battle, ui: &mu
             view.add_space(10.);
             details(view, report, ui, compact, view.available_height());
         },
-    );
+    )
 }
 
 fn night_tabs(view: &mut egui::Ui, reports: &[NightReport], selected: Option<usize>) -> usize {
@@ -111,60 +118,56 @@ pub(super) fn details(
                 .fill(Color32::from_rgb(28, 35, 31))
                 .inner_margin(egui::Margin::same(if compact { 9 } else { 14 }));
             let brood_texture = ui.brood_texture;
-            let mut weapon_card = |view: &mut egui::Ui| {
-                card.show(view, |view| weapon_chart(view, report, ui, button_size));
-            };
-            let enemy_card = |view: &mut egui::Ui| {
+            let activity = |view: &mut egui::Ui| {
                 card.show(view, |view| {
                     view.set_min_width(view.available_width());
-                    enemy_table(view, report, brood_texture, button_size);
+                    brood_table(view, report, brood_texture, button_size);
+                });
+            };
+            let mut damage = |view: &mut egui::Ui| {
+                card.show(view, |view| {
+                    view.set_min_width(view.available_width());
+                    view.horizontal(|view| {
+                        view.label(if ui.report_average {
+                            "Average damage per unit"
+                        } else {
+                            "Total damage"
+                        });
+                        damage_modes(view, button_size, &mut ui.report_average);
+                    });
+                    view.add_space(8.);
+                    brood_chart(view, report, ui);
+                    view.add_space(12.);
+                    weapon_chart(view, report, ui);
                 });
             };
             if view.available_width() >= 670. {
                 view.spacing_mut().item_spacing.x = 24.;
-                view.columns_const(|[weapons, enemies]| {
-                    weapon_card(weapons);
-                    enemy_card(enemies);
+                view.columns_const(|[left, right]| {
+                    activity(left);
+                    damage(right);
                 });
             } else {
-                weapon_card(view);
+                activity(view);
                 view.add_space(12.);
-                enemy_card(view);
+                damage(view);
             }
         });
     scrollbar_cursor(view, output);
 }
 
-fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &mut Interface, button_size: f32) {
+fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
     view.spacing_mut().item_spacing.x = 8.;
     view.horizontal(|view| {
-        view.set_height(button_size);
         view.heading("Weapon damage").on_hover_text(
-            "Enemy health removed after armor and shields. Each hit can only count the health the target had left.",
+            "Brood health removed after armor and shields, up to the health the target had left.",
         );
-        view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-            view.spacing_mut().item_spacing.x = 5.;
-            for (average, icon, label, tooltip) in [
-                (
-                    true,
-                    Glyph::Average,
-                    "Average per weapon",
-                    "Total damage divided by the number of weapons deployed at dusk.",
-                ),
-                (false, Glyph::NightReport, "Total", "Total weapon damage."),
-            ] {
-                if damage_mode_button(
-                    view,
-                    icon,
-                    label,
-                    tooltip,
-                    button_size,
-                    ui.report_average == average,
-                ) {
-                    ui.report_average = average;
-                }
-            }
-        });
+        let damage = report.weapons.iter().map(|row| row.damage).sum();
+        let count = report.weapons.iter().map(|row| row.count).sum();
+        chart_damage(
+            view,
+            weapon_damage_label(damage_stat(damage, count, ui.report_average)),
+        );
     });
     view.add_space(6.);
     if report.weapons.is_empty() {
@@ -190,26 +193,130 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &mut Interface, b
     let scale = rows[0].1;
     for (weapon, damage) in rows {
         view.horizontal(|view| {
-            weapon_thumbnail(view, weapon.source, ui);
+            weapon_thumbnail(view, weapon.source, ui, THUMBNAIL);
             view.vertical(|view| {
                 view.horizontal(|view| {
-                    view.label(weapon.source.name())
-                        .on_hover_text(format!("{} deployed at dusk", weapon.count));
-                    view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-                        view.label(RichText::new(weapon_damage_label(damage)).monospace());
-                    });
+                    view.label(weapon.source.name());
+                    chart_damage(view, weapon_damage_label(damage));
                 });
-                let (bar, _) = view
-                    .allocate_exact_size(vec2(view.available_width(), 7.), egui::Sense::hover());
-                view.painter().rect_filled(bar, 2, BORDER);
-                if damage > 0. {
-                    let width = (bar.width() * (damage / scale)).max(1.).min(bar.width());
-                    let fill = egui::Rect::from_min_size(bar.min, vec2(width, bar.height()));
-                    view.painter().rect_filled(fill, 2, ACCENT);
-                }
+                damage_bar(view, damage, scale);
             });
         });
     }
+}
+
+fn brood_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
+    let average = ui.report_average && report.has_brood_stats;
+    let mut total_damage = 0.;
+    let mut total_spawned = 0;
+    let mut rows: Vec<_> = report
+        .enemies
+        .iter()
+        .map(|(kind, tally)| {
+            let soldiers = if report.has_brood_stats {
+                tally.soldier_damage
+            } else {
+                0.
+            };
+            let damage = tally.structure_damage + soldiers;
+            total_damage += damage;
+            total_spawned += tally.spawned;
+            (kind, damage_stat(damage, tally.spawned, average))
+        })
+        .collect();
+    rows.sort_by(|(a, x), (b, y)| {
+        y.total_cmp(x)
+            .then_with(|| a.spec().name.cmp(b.spec().name))
+    });
+    view.spacing_mut().item_spacing.x = 8.;
+    view.horizontal(|view| {
+        let (heading, tooltip) = if report.has_brood_stats {
+            (
+                "Brood damage dealt",
+                "Health removed from Outpost defenses and by direct strikes on soldiers.",
+            )
+        } else {
+            (
+                "Brood structure damage",
+                "This night recorded total damage to structures.",
+            )
+        };
+        view.heading(heading).on_hover_text(tooltip);
+        chart_damage(
+            view,
+            damage_label(damage_stat(total_damage, total_spawned, average)),
+        );
+    });
+    view.add_space(6.);
+    let Some((_, scale)) = rows.first().copied() else {
+        view.colored_label(MUTED, "No brood deployed.");
+        return;
+    };
+    for (kind, damage) in rows {
+        view.horizontal(|view| {
+            let (rect, _) =
+                view.allocate_exact_size(egui::Vec2::splat(THUMBNAIL), egui::Sense::hover());
+            row_surface(view.painter(), rect, true, false);
+            if let Some(texture) = ui.brood_texture {
+                egui::Image::new((texture, rect.size()))
+                    .uv(brood_portrait_uv(*kind))
+                    .corner_radius(4)
+                    .paint_at(view, rect.shrink(1.));
+            } else {
+                glyph(view.painter(), rect.center(), Glyph::Ant, ACCENT, 0.9);
+            }
+            view.vertical(|view| {
+                view.horizontal(|view| {
+                    view.label(kind.spec().name);
+                    chart_damage(view, damage_label(damage));
+                });
+                damage_bar(view, damage, scale);
+            });
+        });
+    }
+}
+
+fn damage_stat(damage: f32, count: u32, average: bool) -> f32 {
+    if average {
+        damage / count.max(1) as f32
+    } else {
+        damage
+    }
+}
+
+fn chart_damage(view: &mut egui::Ui, label: String) {
+    view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+        view.label(RichText::new(label).monospace());
+    });
+}
+
+fn damage_bar(view: &mut egui::Ui, damage: f32, scale: f32) {
+    let (bar, _) = view.allocate_exact_size(vec2(view.available_width(), 7.), egui::Sense::hover());
+    view.painter().rect_filled(bar, 2, BORDER);
+    if damage > 0. {
+        let width = (bar.width() * (damage / scale)).max(1.).min(bar.width());
+        let fill = egui::Rect::from_min_size(bar.min, vec2(width, bar.height()));
+        view.painter().rect_filled(fill, 2, ACCENT);
+    }
+}
+
+fn damage_modes(view: &mut egui::Ui, size: f32, show_average: &mut bool) {
+    view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+        view.spacing_mut().item_spacing.x = 5.;
+        for (average, icon, label, tooltip) in [
+            (
+                true,
+                Glyph::Average,
+                "Average damage per unit",
+                "Average damage per unit.",
+            ),
+            (false, Glyph::NightReport, "Total damage", "Total damage."),
+        ] {
+            if damage_mode_button(view, icon, label, tooltip, size, *show_average == average) {
+                *show_average = average;
+            }
+        }
+    });
 }
 
 fn damage_mode_button(
@@ -248,8 +355,13 @@ fn damage_mode_button(
     response.clicked()
 }
 
-fn weapon_thumbnail(view: &mut egui::Ui, source: WeaponSource, ui: &Interface) {
-    let (rect, _) = view.allocate_exact_size(egui::Vec2::splat(THUMBNAIL), egui::Sense::hover());
+pub(super) fn weapon_thumbnail(
+    view: &mut egui::Ui,
+    source: WeaponSource,
+    ui: &Interface,
+    size: f32,
+) {
+    let (rect, _) = view.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
     row_surface(view.painter(), rect, true, false);
     match source {
         WeaponSource::Mount(gun) => gun_icon(
@@ -257,7 +369,7 @@ fn weapon_thumbnail(view: &mut egui::Ui, source: WeaponSource, ui: &Interface) {
             rect.center(),
             Some(gun),
             &ui.gun_textures,
-            THUMBNAIL - 6.,
+            size - 6.,
         ),
         WeaponSource::Guard(weapon) | WeaponSource::Marine(weapon) => {
             if let Some(texture) = ui.infantry_portrait_texture {
@@ -282,7 +394,7 @@ fn weapon_thumbnail(view: &mut egui::Ui, source: WeaponSource, ui: &Interface) {
             }
         }
         WeaponSource::Trap(trap) => {
-            equipment_image(view, ui, trap.into(), rect.center(), THUMBNAIL - 6.);
+            equipment_image(view, ui, trap.into(), rect.center(), size - 6.);
         }
         WeaponSource::ElectricFence => {
             equipment_image(
@@ -290,13 +402,13 @@ fn weapon_thumbnail(view: &mut egui::Ui, source: WeaponSource, ui: &Interface) {
                 ui,
                 EngineeringArt::OuterFence,
                 rect.center(),
-                THUMBNAIL - 6.,
+                size - 6.,
             );
         }
     }
 }
 
-fn enemy_table(
+fn brood_table(
     view: &mut egui::Ui,
     report: &NightReport,
     texture: Option<egui::TextureId>,
@@ -305,11 +417,11 @@ fn enemy_table(
     view.spacing_mut().item_spacing.x = 8.;
     view.horizontal(|view| {
         view.set_height(header_height);
-        view.heading("Enemy activity");
+        view.heading("Brood activity");
     });
     view.add_space(6.);
     if report.enemies.is_empty() {
-        view.colored_label(MUTED, "No enemies encountered.");
+        view.colored_label(MUTED, "No brood encountered.");
         return;
     }
     let mut enemies: Vec<_> = report.enemies.iter().collect();
@@ -330,7 +442,7 @@ fn enemy_table(
         * view
             .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(12.)))
             .ceil();
-    egui::Grid::new("night-report-enemies")
+    egui::Grid::new("night-report-brood")
         .min_col_width(0.)
         .spacing(vec2(column_gap, 8.))
         .striped(true)
@@ -341,16 +453,19 @@ fn enemy_table(
                 egui::Layout::left_to_right(egui::Align::TOP),
                 |view| {
                     view.set_min_size(size);
-                    view.label(heading("Enemy"));
+                    view.label(heading("Unit"));
                 },
             );
             let headings = [
-                ("Killed", "Enemies of this type killed by your defenses."),
+                ("Killed", "Brood of this type killed by Outpost defenses."),
                 (
                     "Structure\ndamage",
-                    "Damage this enemy type dealt to your defenses.",
+                    "Damage this brood type dealt to Outpost structures.",
                 ),
-                ("Soldiers\nlost", "Your soldiers killed by this enemy type."),
+                (
+                    "Soldiers\nkilled",
+                    "Outpost soldiers killed by this brood type.",
+                ),
             ];
             for (width, (label, tooltip)) in tally_widths.into_iter().zip(headings) {
                 tally_cell(
@@ -380,7 +495,7 @@ fn enemy_table(
                         if let Some(texture) = texture {
                             view.add(
                                 egui::Image::new((texture, portrait_size))
-                                    .uv(brood_portrait_uv(kind.brood_index()))
+                                    .uv(brood_portrait_uv(*kind))
                                     .corner_radius(4),
                             );
                         } else {
@@ -391,7 +506,7 @@ fn enemy_table(
                 );
                 let values = [
                     tally.killed.to_string(),
-                    structure_damage_label(tally.structure_damage),
+                    damage_label(tally.structure_damage),
                     tally.soldiers_killed.to_string(),
                 ];
                 for (width, value) in tally_widths.into_iter().zip(values) {
@@ -416,7 +531,7 @@ fn weapon_damage_label(damage: f32) -> String {
     }
 }
 
-fn structure_damage_label(damage: f32) -> String {
+fn damage_label(damage: f32) -> String {
     if damage == 0. {
         "0".into()
     } else if damage < 0.05 {
@@ -428,19 +543,26 @@ fn structure_damage_label(damage: f32) -> String {
 
 #[cfg(test)]
 #[test]
-fn day_overview_buttons_open_matching_panels_and_the_report_tabs_work() {
+fn day_overview_panels_open_and_dismiss_without_interrupting_report_controls() {
+    use crate::hive::Side;
     use bevy::ecs::world::{CommandQueue, World};
     use bevy::prelude::{Commands, NextState};
     use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect};
 
-    let mut battle = Battle::new(false);
-    for _ in 0..2 {
-        battle.start_night();
-        battle.time = battle.duration;
-        battle.tick(0.01);
-    }
-
-    for size in [vec2(1360., 850.), vec2(360., 760.)] {
+    for (side, size) in Side::ALL.into_iter().flat_map(|side| {
+        [vec2(1360., 850.), vec2(2040., 1275.), vec2(360., 760.)].map(|size| (side, size))
+    }) {
+        let hive = side == Side::Hive;
+        let mut battle = if hive {
+            Battle::siege(side)
+        } else {
+            Battle::new(false)
+        };
+        for _ in 0..2 {
+            battle.start_night();
+            battle.time = battle.duration;
+            battle.tick(0.01);
+        }
         let ctx = egui::Context::default();
         let viewport = Rect::from_min_size(Pos2::ZERO, size);
         let mut ui = Interface::default();
@@ -455,14 +577,18 @@ fn day_overview_buttons_open_matching_panels_and_the_report_tabs_work() {
                     ..Default::default()
                 },
                 |root| {
-                    super::draw(
-                        root.ctx(),
-                        viewport,
-                        &mut battle,
-                        ui,
-                        &mut next,
-                        &mut Commands::new(&mut queue, &world),
-                    );
+                    if hive {
+                        crate::ui::hive::play(root.ctx(), viewport, &mut battle, ui);
+                    } else {
+                        super::draw(
+                            root.ctx(),
+                            viewport,
+                            &mut battle,
+                            ui,
+                            &mut next,
+                            &mut Commands::new(&mut queue, &world),
+                        );
+                    }
                 },
             );
             output.textures_delta.clear();
@@ -471,49 +597,64 @@ fn day_overview_buttons_open_matching_panels_and_the_report_tabs_work() {
         let click = |ui: &mut Interface,
                      frame: &mut dyn FnMut(&mut Interface, Vec<Event>) -> Vec<_>,
                      pos| {
+            frame(ui, vec![Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 frame(
                     ui,
-                    vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ],
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
                 );
             }
         };
         frame(&mut ui, vec![]);
         frame(&mut ui, vec![]);
-        let enemies = ctx
-            .read_response(Id::new(("day-overview", "Enemies")))
-            .unwrap()
-            .rect;
-        let report = ctx
-            .read_response(Id::new(("day-overview", "Night Report")))
-            .unwrap()
-            .rect;
-        assert!(enemies.right() <= report.left());
+        let control_rect = |id| {
+            let response = ctx.read_response(id).unwrap();
+            ctx.layer_transform_to_global(response.layer_id)
+                .unwrap_or_default()
+                * response.rect
+        };
+        let panel_rect = |id| {
+            ctx.layer_transform_to_global(egui::LayerId::new(egui::Order::Middle, id))
+                .unwrap_or_default()
+                * ctx.memory(|memory| memory.area_rect(id)).unwrap()
+        };
+        let other_button = if hive {
+            Id::new("hive-weapons")
+        } else {
+            Id::new(("day-overview", "Enemies"))
+        };
+        let other = control_rect(other_button);
+        let report = control_rect(Id::new(("day-overview", "Night Report")));
+        assert!(other.right() <= report.left());
         assert!(viewport.contains_rect(report));
 
-        click(&mut ui, &mut frame, enemies.center());
+        click(&mut ui, &mut frame, other.center());
         assert!(ui.enemy_overview_open);
         frame(&mut ui, vec![]);
-        let enemy_panel = ctx
-            .memory(|memory| memory.area_rect(Id::new("enemy-overview")))
-            .unwrap();
-        ui.escape(crate::combat::Phase::Day);
+        let other_panel_id = Id::new(if hive {
+            "weapons-overview"
+        } else {
+            "enemy-overview"
+        });
+        let other_panel = panel_rect(other_panel_id);
+        let inside = other_panel.left_bottom() + vec2(4., -12.);
+        let outside = viewport.lerp_inside(vec2(0.01, 0.14));
+        assert!(!other_panel.contains(outside));
+        click(&mut ui, &mut frame, inside);
+        assert!(ui.enemy_overview_open);
+        click(&mut ui, &mut frame, outside);
+        assert!(!ui.overview_open());
         frame(&mut ui, vec![]);
         click(&mut ui, &mut frame, report.center());
         frame(&mut ui, vec![]);
         let shapes = frame(&mut ui, vec![]);
-        let report_panel = ctx
-            .memory(|memory| memory.area_rect(Id::new("night-report")))
-            .unwrap();
-        assert_eq!(report_panel, enemy_panel);
+        let report_panel = panel_rect(Id::new("night-report"));
+        assert_eq!(report_panel, other_panel);
         assert_eq!(ui.report_night, Some(2));
 
         let text_center = |label| {
@@ -529,21 +670,45 @@ fn day_overview_buttons_open_matching_panels_and_the_report_tabs_work() {
         };
         click(&mut ui, &mut frame, text_center("Night 1"));
         assert_eq!(ui.report_night, Some(1));
-        let total = ctx
-            .read_response(Id::new(("night-report-damage-mode", "Total")))
-            .unwrap()
-            .rect;
-        let average = ctx
-            .read_response(Id::new(("night-report-damage-mode", "Average per weapon")))
-            .unwrap()
-            .rect;
-        assert!(text_center("Weapon damage").x < total.left());
+        let total = control_rect(Id::new(("night-report-damage-mode", "Total damage")));
+        let average = control_rect(Id::new((
+            "night-report-damage-mode",
+            "Average damage per unit",
+        )));
+        assert!(text_center("Total damage").x < total.left());
+        let activity = text_center("Brood activity");
+        let damage = text_center("Brood damage dealt");
+        assert!(report_panel.contains(activity));
+        assert!(report_panel.contains(damage));
+        assert!(report_panel.contains(text_center("Weapon damage")));
+        if mobile::compact(viewport) {
+            assert!(activity.y < damage.y);
+        } else {
+            assert!(activity.x < damage.x);
+        }
         assert!(total.right() <= average.left());
         assert_eq!(total.center().y, average.center().y);
         click(&mut ui, &mut frame, average.center());
         assert!(ui.report_average);
         click(&mut ui, &mut frame, total.center());
         assert!(!ui.report_average);
+        assert!(ui.night_report_open);
+        click(&mut ui, &mut frame, outside);
+        assert!(!ui.overview_open());
+
+        frame(&mut ui, vec![]);
+        click(&mut ui, &mut frame, report.center());
+        assert!(ui.night_report_open);
+        if !mobile::compact(viewport) {
+            frame(&mut ui, vec![]);
+            click(&mut ui, &mut frame, other.center());
+            assert!(ui.enemy_overview_open && !ui.night_report_open);
+            frame(&mut ui, vec![]);
+            click(&mut ui, &mut frame, other.center());
+            assert!(!ui.overview_open());
+            click(&mut ui, &mut frame, report.center());
+            assert!(ui.night_report_open);
+        }
         ui.escape(crate::combat::Phase::Day);
         assert!(!ui.overview_open());
         assert!(!ui.game_menu_open);
@@ -558,6 +723,7 @@ fn crowded_night_tabs_scroll_horizontally_with_the_vertical_mouse_wheel() {
             night,
             weapons: vec![],
             enemies: vec![],
+            has_brood_stats: true,
         })
         .collect();
     let ctx = egui::Context::default();
@@ -612,26 +778,27 @@ fn crowded_night_tabs_scroll_horizontally_with_the_vertical_mouse_wheel() {
 
 #[cfg(test)]
 #[test]
-fn enemy_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
+fn brood_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
     use crate::combat::Kind;
     use egui::{ColorImage, Pos2, Rect, TextureOptions};
 
     let mut report = NightReport {
         night: 1,
         weapons: vec![],
+        has_brood_stats: true,
         enemies: vec![
             (Kind::CrownTarantula, Default::default()),
             (Kind::DustMite, Default::default()),
         ],
     };
-    for ((_, tally), (killed, damage, losses)) in report
+    for ((_, tally), (killed, damage, soldiers_killed)) in report
         .enemies
         .iter_mut()
         .zip([(111, 999.5, 77), (1, 9.5, 7)])
     {
         tally.killed = killed;
         tally.structure_damage = damage;
-        tally.soldiers_killed = losses;
+        tally.soldiers_killed = soldiers_killed;
     }
     for width in [320., 890.] {
         let ctx = egui::Context::default();
@@ -667,12 +834,12 @@ fn enemy_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
                 .unwrap()
         };
         let text_rect = |label| text(label).visual_bounding_rect();
-        let header_y = text("Enemy").pos.y;
-        for header in ["Killed", "Structure\ndamage", "Soldiers\nlost"] {
+        let header_y = text("Unit").pos.y;
+        for header in ["Killed", "Structure\ndamage", "Soldiers\nkilled"] {
             assert!((header_y - text(header).pos.y).abs() <= 1.);
+            assert!(viewport.contains_rect(text_rect(header)));
         }
         assert!(text_rect("Grit gnawer").bottom() < text_rect("Crown tarantula").top());
-        assert!(viewport.contains_rect(text_rect("Soldiers\nlost")));
         for (short, long) in [("1", "111"), ("9.5", "999.5"), ("7", "77")] {
             assert!((text_rect(short).right() - text_rect(long).right()).abs() <= 1.);
         }
@@ -698,6 +865,56 @@ fn enemy_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
             if rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == atlas.id())
                 && (rect.rect.center().y - row_y).abs() <= 1.)
         ));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn report_displays_damage_totals_and_averages_with_a_separate_unit_table() {
+    let report: NightReport = ron::from_str(
+        "(night:1,has_brood_stats:true,
+          weapons:[(source:Mount(MachineGun),count:3,damage:63.0)],
+          enemies:[(CrownTarantula,(spawned:2,killed:1,structure_damage:84.0,
+                                   soldier_damage:40.0,soldiers_killed:1))])",
+    )
+    .unwrap();
+    for width in [320., 890.] {
+        let ctx = egui::Context::default();
+        let vp = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 420.));
+        for (average, brood_damage, weapon_damage) in [(false, "124.0", "63"), (true, "62.0", "21")]
+        {
+            let mut ui = Interface::default();
+            ui.report_average = average;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |view| details(view, &report, &mut ui, width < 670., 400.),
+            );
+            output.textures_delta.clear();
+            for label in [
+                brood_damage,
+                weapon_damage,
+                "Killed",
+                "Structure\ndamage",
+                "84.0",
+                "Soldiers\nkilled",
+            ] {
+                assert!(output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == label
+                        && clipped.clip_rect.intersect(vp).contains_rect(text.visual_bounding_rect()))
+                }), "Missing {label} at {width} points (average {average})");
+            }
+            assert!(!output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if {
+                    let label = text.galley.text();
+                    label.starts_with("Structures ")
+                        || label.contains("deployed at dusk")
+                        || label.contains("Lost 1")
+                })
+            }));
+        }
     }
 }
 

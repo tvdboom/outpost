@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use bevy_egui::egui::{Pos2, pos2, vec2};
 
-use super::{Path, Stage};
+use super::{CHAMBER_WORKER_LIMIT, Path, Stage};
 
 type Point = (f32, f32);
 
@@ -16,41 +16,45 @@ fn route(points: &[Point]) -> Path {
     Path::new(points.iter().map(|&(x, y)| pos2(x, y)).collect())
 }
 
-fn station(source: Point, points: &[Point], destination: Point) -> Station {
-    Station {
-        path: route(points),
-        source: pos2(source.0, source.1),
-        destination: pos2(destination.0, destination.1),
-    }
-}
-
-pub(super) fn fermentation() -> &'static [Station; 2] {
-    static STATIONS: OnceLock<[Station; 2]> = OnceLock::new();
-    STATIONS.get_or_init(|| {
-        [
-            station(
-                (493., 678.),
-                &[(509., 685.), (526., 680.), (544., 673.), (553., 670.)],
-                (567., 658.),
-            ),
-            station(
-                (699., 675.),
-                &[(685., 686.), (663., 685.), (646., 678.), (632., 676.)],
-                (617., 661.),
-            ),
-        ]
-    })
-}
+pub(super) const FERMENTATION: [(Pos2, Pos2); 2] = [
+    (pos2(550., 669.), pos2(571., 665.)),
+    (pos2(636., 671.), pos2(615., 666.)),
+];
 
 pub(super) struct Routes {
     pub delivery: Path,
     pub emergence: Path,
     pub tray: Pos2,
-    pub forage: [Station; 3],
-    pub sample: Station,
-    pub mixing: Station,
-    pub grooming: Station,
-    pub nurses: [Station; 2],
+    pub study: [Station; CHAMBER_WORKER_LIMIT],
+}
+
+#[rustfmt::skip]
+fn study_stations(stage: Stage) -> [Station; CHAMBER_WORKER_LIMIT] {
+    // Work spots follow the dry ledges around each painted pool.
+    let (pool, ledges) = match stage {
+        Stage::Starter => (pos2(182., 507.), [
+            (231., 541.), (183., 537.), (262., 518.), (124., 534.), (274., 550.),
+            (216., 569.), (151., 552.), (275., 487.), (181., 568.), (253., 570.),
+        ]),
+        Stage::Growing => (pos2(205., 507.), [
+            (276., 546.), (322., 518.), (226., 571.), (345., 484.), (307., 567.),
+            (264., 590.), (197., 597.), (340., 550.), (375., 514.), (353., 454.),
+        ]),
+        Stage::Expanded | Stage::Mature => (pos2(196., 540.), [
+            (303., 593.), (350., 551.), (247., 616.), (369., 505.), (338., 610.),
+            (200., 628.), (150., 633.), (387., 579.), (399., 538.), (370., 470.),
+        ]),
+    };
+    ledges.map(|(x, y)| {
+        let ledge = pos2(x, y);
+        let inward = (pool - ledge).normalized();
+        let along_rim = inward.rot90();
+        Station {
+            path: Path::new(vec![ledge - along_rim * 7., ledge + along_rim * 7.]),
+            source: ledge - along_rim * 7. + inward * 12.,
+            destination: ledge + along_rim * 7. + inward * 12.,
+        }
+    })
 }
 
 impl Routes {
@@ -63,14 +67,7 @@ impl Routes {
     #[rustfmt::skip]
     fn new(stage: Stage) -> Self {
         let floor = stage.floor();
-        let neck = floor.queen;
-        let w = floor.queen_width;
-        let queen_point = |x: f32, y: f32| (neck.x + w * x, neck.y + y);
-        let grooming = station(
-            queen_point(0.13, -11.),
-            &[queen_point(0.10, 7.), queen_point(0.16, 15.), queen_point(0.22, 14.), queen_point(0.27, 4.)],
-            queen_point(0.30, -0.06 * w),
-        );
+        let study = study_stations(stage);
         let pickup = floor.nest + vec2(25., 8.);
         let pick = (pickup.x, pickup.y);
         match stage {
@@ -83,18 +80,7 @@ impl Routes {
                     (941., 185.), (955., 169.),
                 ]),
                 emergence: route(&[(952., 168.), (924., 158.), (894., 147.), (874., 127.), (870., 106.)]),
-                forage: [
-                    station((266., 79.), &[(266., 94.), (260., 109.), (237., 128.), (211., 143.), (192., 148.)], (173., 144.)),
-                    station((266., 79.), &[(266., 94.), (253., 115.), (260., 140.), (270., 158.)], (284., 167.)),
-                    station((266., 79.), &[(266., 94.), (281., 123.), (293., 146.), (311., 162.)], (321., 171.)),
-                ],
-                sample: station((166., 515.), &[(174., 531.), (191., 542.), (221., 545.)], (235., 553.)),
-                mixing: station((256., 571.), &[(246., 569.), (237., 566.), (226., 563.)], (235., 553.)),
-                grooming,
-                nurses: [
-                    station((971., 161.), &[(951., 165.), (959., 178.), (981., 173.)], (992., 149.)),
-                    station((1004., 145.), &[(1016., 161.), (1014., 176.), (994., 179.)], (986., 159.)),
-                ],
+                study,
             },
             Stage::Growing => Self {
                 tray: pos2(1055., 170.),
@@ -105,41 +91,14 @@ impl Routes {
                     (1010., 175.), (1035., 173.),
                 ]),
                 emergence: route(&[(1037., 169.), (997., 175.), (949., 176.), (902., 164.), (869., 136.), (864., 110.)]),
-                forage: [
-                    station((266., 79.), &[(266., 94.), (258., 116.), (217., 139.), (174., 153.), (132., 140.)], (113., 129.)),
-                    station((266., 79.), &[(266., 94.), (250., 115.), (252., 137.), (239., 165.)], (222., 174.)),
-                    station((266., 79.), &[(266., 94.), (283., 126.), (310., 141.), (322., 152.)], (338., 158.)),
-                ],
-                sample: station((231., 537.), &[(247., 551.), (270., 548.), (294., 563.)], (281., 579.)),
-                mixing: station((228., 588.), &[(239., 591.), (258., 594.), (268., 585.)], (281., 579.)),
-                grooming,
-                nurses: [
-                    station((905., 151.), &[(914., 168.), (940., 176.), (967., 173.)], (982., 149.)),
-                    station((1055., 169.), &[(1045., 187.), (1074., 181.), (1103., 172.)], (1113., 151.)),
-                ],
+                study,
             },
             Stage::Expanded | Stage::Mature => {
                 let mature = stage == Stage::Mature;
-                let (tray, landing, nurses, sample, mixing) = if mature {
-                    (
-                        pos2(1100., 192.), [(1049., 200.), (1081., 197.)],
-                        [
-                            station((1045., 126.), &[(1037., 143.), (1053., 149.), (1067., 152.), (1082., 145.)], (1096., 133.)),
-                            station((1164., 188.), &[(1146., 206.), (1123., 211.), (1105., 208.), (1097., 202.)], (1100., 192.)),
-                        ],
-                        station((279., 574.), &[(296., 583.), (324., 591.), (326., 608.), (320., 632.)], (307., 631.)),
-                        station((350., 637.), &[(339., 650.), (319., 654.), (301., 645.)], (307., 631.)),
-                    )
+                let (tray, landing) = if mature {
+                    (pos2(1100., 192.), [(1049., 200.), (1081., 197.)])
                 } else {
-                    (
-                        pos2(1082., 163.), [(1039., 194.), (1063., 171.)],
-                        [
-                            station((1024., 93.), &[(1009., 113.), (1037., 116.), (1062., 118.)], (1071., 96.)),
-                            station((1149., 151.), &[(1135., 171.), (1114., 176.), (1093., 174.)], (1082., 163.)),
-                        ],
-                        station((264., 558.), &[(278., 580.), (302., 593.), (305., 620.)], (293., 628.)),
-                        station((337., 635.), &[(324., 641.), (304., 640.), (285., 641.)], (293., 628.)),
-                    )
+                    (pos2(1082., 163.), [(1039., 194.), (1063., 171.)])
                 };
                 Self {
                     tray,
@@ -152,15 +111,7 @@ impl Routes {
                         landing[1], (1038., 181.), (1014., 172.), (973., 161.), (932., 154.),
                         (898., 136.), (880., 112.), (877., 94.),
                     ]),
-                    forage: [
-                        station((272., 74.), &[(272., 91.), (271., 118.), (250., 137.), (213., 147.), (174., 151.), (141., 142.), (117., 135.)], (101., 128.)),
-                        station((272., 74.), &[(272., 91.), (270., 129.), (256., 150.), (227., 156.), (204., 170.)], (178., 184.)),
-                        station((272., 74.), &[(272., 91.), (285., 112.), (307., 128.), (335., 140.), (358., 158.)], (374., 163.)),
-                    ],
-                    sample,
-                    mixing,
-                    grooming,
-                    nurses,
+                    study,
                 }
             }
         }

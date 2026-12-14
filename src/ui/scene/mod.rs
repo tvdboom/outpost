@@ -1,6 +1,7 @@
 use crate::combat::orders::FortOrder;
 use crate::utils::math::smoothstep;
 mod brood;
+mod brood_abilities;
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
@@ -17,8 +18,8 @@ use bevy_egui::{EguiContexts, egui};
 use crate::{
     combat::{
         Battle, Enemy, EnemyLeap, EnemyState, FORT, FORT_SCALE, FxKind, Gun, HOME, LAND_HALF,
-        MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE, Phase,
-        Shot, WALL_COLLAPSE_TIME, moat_clearance,
+        MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE, Mount,
+        Phase, Shot, WALL_COLLAPSE_TIME, moat_clearance,
     },
     hive::Side,
     outposts::fort::{
@@ -48,7 +49,10 @@ mod woodland;
 const MOUNT_MARKER_ZOOM: f32 = 1.40;
 // Keep the marker above the platform (5.1) and below walking soldiers.
 const MOUNT_MARKER_DEPTH: f32 = 5.12;
+const MOUNT_BASE_GROUP: u8 = 37;
 const MOUNT_WEAPON_DEPTH: f32 = 6.;
+// Below soldiers even as they pass through the armory doors.
+const CORPSE_DEPTH: f32 = 1.;
 
 #[derive(Component)]
 pub struct FieldCamera;
@@ -58,6 +62,7 @@ pub struct Drag {
     last: Option<Vec2>,
     button: Option<MouseButton>,
     pending: Vec2,
+    started_barrier: Option<u64>,
     pub(crate) panning: bool,
     touch: MapTouch,
     viewport: Vec2,
@@ -244,6 +249,11 @@ pub fn camera_input(
     mut ui: ResMut<Interface>,
     mut battle: ResMut<Battle>,
 ) {
+    if ui.loading_reveal_active() || ui.hive_dawn_active() {
+        events.clear();
+        *drag = Drag::default();
+        return;
+    }
     let (transform, projection) = &mut *window_camera;
     let Projection::Orthographic(projection) = &mut **projection else {
         return;
@@ -262,39 +272,37 @@ pub fn camera_input(
     let mut position = transform.translation.truncate();
     projection.scale = projection.scale.clamp(nearest, farthest);
     *s_used_to_close &= keyboard.pressed(KeyCode::KeyS);
-    if ui.reveal <= 0.18 {
-        let close_overview = ui.enemy_overview_open && keyboard.just_pressed(KeyCode::KeyS);
-        if keyboard.just_pressed(KeyCode::Escape) {
-            let menu_was_open = ui.game_menu_open;
-            ui.escape(battle.phase);
-            if !menu_was_open
-                && ui.game_menu_open
-                && let Some(ctx) = &egui_context
-            {
-                set_ui_click(ctx, true);
-            }
-        } else if !ui.gameplay_blocked()
-            && battle.phase != Phase::Lost
-            && (keyboard.just_pressed(KeyCode::KeyE) || close_overview)
+    let close_overview = ui.enemy_overview_open && keyboard.just_pressed(KeyCode::KeyS);
+    if keyboard.just_pressed(KeyCode::Escape) {
+        let menu_was_open = ui.game_menu_open;
+        ui.escape(battle.phase);
+        if !menu_was_open
+            && ui.game_menu_open
+            && let Some(ctx) = &egui_context
         {
-            ui.toggle_enemy_overview();
-            *s_used_to_close |= close_overview;
-        } else if !ui.gameplay_blocked()
-            && battle.local_side == crate::hive::Side::Outpost
-            && battle.phase == Phase::Day
-            && keyboard.just_pressed(KeyCode::KeyR)
-        {
-            ui.toggle_night_report();
-        } else if !ui.gameplay_blocked()
-            && !ui.enemy_overview_open
-            && battle.phase == Phase::Night
-            && !battle.lan
-            && keyboard.just_pressed(KeyCode::Space)
-        {
-            ui.paused = !ui.paused;
-        } else if keyboard.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
-            ui.begin_night(&mut battle);
+            set_ui_click(ctx, true);
         }
+    } else if !ui.gameplay_blocked()
+        && battle.phase != Phase::Lost
+        && (keyboard.just_pressed(KeyCode::KeyE) || close_overview)
+    {
+        ui.toggle_enemy_overview();
+        *s_used_to_close |= close_overview;
+    } else if !ui.gameplay_blocked()
+        && (battle.phase == Phase::Day
+            || (battle.local_side == crate::hive::Side::Hive && battle.winner().is_some()))
+        && keyboard.just_pressed(KeyCode::KeyR)
+    {
+        ui.toggle_night_report();
+    } else if !ui.gameplay_blocked()
+        && !ui.enemy_overview_open
+        && battle.phase == Phase::Night
+        && !battle.lan
+        && keyboard.just_pressed(KeyCode::Space)
+    {
+        ui.paused = !ui.paused;
+    } else if keyboard.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        ui.begin_night(&mut battle);
     }
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let lost = battle.phase == Phase::Lost;
@@ -312,8 +320,8 @@ pub fn camera_input(
     }
     let speed_shortcut = control && battle.phase == Phase::Night && !battle.lan;
     let spectating = lost && ui.spectating();
-    if battle.phase != Phase::Day {
-        ui.placement = None;
+    if battle.phase != Phase::Day && ui.editing_traps() {
+        ui.cancel_placement();
     }
     if ui
         .selected
@@ -321,7 +329,7 @@ pub fn camera_input(
     {
         ui.selected = None;
     }
-    let map_available = !ui.gameplay_blocked() && ui.reveal <= 0.18 && (!lost || spectating);
+    let map_available = !ui.gameplay_blocked() && (!lost || spectating);
     if speed_shortcut && map_available && !ui.enemy_overview_open {
         if keyboard.just_pressed(KeyCode::ArrowLeft) {
             ui.change_speed(-1);
@@ -335,6 +343,7 @@ pub fn camera_input(
         ui.hovered = None;
         ui.hovered_enemy = None;
         ui.placement_preview = None;
+        ui.barrier_preview = None;
         let center = covered_center(position, viewport * projection.scale);
         transform.translation.x = center.x;
         transform.translation.y = center.y;
@@ -376,6 +385,7 @@ pub fn camera_input(
                 ui.touch_input = true;
                 pointer = None;
                 drag.button = None;
+                drag.started_barrier = None;
                 drag.panning = false;
                 match drag.touch.update(event, over_ui(event.position)) {
                     Gesture::None => {}
@@ -388,17 +398,19 @@ pub fn camera_input(
                         projection.scale = (projection.scale * factor).clamp(nearest, farthest);
                         position =
                             anchor - (to - viewport * 0.5) * Vec2::new(1., -1.) * projection.scale;
-                        ui.clear_touch_inspection();
+                        ui.clear_map_inspection();
                     }
                 }
             }
             WindowEvent::CursorMoved(event) => {
                 if ui.touch_input {
                     ui.touch_input = false;
-                    ui.clear_touch_inspection();
+                    ui.clear_map_inspection();
                 }
                 if let Some(previous) = pointer
                     && drag.button.is_some()
+                    && !(drag.button == Some(MouseButton::Left)
+                        && ui.barrier_sale.as_ref().is_some_and(|sale| !sale.locked))
                 {
                     let delta = event.position - previous;
                     if drag.panning {
@@ -415,6 +427,17 @@ pub fn camera_input(
                 pointer = Some(event.position);
             }
             WindowEvent::MouseButtonInput(event)
+                if event.button == MouseButton::Right
+                    && event.state == ButtonState::Pressed
+                    && (ui.placement.is_some_and(|kind| kind.is_barrier())
+                        || ui.barrier_sale.is_some()) =>
+            {
+                ui.cancel_placement();
+                drag.button = None;
+                drag.started_barrier = None;
+                drag.panning = false;
+            }
+            WindowEvent::MouseButtonInput(event)
                 if matches!(
                     event.button,
                     MouseButton::Left | MouseButton::Middle | MouseButton::Right
@@ -426,16 +449,37 @@ pub fn camera_input(
                     drag.button = Some(event.button);
                     drag.pending = Vec2::ZERO;
                     drag.panning = false;
+                    drag.started_barrier = None;
+                    if event.button == MouseButton::Left
+                        && battle.phase == Phase::Day
+                        && ui.placement.is_none()
+                        && ui.barrier_sale.as_ref().is_none_or(|sale| sale.locked)
+                        && let Some(point) = pointer
+                        && let Some(id) = battle.barrier_at(world_point(
+                            point,
+                            viewport,
+                            position,
+                            projection.scale,
+                        ))
+                    {
+                        ui.start_barrier_sale(&battle, id);
+                        drag.started_barrier = Some(id);
+                    }
                 } else if event.state == ButtonState::Released && drag.button == Some(event.button)
                 {
-                    if !lost
+                    let started_barrier = drag.started_barrier.take();
+                    if (!lost || spectating)
                         && event.button == MouseButton::Left
                         && !drag.panning
                         && let Some(pointer) = pointer
                         && !over_ui(pointer)
                     {
                         let world = world_point(pointer, viewport, position, projection.scale);
-                        activate_map(&mut battle, &mut ui, world, false);
+                        if started_barrier.is_none_or(|start| {
+                            battle.barrier_at(world).is_some_and(|end| end != start)
+                        }) {
+                            activate_map(&mut battle, &mut ui, world, false);
+                        }
                     }
                     drag.button = None;
                     drag.panning = false;
@@ -458,6 +502,7 @@ pub fn camera_input(
             | WindowEvent::WindowFocused(WindowFocused { focused: false, .. }) => {
                 pointer = None;
                 drag.button = None;
+                drag.started_barrier = None;
                 if matches!(event, WindowEvent::WindowFocused(_)) {
                     drag.touch = MapTouch::default();
                 }
@@ -479,7 +524,7 @@ pub fn camera_input(
         && !drag.touch.moving()
         && movement == Vec2::ZERO
         && ui.selected.is_none()
-        && ui.placement.is_none()
+        && !ui.editing_traps()
         && !ui.overview_open()
     {
         let follow = 1. - (-6.5 * dt).exp();
@@ -502,8 +547,29 @@ pub fn camera_input(
     let world = pointer
         .filter(|&point| !ui.touch_input && !over_ui(point) && !drag.panning)
         .map(|point| world_point(point, viewport, center, projection.scale));
-    ui.placement_preview = world.filter(|_| ui.placement.is_some());
-    ui.hovered = world.filter(|_| ui.placement.is_none()).and_then(|point| {
+    let barrier_target = world
+        .filter(|_| ui.barrier_sale.is_some())
+        .and_then(|point| battle.barrier_at(point));
+    if let Some(sale) = ui.barrier_sale.as_mut().filter(|sale| !sale.locked)
+        && let Some(id) = barrier_target
+    {
+        sale.extend(&battle, id);
+    }
+    ui.placement_preview = if ui.barrier_sale.is_some() {
+        world.filter(|_| barrier_target.is_some())
+    } else if ui.touch_input {
+        ui.barrier_start
+    } else {
+        world.filter(|_| ui.placement.is_some())
+    };
+    ui.barrier_preview = ui
+        .placement
+        .filter(|kind| kind.is_barrier())
+        .and_then(|kind| {
+            let end = ui.placement_preview?;
+            battle.barrier_line(kind, ui.barrier_start.unwrap_or(end), end)
+        });
+    ui.hovered = world.filter(|_| !ui.editing_traps()).and_then(|point| {
         if spectating {
             FortTarget::weapon_at(&battle, point)
         } else {
@@ -512,7 +578,7 @@ pub fn camera_input(
     });
     ui.hovered_enemy = if ui.touch_input {
         ui.hovered = ui.tapped_mount.map(FortTarget::Mount);
-        ui.tapped_enemy
+        None
     } else {
         world
             .filter(|_| battle.phase == Phase::Night || spectating)
@@ -521,9 +587,43 @@ pub fn camera_input(
 }
 
 fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: bool) {
-    ui.clear_touch_inspection();
+    ui.clear_map_inspection();
     ui.battle_controls_open = false;
+    if battle.phase == Phase::Day && ui.placement.is_none() {
+        if let Some(id) = battle.barrier_at(world) {
+            if let Some(sale) = ui.barrier_sale.as_mut().filter(|sale| !sale.locked)
+                && sale.extend(battle, id)
+            {
+                sale.locked = true;
+            } else {
+                ui.start_barrier_sale(battle, id);
+            }
+            return;
+        }
+        if ui.barrier_sale.is_some() {
+            ui.cancel_placement();
+        }
+    }
     match ui.placement {
+        Some(kind) if kind.is_barrier() => {
+            if let Some(start) = ui.barrier_start {
+                if battle.issue_fort(FortOrder::PlaceBarrierLine(kind, start, world)) {
+                    ui.barrier_start = None;
+                    ui.placement_hint = if touch {
+                        "Placed. Tap to start another line."
+                    } else {
+                        "Placed. Click to start another line. Right-click cancels."
+                    };
+                }
+            } else {
+                ui.barrier_start = Some(battle.barrier_start(world));
+                ui.placement_hint = if touch {
+                    "Tap the end to build the line."
+                } else {
+                    "Move to preview. Click to build. Right-click cancels."
+                };
+            }
+        }
         Some(trap) => {
             let placed = battle.issue_fort(FortOrder::PlaceTrap(trap, world));
             ui.placement_hint = if !battle.can_build_trap(trap) {
@@ -543,6 +643,13 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
             };
         }
         None => {
+            if battle.phase != Phase::Day
+                && let Some(id) = enemy_at(battle, world)
+            {
+                ui.selected = None;
+                ui.selected_enemy = Some(id);
+                return;
+            }
             let target = if battle.phase == Phase::Lost {
                 FortTarget::weapon_at(battle, world)
             } else {
@@ -557,12 +664,8 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 FortTarget::Mount(_) => false,
             });
             ui.selected = selected;
-            if touch {
-                if let Some(FortTarget::Mount(slot)) = target {
-                    ui.tapped_mount = Some(slot);
-                } else if target.is_none() && battle.phase != Phase::Day {
-                    ui.tapped_enemy = enemy_at(battle, world);
-                }
+            if touch && let Some(FortTarget::Mount(slot)) = target {
+                ui.tapped_mount = Some(slot);
             }
         }
     }
@@ -644,8 +747,17 @@ impl Painter<'_, '_, '_> {
         self.sprite(group, id, Sprite::from_color(color, size), pos, z, 0.);
     }
 
-    fn brood_body(&mut self, id: u64, sprite: Sprite, pos: Vec2, mut z: f32, angle: f32) -> f32 {
-        if z <= MOUNT_WEAPON_DEPTH && !self.armed_mount_bounds.is_empty() {
+    fn brood_body(
+        &mut self,
+        enemy: &Enemy,
+        sprite: Sprite,
+        pos: Vec2,
+        mut z: f32,
+        angle: f32,
+    ) -> f32 {
+        if matches!(enemy.state, EnemyState::Dead(_)) {
+            z = CORPSE_DEPTH + enemy_depth(enemy.pos.y);
+        } else if z <= MOUNT_WEAPON_DEPTH && !self.armed_mount_bounds.is_empty() {
             let bounds = sprite_bounds(pos, sprite.custom_size.unwrap(), angle);
             if self
                 .armed_mount_bounds
@@ -656,7 +768,7 @@ impl Painter<'_, '_, '_> {
                 z = MOUNT_WEAPON_DEPTH + 0.1 + enemy_depth(pos.y);
             }
         }
-        self.sprite(9, id, sprite, pos, z, angle);
+        self.sprite(9, enemy.id, sprite, pos, z, angle);
         z
     }
 
@@ -761,13 +873,24 @@ fn enemy_depth(y: f32) -> f32 {
     (-y * 0.00006).clamp(-0.05, 0.05)
 }
 
-fn sprite_bounds(pos: Vec2, size: Vec2, angle: f32) -> Rect {
+pub(super) fn sprite_bounds(pos: Vec2, size: Vec2, angle: f32) -> Rect {
     let axis = Vec2::from_angle(angle);
     Rect::from_center_size(pos, axis.abs() * size.x + axis.perp().abs() * size.y)
 }
 
 fn north_angle(direction: Vec2) -> f32 {
     Vec2::Y.angle_to(direction)
+}
+
+pub(super) fn mount_platform(mount: Mount) -> (Vec2, f32) {
+    let size = Vec2::splat(if mount.in_camp() { 50. } else { 42. });
+    let angle = north_angle(mount.outward);
+    let angle = if mount.in_field() {
+        angle + std::f32::consts::FRAC_PI_4
+    } else {
+        angle
+    };
+    (size, angle)
 }
 
 fn rect(cell_x: u32, cell_y: u32, columns: u32, index: usize) -> Rect {
@@ -862,7 +985,6 @@ pub fn draw_world(
     ui: Res<Interface>,
     mut fog: ResMut<fog::Fog>,
     mut wall_fractures: Local<wall_fracture::Fractures>,
-    outskirts: Local<woodland::Outskirts>,
     window: Single<&Window>,
 ) {
     let mut p = Painter {
@@ -874,32 +996,27 @@ pub fn draw_world(
     let ground = terrain::ground_tint(battle.light);
     let detail = lighting(battle.light, 0.76, 1.);
     let wall_art = wall::WallArt::new(&art, &images, battle.material);
+    let apron = wall_fractures.apron_texture(&mut images, &art.apron, &battle);
     p.image(
         0,
         2,
-        &art.apron,
-        Vec2::splat(FORT * 2. + 44.),
+        &apron,
+        Vec2::splat(wall_fracture::APRON_SIZE),
         Vec2::ZERO,
         -18.,
         0.,
         ground,
     );
-    p.image(
-        0,
-        3,
-        &art.clearing,
-        Vec2::splat(crate::combat::scenery::CLEARING_HALF * 2.),
-        crate::combat::scenery::CLEARING_CENTER,
-        -19.,
-        0.,
-        ground,
+    woodland::draw(&mut p, &art, &images, &battle);
+    engineering::draw(
+        &mut p,
+        &art,
+        &battle,
+        &ui,
+        detail,
+        &mut images,
+        &mut wall_fractures,
     );
-    let view = Rect::from_center_size(
-        ui.map_center,
-        Vec2::new(window.width(), window.height()) * ui.map_scale,
-    );
-    woodland::draw(&mut p, &art, &images, &battle, &outskirts, view);
-    engineering::draw(&mut p, &art, &battle, &ui, detail);
     let travel = ui.expedition_animations.front();
     let gate_open = travel.map_or(0., |animation| animation.gate_open(FORT_GATE_CLOSE));
     expedition::approach(&mut p, &art, &battle, detail);
@@ -1059,10 +1176,9 @@ pub fn draw_world(
     );
     let boxed_mount_markers = battle.local_side == Side::Outpost
         && battle.phase == Phase::Day
-        && ui.reveal < 0.52
         && !ui.gameplay_blocked()
         && !ui.overview_open()
-        && ui.placement.is_none()
+        && !ui.editing_traps()
         && (ui.touch_input || ui.map_scale <= MOUNT_MARKER_ZOOM);
     for (index, mount) in battle.mounts.iter().enumerate() {
         if !mount.visible_in(&battle) {
@@ -1095,11 +1211,8 @@ pub fn draw_world(
         if fall == 0. && (ui.hovered == Some(target) || ui.selected == Some(target)) {
             p.slot_glow(4, id, &art, mount.pos);
         }
-        let platform_size = Vec2::splat(if mount.in_camp() { 50. } else { 42. });
-        let mut platform_angle = north_angle(mount.outward) + fall * 0.45;
-        if mount.in_field() {
-            platform_angle += std::f32::consts::FRAC_PI_4;
-        }
+        let (platform_size, platform_angle) = mount_platform(*mount);
+        let platform_angle = platform_angle + fall * 0.45;
         let platform_color = if mount.gun.is_some() {
             detail
         } else {
@@ -1117,29 +1230,51 @@ pub fn draw_world(
         );
         if let Some(gun) = mount.gun {
             let angle = north_angle(mount.aim) + fall * 0.6;
-            // The cropped sprites use offsets to keep their barrels aligned with the mount.
+            // The offsets place each weapon's pivot over the center of the platform.
             let (dimensions, offset) = match gun {
-                Gun::MachineGun => (Vec2::new(47., 49.), Vec2::ZERO),
-                Gun::Cannon => (Vec2::new(36., 59.), Vec2::ZERO),
-                Gun::Flamethrower => (Vec2::new(49., 61.), Vec2::ZERO),
-                Gun::Artillery => (Vec2::new(25., 56.), Vec2::new(0., 2.5)),
-                Gun::HeavyMachineGun => (Vec2::new(25., 61.), Vec2::new(3.5, 0.)),
+                Gun::MachineGun => (Vec2::new(39., 41.), Vec2::new(0., 10.5)),
+                Gun::Cannon => (Vec2::new(33., 55.), Vec2::new(0., 15.)),
+                Gun::Flamethrower => (Vec2::new(39., 47.), Vec2::new(0., 5.65)),
+                // Center the housing on the ring while keeping the barrel tip aligned with the shot.
+                Gun::Artillery => (Vec2::new(24., 48.), Vec2::new(0., 12.)),
+                Gun::HeavyMachineGun => (Vec2::new(25., 57.), Vec2::new(3.5, 14.)),
                 Gun::Mortar => MORTAR_SPRITE,
                 Gun::Missile => MISSILE_LAUNCHER_SPRITE,
-                Gun::Turret => (Vec2::new(36., 60.), Vec2::ZERO),
+                Gun::Turret => (Vec2::new(36., 60.), Vec2::new(0., 12.5)),
             };
-            let offset = Vec2::from_angle(angle).rotate(offset)
-                - mount.aim * mount.recoil * MOUNT_RECOIL_DISTANCE;
             let weapon_size = dimensions * MOUNT_WEAPON_SCALE;
-            let weapon_pos = pos + offset * MOUNT_WEAPON_SCALE;
+            let pivot_offset = offset * MOUNT_WEAPON_SCALE;
+            let recoil = mount.aim * (mount.recoil * MOUNT_RECOIL_DISTANCE * MOUNT_WEAPON_SCALE);
+            let weapon_pos = pos + Vec2::from_angle(angle).rotate(pivot_offset) - recoil;
             p.armed_mount_bounds.extend([
                 sprite_bounds(pos, platform_size, platform_angle),
                 sprite_bounds(weapon_pos, weapon_size, angle),
             ]);
+            let weapon = if let Some(layers) = &art.mounted_guns[gun as usize] {
+                let (base_size, base_offset) = match gun {
+                    Gun::Artillery => (platform_size * 0.82, Vec2::ZERO),
+                    Gun::HeavyMachineGun => (platform_size * 0.86, Vec2::ZERO),
+                    Gun::Missile => (Vec2::splat(43.), Vec2::ZERO),
+                    _ => (weapon_size, pivot_offset),
+                };
+                p.image(
+                    MOUNT_BASE_GROUP,
+                    id,
+                    &layers.base,
+                    base_size,
+                    pos + Vec2::from_angle(platform_angle).rotate(base_offset),
+                    5.2,
+                    platform_angle,
+                    detail,
+                );
+                &layers.top
+            } else {
+                &art.guns[gun as usize]
+            };
             p.image(
                 6,
                 id,
-                &art.guns[gun as usize],
+                weapon,
                 weapon_size,
                 weapon_pos,
                 MOUNT_WEAPON_DEPTH,
@@ -1180,7 +1315,7 @@ pub fn draw_world(
             enemy,
             &brood_details[enemy.kind.brood_index()],
             ui.map_scale,
-            ui.hovered_enemy == Some(enemy.id),
+            ui.hovered_enemy == Some(enemy.id) || ui.selected_enemy == Some(enemy.id),
         );
     }
 
@@ -1221,7 +1356,11 @@ pub fn draw_world(
 
     for fx in &battle.effects {
         if !visible_to_player(&battle, fx.pos)
-            && !matches!(fx.kind, FxKind::FlameImpact { start, .. } if visible_to_player(&battle, start))
+            && !matches!(
+                fx.kind,
+                FxKind::FlameImpact { start, .. } | FxKind::TunnelPassage { entry: start }
+                    if visible_to_player(&battle, start)
+            )
         {
             continue;
         }
@@ -1292,7 +1431,17 @@ pub fn draw_world(
                 0.96,
                 0.,
             ),
-            FxKind::Spit | FxKind::AcidLob => (&art.glow, None, 0.73, 0.),
+            FxKind::Spit | FxKind::AcidLob => (&art.glow, None, 0.86, fx.facing.to_angle()),
+            FxKind::NeedleVolley
+            | FxKind::NeedleSuppression
+            | FxKind::EtchingSpit
+            | FxKind::Corrosion
+            | FxKind::ScaleCloud
+            | FxKind::TunnelPassage { .. } => {
+                brood_abilities::draw(&mut p, &art, fx, t);
+                continue;
+            }
+            FxKind::ShellImpact => (&art.glow, None, (1. - t) * 0.92, fx.facing.to_angle()),
         };
         if matches!(
             fx.kind,
@@ -1322,6 +1471,8 @@ pub fn draw_world(
             )
         } else if matches!(fx.kind, FxKind::Dirt) {
             (fx.pos, Vec2::splat(fx.size * (0.8 + t * 1.1)))
+        } else if matches!(fx.kind, FxKind::ShellImpact) {
+            (fx.pos, Vec2::new(15. + t * 22., fx.size * (0.8 + t * 0.4)))
         } else {
             (fx.pos, Vec2::splat(fx.size))
         };
@@ -1335,6 +1486,7 @@ pub fn draw_world(
                 color: match fx.kind {
                     FxKind::Spit => Color::srgba(0.62, 0.78, 0.29, opacity),
                     FxKind::AcidLob => Color::srgba(0.78, 0.68, 0.29, opacity),
+                    FxKind::ShellImpact => Color::srgba(1., 0.76, 0.36, opacity),
                     _ => Color::srgba(1., 1., 1., opacity),
                 },
                 ..default()
@@ -1358,6 +1510,78 @@ mod tests {
     use crate::combat::{DeathOrigin, Kind};
     use crate::outposts::research::Research;
     use crate::simulate_battle;
+
+    #[test]
+    fn mounted_weapon_bases_stay_on_the_platform_when_the_weapon_turns_and_recoils() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy_kira_audio::AudioSource;
+
+        let battle = Battle::siege(Side::Outpost);
+        let wall = battle
+            .mounts
+            .iter()
+            .position(|mount| mount.outward == Vec2::X && mount.gun.is_some())
+            .unwrap();
+        let camp = battle
+            .mounts
+            .iter()
+            .position(|mount| mount.in_camp())
+            .unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<DrawCache>()
+            .init_resource::<fog::Fog>()
+            .init_resource::<Interface>()
+            .insert_resource(battle)
+            .add_systems(Update, draw_world);
+        let art = Art::load(app.world().resource::<AssetServer>(), false);
+        app.insert_resource(art);
+        app.world_mut().spawn(Window::default());
+
+        let transform = |app: &App, group, id| {
+            let world = app.world();
+            let entity = world.resource::<DrawCache>().entities[&(group, id)];
+            *world.get::<Transform>(entity).unwrap()
+        };
+        for (slot, gun) in [
+            (wall, Gun::MachineGun),
+            (wall, Gun::Flamethrower),
+            (wall, Gun::Artillery),
+            (wall, Gun::HeavyMachineGun),
+            (camp, Gun::Mortar),
+            (camp, Gun::Missile),
+        ] {
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            let mount = &mut battle.mounts[slot];
+            mount.gun = Some(gun);
+            mount.aim = mount.outward;
+            mount.recoil = 0.;
+            app.update();
+
+            let id = slot as u64;
+            let platform = transform(&app, 5, id * 2);
+            let base = transform(&app, MOUNT_BASE_GROUP, id);
+            let raised = transform(&app, 6, id);
+            assert_eq!(base.rotation, platform.rotation);
+            assert_eq!(raised.rotation, base.rotation);
+            assert!(platform.translation.z < base.translation.z);
+            assert!(base.translation.z < raised.translation.z);
+
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            let mount = &mut battle.mounts[slot];
+            mount.aim = mount.outward.perp();
+            mount.recoil = 1.;
+            app.update();
+
+            assert_eq!(transform(&app, MOUNT_BASE_GROUP, id), base);
+            let turned = transform(&app, 6, id);
+            assert_ne!(turned.rotation, raised.rotation);
+            assert_ne!(turned.translation, raised.translation);
+        }
+    }
 
     #[test]
     fn ground_brood_draws_in_front_of_overlapping_armed_mounts() {
@@ -1418,6 +1642,76 @@ mod tests {
         battle.mounts[mount_index].gun = None;
         app.update();
         assert_eq!(depth(&app, (9, id)), ground_depth);
+    }
+
+    #[test]
+    fn corpses_draw_below_walking_soldiers() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy_kira_audio::AudioSource;
+
+        let mut battle = Battle::siege(Side::Outpost);
+        for _ in 0..180 {
+            battle.tick(1. / 30.);
+        }
+        battle.start_night();
+        battle.tick(crate::hive::Hive::FIRST_HATCH);
+        battle.light = 1.;
+
+        let mount = &mut battle.mounts[crate::combat::WALL_MOUNT_COUNT];
+        mount.gun = Some(Gun::Mortar);
+        let position = mount.pos;
+        let (soldier, guard) = battle
+            .guards
+            .iter_mut()
+            .enumerate()
+            .find(|(_, guard)| !guard.in_armory_doorway() && guard.walk_phase().is_some())
+            .unwrap();
+        guard.pos = position;
+        let enemy = &mut battle.enemies[0];
+        enemy.pos = position;
+        let id = enemy.id;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<DrawCache>()
+            .init_resource::<fog::Fog>()
+            .init_resource::<Interface>()
+            .insert_resource(battle)
+            .add_systems(Update, draw_world);
+        let art = Art::load(app.world().resource::<AssetServer>(), false);
+        app.insert_resource(art);
+        app.world_mut().spawn(Window::default());
+
+        let depth = |app: &App, key| {
+            let world = app.world();
+            let entity = world.resource::<DrawCache>().entities[&key];
+            world.get::<Transform>(entity).unwrap().translation.z
+        };
+        for kind in [Kind::WoodAnt, Kind::FireWasp] {
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                let enemy = &mut battle.enemies[0];
+                enemy.kind = kind;
+                enemy.life = enemy.max_life;
+                enemy.state = EnemyState::Advance;
+            }
+            app.update();
+            let soldier_depth = depth(&app, (42, soldier as u64));
+            assert!(depth(&app, (9, id)) > soldier_depth, "{kind:?}");
+
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                let enemy = &mut battle.enemies[0];
+                enemy.life = 0.;
+                enemy.state = EnemyState::Dead(0.);
+            }
+            app.update();
+            let corpse_depth = depth(&app, (9, id));
+            assert!(corpse_depth < soldier_depth, "{kind:?}");
+            assert!(depth(&app, (8, id * 2)) < corpse_depth, "{kind:?}");
+        }
     }
 
     #[test]
@@ -1623,10 +1917,13 @@ mod tests {
             if side == Side::Hive {
                 assert!(battle.apply_order(
                     side,
-                    crate::combat::orders::PlayerOrder::Hive(Order::AddBrood(Hatch {
-                        kind: Kind::WoodAnt,
-                        approach: Approach::East,
-                    })),
+                    crate::combat::orders::PlayerOrder::Hive(Order::AddBrood(
+                        Hatch {
+                            kind: Kind::WoodAnt,
+                            approach: Approach::East,
+                        },
+                        1,
+                    )),
                 ));
             }
             let mut app = camera_app();
@@ -1724,7 +2021,7 @@ mod tests {
             let mut battle = app.world_mut().resource_mut::<Battle>();
             battle.scrap = 100;
             battle.research_points = 100;
-            battle.complete_research(Research::SearchlightDesign);
+            battle.mark_researched(Research::SearchlightDesign);
             assert!(battle.place_wall_equipment(equipment, tile));
         }
         app.update();
@@ -1877,82 +2174,179 @@ mod tests {
     }
 
     #[test]
-    fn engineering_repeats_ground_placement() {
-        use crate::{combat::TrapKind, outposts::research::Research};
+    fn engineering_repeats_traps_and_confirms_or_cancels_barrier_lines() {
+        use crate::combat::TrapKind;
         use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
 
         let mut app = camera_app();
         app.update();
-        let click = |app: &mut App, pos: Vec2| {
-            let world = app.world_mut();
-            let ui = world.resource::<Interface>();
-            let offset = (pos - ui.map_center) * Vec2::new(1., -1.) / ui.map_scale;
-            let (window, size) = world
-                .query::<(Entity, &Window)>()
-                .single(world)
-                .map(|(entity, window)| (entity, Vec2::new(window.width(), window.height())))
-                .unwrap();
-            world.write_message(WindowEvent::CursorMoved(CursorMoved {
-                window,
-                position: size * 0.5 + offset,
-                delta: None,
-            }));
-            for state in [ButtonState::Pressed, ButtonState::Released] {
-                world.write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+        let move_and_buttons =
+            |app: &mut App, pos: Vec2, buttons: &[(MouseButton, ButtonState)]| {
+                let world = app.world_mut();
+                let ui = world.resource::<Interface>();
+                let offset = (pos - ui.map_center) * Vec2::new(1., -1.) / ui.map_scale;
+                let (window, size) = world
+                    .query::<(Entity, &Window)>()
+                    .single(world)
+                    .map(|(entity, window)| (entity, Vec2::new(window.width(), window.height())))
+                    .unwrap();
+                world.write_message(WindowEvent::CursorMoved(CursorMoved {
                     window,
-                    button: MouseButton::Left,
-                    state,
+                    position: size * 0.5 + offset,
+                    delta: None,
                 }));
+                for &(button, state) in buttons {
+                    world.write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+                        window,
+                        button,
+                        state,
+                    }));
+                }
+                app.update();
+            };
+        let move_and_click = |app: &mut App, pos: Vec2, button: Option<MouseButton>| {
+            if let Some(button) = button {
+                move_and_buttons(
+                    app,
+                    pos,
+                    &[
+                        (button, ButtonState::Pressed),
+                        (button, ButtonState::Released),
+                    ],
+                );
+            } else {
+                move_and_buttons(app, pos, &[]);
             }
-            app.update();
         };
 
         {
             let mut battle = app.world_mut().resource_mut::<Battle>();
             battle.scrap = 1_000;
-            battle.research_points = 100;
-            for project in [Research::WorkshopMethods, Research::SalvageSorting] {
-                battle.complete_research(project);
-            }
         }
         app.world_mut()
             .resource_mut::<Interface>()
-            .start_placement(TrapKind::Stakes);
+            .start_placement(TrapKind::Pit);
         for x in [-68., 68.] {
-            click(&mut app, Vec2::new(x, FORT + 66.));
+            move_and_click(&mut app, Vec2::new(x, FORT + 66.), Some(MouseButton::Left));
         }
         assert_eq!(app.world().resource::<Battle>().traps.len(), 2);
         assert!(app.world().resource::<Interface>().placement.is_some());
         app.world_mut()
-            .resource_mut::<Battle>()
-            .complete_research(Research::MetalBarriers);
-        click(&mut app, Vec2::new(0., -(FORT + 66.)));
-        let battle = app.world().resource::<Battle>();
-        assert_eq!(battle.traps.len(), 3);
-        assert!(
-            battle
-                .traps
-                .iter()
-                .all(|trap| trap.kind == TrapKind::MetalBarrier)
-        );
+            .resource_mut::<Interface>()
+            .start_placement(TrapKind::Stakes);
+        let east = Vec2::new(FORT + 66., 0.);
+        move_and_click(&mut app, east, None);
+        let ui = app.world().resource::<Interface>();
+        let first = ui.barrier_preview.as_ref().unwrap().segments[0];
+        assert!(first.pos.distance(east) < 0.1);
+        assert_eq!(first.angle, std::f32::consts::FRAC_PI_2);
+        let start = Vec2::new(-96., -(FORT + 66.));
+        let end = start + Vec2::X * 90.;
+        move_and_click(&mut app, start, Some(MouseButton::Left));
+        move_and_click(&mut app, end, None);
+        let ui = app.world().resource::<Interface>();
+        assert!(ui.barrier_start.unwrap().distance(start) < 0.1);
+        assert!(ui.placement_preview.unwrap().distance(end) < 0.1);
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 2);
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Escape);
-        app.update();
+        move_and_click(&mut app, end, Some(MouseButton::Left));
+        let battle = app.world().resource::<Battle>();
+        assert_eq!(battle.traps.len(), 4);
+        assert!(
+            battle.traps[2..]
+                .iter()
+                .all(|trap| trap.kind == TrapKind::Stakes && trap.barrier_angle == Some(0.))
+        );
+        let id = battle.traps[3].id;
+        let pos = battle.traps[3].pos;
+        move_and_click(&mut app, start, Some(MouseButton::Left));
+        move_and_click(&mut app, pos, Some(MouseButton::Right));
         assert!(app.world().resource::<Interface>().placement.is_none());
+        assert!(app.world().resource::<Interface>().barrier_start.is_none());
         assert!(!app.world().resource::<Interface>().game_menu_open);
-        let id = app.world().resource::<Battle>().traps[2].id;
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 4);
         assert_eq!(
             app.world().resource::<Interface>().hovered,
             Some(FortTarget::Trap(id))
         );
+        move_and_click(&mut app, start, Some(MouseButton::Left));
+        let selected = |app: &App| {
+            app.world()
+                .resource::<Interface>()
+                .barrier_sale
+                .as_ref()
+                .map(|sale| (sale.quote.ids.clone(), sale.locked))
+        };
+        let first = app.world().resource::<Battle>().traps[2].id;
+        assert_eq!(selected(&app), Some((vec![first], false)));
+        move_and_click(&mut app, pos, None);
+        assert_eq!(selected(&app), Some((vec![first, id], false)));
+        move_and_click(&mut app, pos, Some(MouseButton::Left));
+        move_and_click(&mut app, start, None);
+        assert_eq!(selected(&app), Some((vec![first, id], true)));
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 4);
+        move_and_click(&mut app, pos, Some(MouseButton::Right));
+        assert!(!app.world().resource::<Interface>().editing_traps());
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 4);
+
+        move_and_buttons(
+            &mut app,
+            start,
+            &[(MouseButton::Left, ButtonState::Pressed)],
+        );
+        move_and_click(&mut app, pos, None);
+        assert_eq!(selected(&app), Some((vec![first, id], false)));
+        move_and_buttons(&mut app, pos, &[(MouseButton::Left, ButtonState::Released)]);
+        assert_eq!(selected(&app), Some((vec![first, id], true)));
+        move_and_click(&mut app, pos, Some(MouseButton::Right));
         app.world_mut()
             .resource_scope(|world, mut battle: Mut<Battle>| {
-                let pos = battle.traps[2].pos;
                 let mut ui = world.resource_mut::<Interface>();
+                activate_map(&mut battle, &mut ui, start, true);
                 activate_map(&mut battle, &mut ui, pos, true);
-                assert_eq!(ui.selected, Some(FortTarget::Trap(id)));
+                let funds = battle.scrap;
+                let ctx = egui::Context::default();
+                let mut frame = |events| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(760., 570.),
+                            )),
+                            events,
+                            ..default()
+                        },
+                        |root| crate::ui::day::placement_hint(root.ctx(), &mut battle, &mut ui),
+                    );
+                    output.textures_delta.clear();
+                    output
+                };
+                frame(vec![]);
+                let output = frame(vec![]);
+                assert!(output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "8")
+                }));
+                let point = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == "Sell" => {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                frame(vec![egui::Event::PointerMoved(point)]);
+                for pressed in [true, false] {
+                    frame(vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                assert_eq!(battle.traps.len(), 2);
+                assert_eq!(battle.scrap, funds + 8);
             });
     }
 
@@ -1990,6 +2384,7 @@ mod tests {
             battle.enemies.push(Enemy {
                 id: 20,
                 spawn_night: 0,
+                solo_damage: None,
                 pos: enemy_position,
                 facing: Vec2::X,
                 life: 24.,
@@ -1997,15 +2392,17 @@ mod tests {
                 kind: Kind::WoodAnt,
                 mutation: 1,
                 adaptations: Default::default(),
+                assault_bonus: Default::default(),
+                ability_state: Default::default(),
                 shielded: false,
                 empowered: false,
                 haste: false,
                 split_released: false,
-                solo_damage: None,
                 boss: false,
                 stride: 0.,
                 approach: Vec2::NEG_X,
                 detour: None,
+                barrier_detour: None,
                 damage_flash: 0.,
                 slow: 0.,
                 burn: 0.,
@@ -2071,6 +2468,24 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Interface>().hovered_enemy, Some(20));
 
+        let (window, _) = point(&mut app, enemy_position);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut()
+                .write_message(WindowEvent::MouseButtonInput(MouseButtonInput {
+                    window,
+                    button: MouseButton::Left,
+                    state,
+                }));
+        }
+        app.update();
+        hover(&mut app, weapon);
+        app.update();
+        let ui = app.world().resource::<Interface>();
+        assert_eq!(ui.selected_enemy, Some(20));
+        assert!(ui.hovered_enemy.is_none());
+
+        hover(&mut app, enemy_position);
+        app.update();
         let (window, position) = point(&mut app, enemy_position);
         app.world_mut()
             .write_message(WindowEvent::MouseWheel(MouseWheel {
@@ -2121,7 +2536,7 @@ mod tests {
             Some(FortTarget::Mount(slot))
         );
         tap(&mut app, enemy_position);
-        assert_eq!(app.world().resource::<Interface>().hovered_enemy, Some(20));
+        assert_eq!(app.world().resource::<Interface>().selected_enemy, Some(20));
 
         let world = app.world_mut();
         let delta = std::time::Duration::from_millis(1_500);
@@ -2232,6 +2647,7 @@ mod tests {
         battle.enemies.push(Enemy {
             id: 21,
             spawn_night: 0,
+            solo_damage: None,
             pos: center,
             facing: Vec2::X,
             life: 24.,
@@ -2239,15 +2655,17 @@ mod tests {
             kind: Kind::WoodAnt,
             mutation: 1,
             adaptations: Default::default(),
+            assault_bonus: Default::default(),
+            ability_state: Default::default(),
             shielded: false,
             empowered: false,
             haste: false,
             split_released: false,
-            solo_damage: None,
             boss: false,
             stride: 0.,
             approach: Vec2::NEG_X,
             detour: None,
+            barrier_detour: None,
             damage_flash: 0.,
             slow: 0.,
             burn: 0.,
@@ -2366,6 +2784,7 @@ mod tests {
         assert!(
             Research::ALL
                 .into_iter()
+                .filter(|&project| project != Research::MachineGunBlueprints)
                 .all(|project| !battle.researched(project))
         );
         for gun in Gun::ALL {
@@ -2379,7 +2798,10 @@ mod tests {
         );
         let battle = app.world().resource::<Battle>();
         for project in Research::ALL {
-            assert_eq!(battle.researched(project), project.available_in_workshop());
+            assert_eq!(
+                battle.researched(project),
+                project.available_in_workshop() || project == Research::MachineGunBlueprints
+            );
         }
         for gun in Gun::ALL {
             assert!(battle.gun_unlocked(gun), "{gun:?}");
@@ -2413,8 +2835,8 @@ mod tests {
     }
 
     #[test]
-    fn hive_cheat_shortcuts_grant_colony_resources_and_shift_unlocks_evolution_and_advances_day() {
-        use crate::hive::Evolution;
+    fn hive_cheat_shortcuts_grant_resources_workers_and_brood() {
+        use crate::hive::{Evolution, WorkerRole};
 
         let mut app = camera_app();
         app.insert_resource(Battle::siege(Side::Hive));
@@ -2422,9 +2844,13 @@ mod tests {
         press_up(&mut app, &[KeyCode::ControlLeft]);
         let battle = app.world().resource::<Battle>();
         let hive = battle.hive.as_ref().unwrap();
-        assert_eq!(hive.resources, [10_060, 10_025, 10_016]);
-        assert_eq!(hive.research_points, 10_008);
+        assert_eq!(hive.resources, [10_060, 10_025, 10_008]);
+        assert_eq!(
+            (hive.population(), hive.assigned(WorkerRole::Queen)),
+            (11, 4)
+        );
         assert_eq!(battle.night, 1);
+        assert_eq!(hive.army_size(), 0);
         assert!(
             Evolution::ALL
                 .into_iter()
@@ -2434,14 +2860,22 @@ mod tests {
         press_up(&mut app, &[KeyCode::ControlRight, KeyCode::ShiftLeft]);
         let battle = app.world().resource::<Battle>();
         let hive = battle.hive.as_ref().unwrap();
-        assert_eq!(hive.resources, [20_060, 20_025, 20_016]);
-        assert_eq!(hive.research_points, 20_008);
+        assert_eq!(hive.resources, [20_060, 20_025, 20_008]);
+        assert_eq!(
+            (hive.population(), hive.assigned(WorkerRole::Queen)),
+            (14, 7)
+        );
         assert_eq!(battle.night, 2);
         assert!(
             Evolution::ALL
                 .into_iter()
                 .all(|project| hive.researched(project))
         );
+        for kind in Kind::HIVE {
+            assert_eq!(hive.army_kind(kind), 10, "{kind:?}");
+            assert_eq!(hive.refundable_brood(kind), 0, "{kind:?}");
+        }
+        assert_eq!(hive.breeding_used(), 0);
         assert_eq!((battle.scrap, battle.research_points), (103, 0));
 
         app.world_mut().resource_mut::<Battle>().start_night();
@@ -2449,13 +2883,24 @@ mod tests {
         press_up(&mut app, &[KeyCode::ControlLeft, KeyCode::ShiftRight]);
         let mut battle = app.world_mut().resource_mut::<Battle>();
         assert_eq!(battle.night, 2);
+        let hive = battle.hive.as_mut().unwrap();
+        assert_eq!(hive.resources, [40_060, 40_025, 40_008]);
         assert_eq!(
-            battle.hive.as_ref().unwrap().resources,
-            [40_060, 40_025, 40_016]
+            (hive.population(), hive.assigned(WorkerRole::Queen)),
+            (20, 13)
         );
+        for kind in Kind::HIVE {
+            assert_eq!(hive.army_kind(kind), 20, "{kind:?}");
+        }
+        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 10);
+        hive.spawned = hive.wave.len();
         battle.time = battle.duration;
         battle.tick(1. / 60.);
         assert!(battle.phase == Phase::Day);
         assert_eq!(battle.night, 4);
+
+        battle.start_night();
+        let hive = battle.hive.as_ref().unwrap();
+        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 20);
     }
 }

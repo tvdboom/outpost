@@ -2,58 +2,74 @@ use bevy_egui::egui::{self, CursorIcon, Rect, Sense, load::SizedTexture};
 
 use crate::{
     hive::{Evolution, EvolutionBlocker, Hive, Order},
-    ui::hud::{
-        Glyph, inspector_tabs,
-        purchase::PurchaseBlocker,
-        research::{
-            COMPLETE, Node, RESEARCH_ACCENT, SHORTFALL, TechnologyCard, card_bounds, draw_link,
-            research_banner, scroll_tree, technology_card,
+    ui::{
+        hud::{
+            Glyph, inspector_tabs,
+            purchase::PurchaseBlocker,
+            research::{
+                COMPLETE, Node, RESEARCH_ACCENT, TechnologyCard, card_bounds, draw_link,
+                research_banner, scroll_horizontal_tree, technology_card,
+            },
         },
+        interface::INK,
     },
 };
 
 use Evolution::*;
 
-const SWARM: &[Node<Evolution>] = &[
-    (ChitinBrood, 0, 0),
-    (SiegeBrood, 1, 0),
-    (SiegePlates, 2, 0),
-    (CrushingMandibles, 3, 0),
-    (RelentlessSwarm, 4, 0),
-    (WingedBrood, 0, 1),
-    (SkyBrood, 1, 1),
-    (Slipstream, 2, 1),
-    (DeepBrood, 0, 2),
-    (RoyalBrood, 1, 2),
-    (RallyPheromones, 2, 2),
-    (SpringTendons, 0, 3),
-    (AdrenalGlands, 1, 3),
-    (LayeredCarapace, 0, 4),
-    (ReinforcedCarapace, 1, 4),
-];
-
 const COLONY: &[Node<Evolution>] = &[
-    (ScavengerCastes, 0, 0),
-    (FermentationChamber, 1, 0),
-    (EfficientFermentation, 2, 0),
-    (LarderChambers, 3, 0),
-    (BroodProvisions, 4, 0),
-    (NurseryExpansion, 1, 1),
-    (DeepNurseries, 2, 1),
-    (ResinChannels, 0, 2),
-    (EssencePools, 0, 3),
-    (EssenceVeins, 1, 3),
-    (IncubationBeds, 0, 4),
-    (EggStudies, 1, 4),
-    (HatcheryTunnels, 2, 4),
+    (DeepBrood, 0, 0),
+    (HuskBrood, 1, 0),
+    (VenomBrood, 2, 0),
+    (LeapingBrood, 3, 0),
+    (NestingBrood, 4, 0),
+    (RelentlessSwarm, 5, 0),
+    (SpringTendons, 2, 1),
+    (AdrenalGlands, 3, 1),
+    (ChanterBrood, 4, 1),
+    (RallyPheromones, 5, 1),
+    (WingedBrood, 0, 2),
+    (SkyBrood, 1, 2),
+    (ShroudedBrood, 2, 2),
+    (Slipstream, 3, 2),
+    (FlintwingBrood, 4, 2),
+    (ChitinBrood, 0, 3),
+    (BurrowingBrood, 1, 3),
+    (SiegeBrood, 2, 3),
+    (GravecoilBrood, 3, 3),
+    (RoyalBrood, 4, 3),
+    (SiegePlates, 5, 3),
+    (CrushingMandibles, 5, 2),
+    (LayeredCarapace, 2, 4),
+    (ReinforcedCarapace, 3, 4),
+    (BastionBrood, 4, 4),
+    (MortarBrood, 5, 4),
 ];
 
-const BRANCHES: [(&str, &[Node<Evolution>]); 2] = [("Swarm", SWARM), ("Colony", COLONY)];
+const UTILITY: &[Node<Evolution>] = &[
+    (EggStudies, 0, 1),
+    (ResinForaging, 1, 0),
+    (ResinChannels, 2, 0),
+    (ScavengerCastes, 1, 1),
+    (BroodProvisions, 2, 2),
+    (EssenceForaging, 1, 2),
+    (FermentationChamber, 2, 1),
+    (EfficientFermentation, 3, 1),
+    (LarderChambers, 2, 3),
+    (QueenAttendants, 0, 3),
+    (RoyalNurses, 1, 3),
+    (IncubationBeds, 0, 4),
+    (NurseryExpansion, 1, 4),
+    (DeepNurseries, 2, 4),
+    (HatcheryTunnels, 3, 4),
+];
+
+const BRANCHES: [(&str, &[Node<Evolution>]); 2] = [("Colony", COLONY), ("Utility", UTILITY)];
 
 pub(super) fn draw(
     view: &mut egui::Ui,
     hive: &Hive,
-    textures: &[Option<SizedTexture>; Evolution::ALL.len()],
+    textures: &[Option<SizedTexture>; Evolution::SLOTS],
 ) -> Option<Order> {
     let tab = inspector_tabs(
         view,
@@ -63,55 +79,57 @@ pub(super) fn draw(
         &[
             (
                 Glyph::Research,
-                hive.research_points.to_string(),
+                hive.evolution_points().to_string(),
                 &format!(
-                    "Available Evolution points\n+{} at dawn",
-                    hive.research_income()
+                    "Available Evolution Points\n+{} next day",
+                    hive.evolution_income()
                 ),
             ),
             (
-                Glyph::Resin,
-                hive.resources[1].to_string(),
-                "Available Resin",
+                Glyph::Essence,
+                hive.essence().to_string(),
+                &format!("Available Essence\n+{} next day", hive.income()[2]),
             ),
         ],
     );
     let (_, nodes) = BRANCHES[tab];
     let mut selected = None;
-    scroll_tree(
-        view,
-        ("evolution-tree", tab),
-        nodes,
-        |view, height, size| {
-            let (canvas, _) = view.allocate_exact_size(size, Sense::hover());
-            let bounds = |column, row| card_bounds(canvas, height, column, row);
-            for &(project, column, row) in nodes {
-                if let Some(parent) = project.spec().prerequisite {
-                    let &(_, parent_column, parent_row) = nodes
-                        .iter()
-                        .find(|&&(candidate, _, _)| candidate == parent)
-                        .expect("Evolution prerequisite is in the same branch");
-                    draw_link(
+    view.scope(|view| {
+        scroll_horizontal_tree(
+            view,
+            ("evolution-tree", tab),
+            nodes,
+            |view, height, size| {
+                let (canvas, _) = view.allocate_exact_size(size, Sense::hover());
+                let bounds = |column, row| card_bounds(canvas, height, column, row);
+                for &(project, column, row) in nodes {
+                    if let Some(parent) = project.spec().prerequisite {
+                        let &(_, parent_column, parent_row) = nodes
+                            .iter()
+                            .find(|&&(candidate, _, _)| candidate == parent)
+                            .expect("Evolution prerequisite is in the same tree");
+                        draw_link(
+                            view,
+                            bounds(parent_column, parent_row).right_center(),
+                            bounds(column, row).left_center(),
+                            hive.researched(parent),
+                        );
+                    }
+                }
+                for &(project, column, row) in nodes {
+                    if card(
                         view,
-                        bounds(parent_column, parent_row).right_center(),
-                        bounds(column, row).left_center(),
-                        hive.researched(parent),
-                    );
+                        hive,
+                        project,
+                        textures[project as usize],
+                        bounds(column, row),
+                    ) {
+                        selected = Some(Order::Research(project));
+                    }
                 }
-            }
-            for &(project, column, row) in nodes {
-                if card(
-                    view,
-                    hive,
-                    project,
-                    textures[project as usize],
-                    bounds(column, row),
-                ) {
-                    selected = Some(Order::Research(project));
-                }
-            }
-        },
-    );
+            },
+        );
+    });
     selected
 }
 
@@ -127,6 +145,11 @@ fn card(
     let ready = blocker.is_none();
     let complete = matches!(blocker, Some(EvolutionBlocker::Complete));
     let locked = matches!(blocker, Some(EvolutionBlocker::Prerequisite(_)));
+    let costs = [
+        (Glyph::Research, spec.points, hive.evolution_points()),
+        (Glyph::Essence, spec.essence, hive.essence()),
+    ];
+    let costs = &costs[usize::from(spec.points == 0)..];
     let response = view.interact(
         rect,
         view.id().with(project as usize),
@@ -152,6 +175,11 @@ fn card(
         Some(EvolutionBlocker::Complete) | None => None,
     };
     response.widget_info(|| {
+        let cost_text = if spec.points == 0 {
+            format!("{} Essence", spec.essence)
+        } else {
+            format!("{} Evolution Points, {} Essence", spec.points, spec.essence)
+        };
         let status_text = status.as_ref().map_or_else(
             || if complete { "Researched" } else { "Available" },
             PurchaseBlocker::reason,
@@ -160,32 +188,12 @@ fn card(
             egui::WidgetType::Button,
             ready,
             format!(
-                "{} · {} Evolution points, {} Resin · {} · {status_text}",
-                spec.name, spec.points, spec.resin, spec.effect
+                "{} · {cost_text} · {} · {status_text}",
+                spec.name, spec.effect
             ),
         )
     });
-    if response.hovered() {
-        if let Some(EvolutionBlocker::Resources { resin, points }) = blocker {
-            research_banner(
-                &response,
-                [
-                    (points > 0)
-                        .then(|| format!("Not enough Evolution points · {points} more needed")),
-                    (resin > 0).then(|| format!("Not enough Resin · {resin} more needed")),
-                ]
-                .into_iter()
-                .flatten(),
-                SHORTFALL,
-            );
-        } else if let Some(status) = &status {
-            research_banner(&response, [status.reason().to_owned()], status.style().text);
-        } else if complete {
-            research_banner(&response, ["Researched".to_owned()], COMPLETE);
-        }
-    }
-
-    technology_card(
+    let effect_elided = technology_card(
         view,
         &response,
         TechnologyCard {
@@ -193,28 +201,64 @@ fn card(
             effect: spec.effect,
             texture,
             fit_art: false,
-            utility: false,
+            fit_effect: true,
             complete,
             locked,
             status: status.as_ref(),
-            costs: [
-                (Glyph::Research, spec.points, hive.research_points),
-                (Glyph::Resin, spec.resin, hive.resources[1]),
-            ],
+            costs,
         },
     );
+    if response.hovered() {
+        let mut lines = match blocker {
+            Some(EvolutionBlocker::Resources { essence, points }) => [
+                (points > 0).then(|| format!("Not enough Evolution Points · {points} more needed")),
+                (essence > 0).then(|| format!("Not enough Essence · {essence} more needed")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            Some(EvolutionBlocker::Complete) => vec!["Researched".to_owned()],
+            _ => status
+                .iter()
+                .map(|status| status.reason().to_owned())
+                .collect(),
+        };
+        if effect_elided {
+            lines.push(spec.effect.into());
+        }
+        if !lines.is_empty() {
+            let color = status
+                .as_ref()
+                .map_or(if complete { COMPLETE } else { INK }, |status| {
+                    status.style().text
+                });
+            research_banner(&response, lines, color);
+        }
+    }
     ready && response.clicked()
 }
 
 #[test]
-fn both_evolution_branches_have_five_tiers_and_cover_every_project() {
-    let mut seen = [false; Evolution::ALL.len()];
-    for (_, nodes) in BRANCHES {
-        let mut positions = [[false; 5]; 5];
+fn evolution_paths_cover_every_project_and_keep_predecessors_together() {
+    use crate::{combat::Kind, hive::BroodPath};
+
+    let mut seen = [false; Evolution::SLOTS];
+    let mut illustrations = std::collections::HashSet::new();
+    for (branch, nodes) in BRANCHES {
+        let mut positions = std::collections::HashSet::new();
         for &(project, column, row) in nodes {
+            let spec = project.spec();
             assert!(!std::mem::replace(&mut seen[project as usize], true));
-            assert!(!std::mem::replace(&mut positions[column][row], true));
-            if let Some(parent) = project.spec().prerequisite {
+            assert!(positions.insert((column, row)));
+            assert!(
+                illustrations.insert(spec.image),
+                "{project:?} shares artwork"
+            );
+            assert!(row < 5, "{project:?} in {branch} exceeds five rows");
+            assert!(spec.effect.ends_with('.'), "{project:?}");
+            assert!(spec.essence > 0);
+            assert!(spec.broods.len() <= 1, "{project:?}");
+            if let Some(parent) = spec.prerequisite {
                 assert!(
                     nodes
                         .iter()
@@ -224,7 +268,42 @@ fn both_evolution_branches_have_five_tiers_and_cover_every_project() {
                 assert_eq!(column, 0);
             }
         }
-        assert!(positions[4].iter().any(|&occupied| occupied));
     }
-    assert!(seen.into_iter().all(|project| project));
+    assert!(
+        Evolution::ALL
+            .into_iter()
+            .all(|project| seen[project as usize])
+    );
+
+    let roots: Vec<_> = COLONY
+        .iter()
+        .filter_map(|&(project, column, _)| (column == 0).then_some(project))
+        .collect();
+    assert_eq!(roots, [DeepBrood, WingedBrood, ChitinBrood]);
+    for ((root, path), count) in roots.into_iter().zip(BroodPath::ALL).zip([4, 3, 4]) {
+        let mut project = root;
+        for column in 0..count {
+            let [kind] = project.spec().broods else {
+                panic!("{project:?} must unlock exactly one unit");
+            };
+            assert_eq!(kind.brood_path(), path);
+            if column + 1 < count {
+                project = COLONY
+                    .iter()
+                    .map(|&(child, _, _)| child)
+                    .find(|&child| {
+                        child.spec().prerequisite == Some(project)
+                            && !child.spec().broods.is_empty()
+                    })
+                    .expect("the next brood unlock follows its lineage");
+            }
+        }
+    }
+    for kind in Kind::HIVE {
+        let unlocks = COLONY
+            .iter()
+            .filter(|&&(project, _, _)| project.spec().broods.contains(&kind))
+            .count();
+        assert_eq!(unlocks, usize::from(kind.brood().tier > 1), "{kind:?}");
+    }
 }

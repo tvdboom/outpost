@@ -10,10 +10,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::combat::{
-    Battle, CAMP_MOUNT_COUNT, Gun, MOUNT_COUNT, Material, NIGHT_DURATION, Phase, WALL_MOUNT_COUNT,
+    Battle, CAMP_MOUNT_COUNT, Gun, MOUNT_COUNT, Material, NIGHT_DURATION, Phase, TrapKind,
+    WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 17;
+const VERSION: u32 = 32;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -110,6 +111,13 @@ pub(crate) fn suggested_name(battle: &Battle) -> String {
     format!("Outpost Day {}.{EXTENSION}", battle.night)
 }
 
+pub(crate) fn is_default_title(title: &str) -> bool {
+    title.eq_ignore_ascii_case("Autosave")
+        || title
+            .strip_prefix("Outpost Day ")
+            .is_some_and(|day| day.parse::<u32>().is_ok())
+}
+
 pub(crate) fn encode_binary(title: &str, battle: &Battle) -> io::Result<Vec<u8>> {
     if battle.phase != Phase::Day {
         return Err(io::Error::other("Games can only be saved during the day"));
@@ -194,6 +202,7 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
             }
         }
     }
+    snapshot.battle.restore_shared_firing_settings();
     if snapshot.version < 6 {
         snapshot.battle.restore_legacy_gun_levels();
     }
@@ -206,18 +215,75 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
     }
     snapshot.battle.restore_legacy_watchtower();
     snapshot.battle.restore_legacy_searchlight();
+    snapshot.battle.discard_retired_combat_research();
     snapshot.battle.restore_workforce();
     if snapshot.version < 8 {
         snapshot.battle.restore_legacy_jeep();
     }
     snapshot.battle.replace_wooden_stakes();
-    if snapshot.version < 11
-        && snapshot.battle.phase == Phase::Day
+    if snapshot.version < 24 {
+        snapshot.battle.restore_legacy_brood_scale();
+    }
+    if snapshot.version < 23 {
+        for trap in &mut snapshot.battle.traps {
+            trap.restore_legacy_stone_barrier_health();
+        }
+    }
+    if snapshot.version < 22 {
+        for trap in &mut snapshot.battle.traps {
+            let old_capacity = match trap.kind {
+                TrapKind::Fire => 1,
+                TrapKind::Pit => 8,
+                TrapKind::Shock => 3,
+                _ => continue,
+            };
+            if (1..=old_capacity).contains(&trap.charges) {
+                trap.charges += trap.kind.charges() - old_capacity;
+            }
+        }
+    }
+    snapshot.battle.restore_single_use_mines();
+    if snapshot.version < 20
         && let Some(hive) = &mut snapshot.battle.hive
     {
-        hive.restore_legacy_brood_plan();
+        hive.restore_legacy_essence(snapshot.version < 19);
+        if snapshot.version < 19 {
+            hive.restore_legacy_colony();
+            if snapshot.version < 11 {
+                hive.restore_legacy_hatch_queue(snapshot.battle.phase == Phase::Day);
+            }
+        }
     }
-    if snapshot.version < 17 {
+    if snapshot.version < 21
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.restore_legacy_brood_counts();
+    }
+    if snapshot.version < 25
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.restore_split_evolutions();
+    }
+    if snapshot.version < 28 {
+        snapshot.battle.restore_consolidated_brood(snapshot.version);
+    }
+    if snapshot.version < 30
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.restore_legacy_assault_tactics(
+            snapshot.battle.night,
+            snapshot.battle.phase != Phase::Day,
+        );
+    }
+    if snapshot.version < 32
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.restore_tactic_unlocks();
+    }
+    if snapshot.version < 17
+        || (snapshot.version < 21
+            && snapshot.battle.solo_opponent() == Some(crate::hive::Side::Hive))
+    {
         for enemy in &mut snapshot.battle.enemies {
             let fraction = (enemy.life / enemy.max_life).clamp(0., 1.);
             enemy.max_life =
@@ -231,6 +297,7 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
         snapshot.battle.duration = NIGHT_DURATION;
         snapshot.battle.time = snapshot.battle.time.clamp(0., NIGHT_DURATION);
         snapshot.battle.sync_guard_roster();
+        snapshot.battle.restore_hatch_sites();
     }
     Ok(snapshot)
 }
@@ -253,6 +320,7 @@ mod browser {
 
     pub struct BrowserSave {
         key: String,
+        pub title: String,
         pub label: String,
     }
 
@@ -324,7 +392,11 @@ mod browser {
                     "{} · {:?} {}",
                     snapshot.title, snapshot.battle.phase, snapshot.battle.night
                 );
-                Some(BrowserSave { key, label })
+                Some(BrowserSave {
+                    key,
+                    title: snapshot.title,
+                    label,
+                })
             })
             .collect();
         saves.sort_by(|first, second| second.key.cmp(&first.key));
@@ -336,14 +408,132 @@ mod browser {
 mod tests {
     use super::*;
     use crate::{
-        combat::{
-            CannonRange, EnemySize, FORT, Job, Rate, Target, TrapKind, TrapTrigger,
-            orders::FortOrder,
-        },
+        combat::{CannonRange, EnemySize, FORT, Job, Rate, Target, TrapTrigger, orders::FortOrder},
         outposts::{expeditions::Route, research::Research},
     };
     use bevy::math::Vec2;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn existing_traps_gain_uses_without_resetting_uses_already_spent() {
+        let mut battle = Battle::new(true);
+        battle.scrap = 1_000;
+        let distance = FORT + 66.;
+        for (kind, direction, old_uses) in [
+            (TrapKind::Mine, Vec2::Y, 1),
+            (TrapKind::Pit, Vec2::NEG_Y, 5),
+            (TrapKind::Fire, Vec2::X, 1),
+            (TrapKind::Shock, Vec2::NEG_X, 1),
+        ] {
+            assert!(
+                battle.place_trap(kind, direction * distance),
+                "{}",
+                kind.name()
+            );
+            battle.traps.last_mut().unwrap().charges = old_uses;
+        }
+        let legacy = Snapshot {
+            version: 21,
+            title: "Older traps".to_owned(),
+            battle: &battle,
+        };
+        let mut binary = FILE_MAGIC.to_vec();
+        ciborium::into_writer(&legacy, &mut binary).unwrap();
+        for bytes in [binary, ron::to_string(&legacy).unwrap().into_bytes()] {
+            let mut restored = load_bytes(&bytes).unwrap();
+            let uses: Vec<_> = restored.traps.iter().map(|trap| trap.charges).collect();
+            assert_eq!(uses, [1, 27, 12, 18]);
+
+            restored.traps[1].charges = 1;
+            restored.traps[0].charges = 7;
+            let saved = encode_binary("Current traps", &restored).unwrap();
+            let restored = load_bytes(&saved).unwrap();
+            assert_eq!(restored.traps[0].charges, 1);
+            assert_eq!(restored.traps[1].charges, 1);
+        }
+    }
+
+    #[test]
+    fn older_saves_keep_unlocked_projects_and_drop_retired_combat_research() {
+        let mut battle = Battle::new(true);
+        battle.mark_researched(Research::SearchlightDesign);
+        battle.mark_researched(Research::RetiredSearchlightUpgrade);
+        battle.mark_researched(Research::AreaDenial);
+        battle.mark_researched(Research::RetiredSustainedBarrage);
+        battle.mark_researched(Research::FieldEmplacements);
+
+        for bytes in [
+            encode_binary("Old research", &battle).unwrap(),
+            encode("Old research", &battle).unwrap().into_bytes(),
+        ] {
+            let restored = load_bytes(&bytes).unwrap();
+            assert!(restored.researched(Research::SearchlightDesign));
+            assert!(!restored.researched(Research::RetiredSearchlightUpgrade));
+            assert!(!restored.can_research(Research::RetiredSearchlightUpgrade));
+            assert!(restored.researched(Research::AreaDenial));
+            assert!(!restored.researched(Research::RetiredSustainedBarrage));
+            assert!(!restored.can_research(Research::RetiredSustainedBarrage));
+            assert!(restored.researched(Research::FieldEmplacements));
+            assert!(!restored.researched(Research::SurveyOptics));
+        }
+    }
+
+    #[test]
+    fn a_legacy_pending_hatch_relocates_before_it_emerges() {
+        use crate::combat::{EnemyState, FIELD};
+
+        let mut battle = Battle::new(true);
+        battle.start_night();
+        battle.tick(0.16);
+        let enemy = &mut battle.enemies[0];
+        enemy.pos = Vec2::X * FIELD;
+        enemy.facing = Vec2::NEG_X;
+        enemy.state = EnemyState::Emerging(0.3);
+        let id = enemy.id;
+
+        let saved = encode("Pending hatch", &battle).unwrap();
+        let restored = load_bytes(saved.as_bytes()).unwrap();
+        let enemy = &restored.enemies[0];
+        assert_eq!(enemy.id, id);
+        assert!(matches!(enemy.state, EnemyState::Emerging(0.3)));
+        assert!(restored.can_see(enemy.emergence_pos()));
+    }
+
+    #[test]
+    fn legacy_melee_attackers_close_the_gap_after_brood_shrink() {
+        use crate::combat::{Barrier, EnemyState, Fx, FxKind, Kind};
+
+        let mut battle = Battle::new(true);
+        battle.start_night();
+        battle.tick(0.16);
+        let enemy = &mut battle.enemies[0];
+        enemy.kind = Kind::CrownTarantula;
+        enemy.boss = true;
+        enemy.pos = Vec2::Y * (FORT + 12. + 348. * 0.34);
+        enemy.state = EnemyState::Attack {
+            time: 0.,
+            landed: false,
+            barrier: Barrier::Wall,
+        };
+        battle.effects.push(Fx {
+            id: 100,
+            kind: FxKind::DisturbedGround,
+            pos: enemy.pos,
+            facing: Vec2::NEG_Y,
+            age: 2.,
+            life: 1.4,
+            size: 348.,
+        });
+        let restored = restore(Snapshot {
+            version: 23,
+            title: "Older siege".to_owned(),
+            battle,
+        })
+        .unwrap()
+        .battle;
+        assert!(matches!(restored.enemies[0].state, EnemyState::Advance));
+        assert_eq!(restored.effects[0].size, 174.);
+    }
 
     #[test]
     fn binary_save_replaces_the_file_during_the_day_and_preserves_it_at_night() {
@@ -449,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_hatch_queue_becomes_daily_assignments_without_paying_twice() {
+    fn legacy_hatch_queue_joins_the_army_without_paying_twice() {
         use crate::{
             combat::Kind,
             hive::{Approach, Hatch, Side},
@@ -458,10 +648,11 @@ mod tests {
         let mut battle = Battle::siege(Side::Hive);
         let hive = battle.hive.as_mut().unwrap();
         hive.resources[0] = 52;
-        hive.wave.push(Hatch {
+        let hatch = Hatch {
             kind: Kind::StagBeetle,
             approach: Approach::East,
-        });
+        };
+        hive.wave.push(hatch);
         let mut legacy = encode("Legacy Hive", &battle)
             .unwrap()
             .replacen(&format!("version:{VERSION}"), "version:9", 1)
@@ -469,54 +660,477 @@ mod tests {
         let evolution_start = legacy.find("evolution:").unwrap();
         let mutation_start = legacy.find("mutation:").unwrap();
         legacy.replace_range(evolution_start..mutation_start, "");
-        let plan_start = legacy.find("brood_plan:").unwrap();
-        let wave_start = legacy.find("wave:").unwrap();
+        let plan_start = legacy.find("army:").unwrap();
+        let wave_start = legacy.find(",wave:").unwrap() + 1;
         legacy.replace_range(plan_start..wave_start + "wave".len(), "queue");
 
         let migrated = load_bytes(legacy.as_bytes()).unwrap();
         let hive = migrated.hive.as_ref().unwrap();
         assert!(hive.wave.is_empty());
-        assert_eq!(hive.planned_at(Kind::StagBeetle, Approach::East), 1);
-        assert!(hive.can_add_brood(Kind::FireWasp));
-        assert!(!hive.can_add_brood(Kind::VenomTick));
-        assert_eq!(hive.resources[0], 60);
+        assert_eq!(hive.army_at(hatch), 1);
+        assert!(hive.affordable_brood(Kind::FireWasp) > 0);
+        assert_eq!(hive.affordable_brood(Kind::VenomTick), 0);
+        assert_eq!(hive.resources[0], 52);
         let mut restored = load_bytes(&encode_binary("Hive", &migrated).unwrap()).unwrap();
         restored.start_night();
         let hive = restored.hive.as_ref().unwrap();
         assert_eq!(hive.resources[0], 52);
-        assert_eq!(hive.planned_at(Kind::StagBeetle, Approach::East), 1);
+        assert_eq!(hive.army_at(hatch), 1);
         assert_eq!(hive.wave.len(), 1);
         assert_eq!(hive.wave[0].approach, Approach::East);
     }
 
     #[test]
-    fn saves_keep_current_and_legacy_anti_air_modes() {
-        use crate::combat::AntiAirMode;
+    fn legacy_evolution_points_become_essence_in_both_save_formats() {
+        use crate::hive::{Side, WorkerRole};
+
+        let battle = Battle::siege(Side::Hive);
+        let assert_migrated = |battle: Battle, essence, attendants, foragers| {
+            let hive = battle.hive.as_ref().unwrap();
+            assert_eq!(hive.resources, [60, 25, essence]);
+            assert_eq!(hive.evolution_points(), 8);
+            assert_eq!(hive.assigned(WorkerRole::Queen), attendants);
+            assert_eq!(hive.assigned(WorkerRole::Evolution), 2);
+            assert_eq!(hive.assigned(WorkerRole::Essence), foragers);
+            let round_trip = load_bytes(&encode_binary("Migrated Hive", &battle).unwrap()).unwrap();
+            let restored = round_trip.hive.as_ref().unwrap();
+            assert_eq!(restored.resources, hive.resources);
+            assert_eq!(restored.assigned(WorkerRole::Queen), attendants);
+        };
+        for (version, legacy_essence, attendants, foragers) in
+            [(18u32, Some(16u32), 0, 1), (19, None, 1, 0)]
+        {
+            let legacy_queen_slot = u32::from(version == 18);
+            let resources = legacy_essence.map_or_else(
+                || "resources:(60,25)".to_owned(),
+                |essence| format!("resources:(60,25,{essence})"),
+            );
+            let ron = encode("Legacy Hive", &battle)
+                .unwrap()
+                .replacen(
+                    &format!("version:{VERSION}"),
+                    &format!("version:{version}"),
+                    1,
+                )
+                .replace("resources:(60,25,8)", &resources)
+                .replace(
+                    "workers:(3,2,0,1,1)",
+                    &format!("workers:(3,2,{legacy_queen_slot},2),research_points:11"),
+                );
+            let essence = legacy_essence.unwrap_or_default() + 11;
+            assert_migrated(
+                load_bytes(ron.as_bytes()).unwrap(),
+                essence,
+                attendants,
+                foragers,
+            );
+
+            let mut saved_battle = ciborium::value::Value::serialized(&battle).unwrap();
+            let (_, hive) = saved_battle
+                .as_map_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("hive"))
+                .unwrap();
+            let hive = hive.as_map_mut().unwrap();
+            for (name, field) in hive.iter_mut() {
+                match name.as_text() {
+                    Some("resources") => {
+                        let amounts = field.as_array_mut().unwrap();
+                        amounts.truncate(2);
+                        amounts.extend(legacy_essence.map(Into::into));
+                    }
+                    Some("workers") => {
+                        let workers = field.as_array_mut().unwrap();
+                        workers.truncate(4);
+                        workers[2] = legacy_queen_slot.into();
+                        workers[3] = 2u32.into();
+                    }
+                    _ => {}
+                }
+            }
+            hive.push(("research_points".into(), 11u32.into()));
+            let mut bytes = FILE_MAGIC.to_vec();
+            ciborium::into_writer(
+                &Snapshot {
+                    version,
+                    title: "Legacy Hive".to_owned(),
+                    battle: saved_battle,
+                },
+                &mut bytes,
+            )
+            .unwrap();
+            assert_migrated(load_bytes(&bytes).unwrap(), essence, attendants, foragers);
+        }
+    }
+
+    #[test]
+    fn legacy_evolution_flags_keep_unlocked_species_and_forage_upgrades() {
+        use crate::{
+            combat::Kind,
+            hive::{Evolution, Side},
+        };
+
+        let battle = Battle::siege(Side::Hive);
+        let mut legacy = encode("Legacy Hive", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:24", 1)
+            .replace("evolution_points:8,", "");
+        let start = legacy.find("evolution:").unwrap() + "evolution:".len();
+        let end = legacy[start..].find(')').unwrap() + start + 1;
+        let mut flags = [false; 28];
+        for project in [
+            Evolution::ChitinBrood,
+            Evolution::SiegeBrood,
+            Evolution::DeepBrood,
+            Evolution::Slipstream,
+            Evolution::ScavengerCastes,
+        ] {
+            flags[project as usize] = true;
+        }
+        legacy.replace_range(start..end, &ron::to_string(&flags).unwrap());
+
+        let restored = load_bytes(legacy.as_bytes()).unwrap();
+        let binary = encode_binary("Migrated Hive", &restored).unwrap();
+        for battle in [restored, load_bytes(&binary).unwrap()] {
+            let hive = battle.hive.as_ref().unwrap();
+            assert_eq!((hive.essence(), hive.evolution_points()), (8, 8));
+            for kind in [
+                Kind::MossWeevil,
+                Kind::VenomTick,
+                Kind::RootGrub,
+                Kind::RhinoBeetle,
+                Kind::LanternMoth,
+            ] {
+                assert_eq!(hive.unlock_requirement(kind), None);
+            }
+            assert_eq!(
+                hive.unlock_requirement(Kind::DiveDragonfly),
+                Some(Evolution::SkyBrood)
+            );
+            assert_eq!(hive.income(), [48, 16, 3]);
+            assert!(!hive.researched(Evolution::EggStudies));
+        }
+    }
+
+    #[test]
+    fn retired_brood_merge_into_the_original_roster_in_both_save_formats() {
+        use crate::{
+            combat::Kind,
+            hive::{Approach, Hatch, Side},
+        };
+        use ciborium::value::Value;
+
+        #[derive(Serialize)]
+        enum RetiredKind {
+            WaxHauler,
+            DuskMoth,
+        }
+
+        #[derive(Serialize)]
+        struct RetiredHatch {
+            kind: RetiredKind,
+            approach: Approach,
+        }
+
+        let battle = Battle::siege(Side::Hive);
+        let ash = Kind::LanternMoth.brood_index();
+        let west = Approach::West as usize;
+        let mut army = [[0_u32; 4]; 25];
+        army[ash][west] = 2;
+        army[19][west] = 1;
+        army[20][west] = 3;
+        army[24][west] = 4;
+        let mut mutations = [1_u8; 25];
+        mutations[ash] = 2;
+        mutations[19] = 3;
+        mutations[24] = 4;
+        let mut evolution = vec![false; 56];
+        evolution[52] = true;
+        let hatched = [RetiredKind::WaxHauler, RetiredKind::DuskMoth].map(|kind| RetiredHatch {
+            kind,
+            approach: Approach::West,
+        });
+
+        let mut ron = encode("Retired brood", &battle).unwrap().replacen(
+            &format!("version:{VERSION}"),
+            "version:27",
+            1,
+        );
+        let flags = evolution
+            .iter()
+            .map(bool::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        for (field, encoded) in [
+            ("army", ron::to_string(&army).unwrap()),
+            ("mutation", ron::to_string(&mutations).unwrap()),
+            ("evolution", format!("({flags})")),
+            ("wave", ron::to_string(&hatched.as_slice()).unwrap()),
+        ] {
+            let start = ron.find(&format!("{field}:")).unwrap() + field.len() + 1;
+            let end = match field {
+                "army" => ron[start..].find(",wave:").unwrap(),
+                "wave" => ron[start..].find(']').unwrap() + 1,
+                _ => ron[start..].find(')').unwrap() + 1,
+            };
+            ron.replace_range(start..start + end, &encoded);
+        }
+
+        let mut battle = Value::serialized(&battle).unwrap();
+        let hive = battle
+            .as_map_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|(key, _)| key.as_text() == Some("hive"))
+            .unwrap();
+        for (key, value) in hive.1.as_map_mut().unwrap() {
+            match key.as_text().unwrap() {
+                "army" => *value = Value::serialized(&army).unwrap(),
+                "mutation" => *value = Value::serialized(&mutations).unwrap(),
+                "evolution" => *value = Value::serialized(&evolution).unwrap(),
+                "wave" => *value = Value::serialized(&hatched.as_slice()).unwrap(),
+                _ => {}
+            }
+        }
+        let mut binary = FILE_MAGIC.to_vec();
+        ciborium::into_writer(
+            &Snapshot {
+                version: 27,
+                title: "Retired brood".into(),
+                battle,
+            },
+            &mut binary,
+        )
+        .unwrap();
+
+        for save in [ron.as_bytes(), &binary] {
+            let restored = load_bytes(save).unwrap();
+            let hive = restored.hive.as_ref().unwrap();
+            let ash_shroud = Hatch {
+                kind: Kind::LanternMoth,
+                approach: Approach::West,
+            };
+            assert_eq!(hive.army_at(ash_shroud), 9);
+            assert_eq!(hive.mutation_level(Kind::LanternMoth), 4);
+            assert_eq!(hive.unlock_requirement(Kind::LanternMoth), None);
+            assert_eq!(hive.army_kind(Kind::DiveDragonfly), 1);
+            assert_eq!(hive.mutation_level(Kind::DiveDragonfly), 3);
+            assert_eq!(hive.army_kind(Kind::Flintwing), 0);
+            assert_eq!(hive.mutation_level(Kind::Flintwing), 1);
+            assert_eq!(hive.wave, [ash_shroud; 2]);
+        }
+    }
+
+    #[test]
+    fn legacy_swarm_packs_keep_their_creatures_and_total_refund() {
+        use crate::{
+            combat::Kind,
+            hive::{Approach, Hatch, Order, Side},
+        };
+
+        let mut battle = Battle::siege(Side::Hive);
+        let hive = battle.hive.as_mut().unwrap();
+        let hatch = Hatch {
+            kind: Kind::DustMite,
+            approach: Approach::North,
+        };
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        hive.resources[0] = 54;
+        let legacy = encode("Legacy Hatchery", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:20", 1)
+            .replacen("paid:(1,0),breeding:1", "paid:(6,0)", 1);
+        let mut restored = load_bytes(legacy.as_bytes()).unwrap();
+        let hive = restored.hive.as_mut().unwrap();
+        assert_eq!(hive.army_at(hatch), 12);
+        assert_eq!(hive.breeding_used(), 2);
+        assert!(hive.apply(Order::RemoveBrood(hatch.kind, 1), false, 0.));
+        assert_eq!(hive.army_at(hatch), 11);
+
+        let current = encode_binary("Hatchery", &restored).unwrap();
+        let mut restored = load_bytes(&current).unwrap();
+        let hive = restored.hive.as_mut().unwrap();
+        assert_eq!(hive.army_at(hatch), 11);
+        assert!(hive.apply(Order::UndoBroodPurchases, false, 0.));
+        assert_eq!(hive.army_size(), 0);
+        assert_eq!(hive.breeding_used(), 0);
+        assert_eq!(hive.resources[0], 60);
+    }
+
+    #[test]
+    fn saved_hatchery_purchases_refund_the_original_prices() {
+        use crate::{
+            combat::Kind,
+            hive::{Approach, Evolution, Hatch, Order, Side},
+        };
+
+        let mut battle = Battle::siege(Side::Hive);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.apply_cheat(false);
+        hive.resources = [150, 200, 100];
+        let hatch = Hatch {
+            kind: Kind::FireWasp,
+            approach: Approach::East,
+        };
+        assert!(hive.apply(Order::Research(Evolution::WingedBrood), false, 0.));
+        let full_price = hive.hatch_price(hatch.kind);
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        for project in [
+            Evolution::EggStudies,
+            Evolution::ScavengerCastes,
+            Evolution::FermentationChamber,
+            Evolution::EfficientFermentation,
+            Evolution::LarderChambers,
+            Evolution::BroodProvisions,
+        ] {
+            assert!(hive.apply(Order::Research(project), false, 0.));
+        }
+        let discounted = hive.hatch_price(hatch.kind);
+        assert_eq!(discounted[0], full_price[0] - 1);
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        let after_purchase = hive.resources;
+
+        for bytes in [
+            encode_binary("Hatchery", &battle).unwrap(),
+            encode("Hatchery", &battle).unwrap().into_bytes(),
+        ] {
+            let mut restored = load_bytes(&bytes).unwrap();
+            let hive = restored.hive.as_mut().unwrap();
+            assert_eq!(hive.army_at(hatch), 2);
+            assert!(hive.apply(Order::RemoveBrood(hatch.kind, 1), false, 0.));
+            let partial = [
+                after_purchase[0] + discounted[0],
+                after_purchase[1] + discounted[1],
+                after_purchase[2],
+            ];
+            assert_eq!(hive.resources, partial);
+            assert!(hive.apply(Order::UndoBroodPurchases, false, 0.));
+            assert_eq!(
+                hive.resources,
+                [
+                    partial[0] + full_price[0],
+                    partial[1] + full_price[1],
+                    partial[2]
+                ]
+            );
+            assert_eq!(hive.army_size(), 0);
+            assert_eq!(hive.breeding_used(), 0);
+        }
+    }
+
+    #[test]
+    fn flintwing_research_and_deployment_survive_both_save_formats() {
+        use crate::{
+            combat::Kind,
+            hive::{Approach, AssaultPhase, Evolution, Hatch, Order, Side},
+        };
+
+        let mut battle = Battle::siege(Side::Hive);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.apply_cheat(false);
+        let kind = Kind::Flintwing;
+        let hatch = Hatch {
+            kind,
+            approach: Approach::East,
+        };
+        assert!(kind.flies());
+        assert!(!hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        for project in [
+            Evolution::WingedBrood,
+            Evolution::SkyBrood,
+            Evolution::ShroudedBrood,
+            Evolution::Slipstream,
+            Evolution::FlintwingBrood,
+        ] {
+            assert!(hive.apply(Order::Research(project), false, 0.));
+        }
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        assert!(hive.apply(Order::Evolve(kind), false, 0.));
+        let order = Order::MoveBrood {
+            kind,
+            from: AssaultPhase::Opening,
+            to: AssaultPhase::Main,
+            count: 1,
+        };
+        assert!(hive.apply(order, false, 0.));
+
+        for bytes in [
+            encode_binary("Flintwing Brood", &battle).unwrap(),
+            encode("Flintwing Brood", &battle).unwrap().into_bytes(),
+        ] {
+            let restored = load_bytes(&bytes).unwrap();
+            let hive = restored.hive.as_ref().unwrap();
+            assert_eq!(hive.unlock_requirement(kind), None);
+            assert_eq!(hive.army_at(hatch), 1);
+            assert_eq!(hive.mutation_level(kind), 2);
+            assert_eq!(hive.deployment()[AssaultPhase::Main as usize], [hatch]);
+        }
+    }
+
+    #[test]
+    fn saves_restore_a_shared_anti_air_mode_and_hold_setting() {
+        use crate::combat::{AntiAirMode, FiringSetting};
 
         let mut battle = Battle::new(true);
         for mount in &mut battle.mounts[..3] {
             mount.gun = Some(Gun::HeavyMachineGun);
         }
-        battle.mounts[1].rate = Rate::Hold;
-        let legacy = encode("Targeting", &battle)
-            .unwrap()
-            .replacen(&format!("version:{VERSION}"), "version:12", 1)
+        battle.mounts[0].rate = Rate::Hold;
+        let legacy = encode("Targeting", &battle).unwrap().replacen(
+            &format!("version:{VERSION}"),
+            "version:12",
+            1,
+        );
+        let airborne = legacy
             .replacen(
                 "gun:Some(HeavyMachineGun),",
                 "gun:Some(HeavyMachineGun),air_only:true,",
                 1,
-            );
-        let mut migrated = load_bytes(legacy.as_bytes()).unwrap();
-        assert_eq!(migrated.mounts[0].anti_air_mode, AntiAirMode::Airborne);
-        assert_eq!(migrated.mounts[1].anti_air_mode, AntiAirMode::All);
-        assert!(migrated.mounts[1].rate == Rate::Hold);
-        migrated.mounts[2].set_anti_air_mode(AntiAirMode::Ground);
+            )
+            .replacen("rate:Hold", "rate:Hold,cadence:FiveEighths", 1);
+        let gun = Gun::HeavyMachineGun;
+        let spec = battle.gun_spec(gun);
+        for (encoded, mode) in [
+            (legacy, AntiAirMode::All),
+            (airborne, AntiAirMode::Airborne),
+        ] {
+            let migrated = load_bytes(encoded.as_bytes()).unwrap();
+            for mount in &migrated.mounts[..3] {
+                assert_eq!(mount.anti_air_mode, mode);
+                assert_eq!(
+                    FiringSetting::focus(*mount, gun, &spec),
+                    FiringSetting::Hold
+                );
+            }
+            if mode == AntiAirMode::Airborne {
+                assert_eq!(
+                    FiringSetting::tuning(migrated.mounts[0], gun, &spec),
+                    FiringSetting::Speed(2.5)
+                );
+            }
+        }
 
-        let restored = load_bytes(&encode_binary("Targeting", &migrated).unwrap()).unwrap();
-        assert_eq!(restored.mounts[0].anti_air_mode, AntiAirMode::Airborne);
-        assert_eq!(restored.mounts[1].anti_air_mode, AntiAirMode::All);
-        assert!(restored.mounts[1].rate == Rate::Hold);
-        assert_eq!(restored.mounts[2].anti_air_mode, AntiAirMode::Ground);
+        let ground = FiringSetting::AntiAir(AntiAirMode::Ground);
+        assert!(battle.issue_fort(FortOrder::Firing(gun, ground)));
+        let speed = FiringSetting::Speed(2.5);
+        assert!(battle.issue_fort(FortOrder::Firing(gun, speed)));
+        let mut restored = load_bytes(&encode_binary("Targeting", &battle).unwrap()).unwrap();
+        assert!(restored.issue_fort(FortOrder::Firing(
+            gun,
+            FiringSetting::AntiAir(AntiAirMode::Airborne)
+        )));
+        for mount in &restored.mounts[..3] {
+            assert_eq!(
+                FiringSetting::tuning(*mount, gun, &spec),
+                FiringSetting::Speed(3.5)
+            );
+        }
+        assert!(restored.issue_fort(FortOrder::Firing(gun, ground)));
+        for mount in &restored.mounts[..3] {
+            assert_eq!(FiringSetting::focus(*mount, gun, &spec), ground);
+            assert_eq!(FiringSetting::tuning(*mount, gun, &spec), speed);
+        }
     }
 
     #[test]
@@ -561,12 +1175,39 @@ mod tests {
     }
 
     #[test]
+    fn older_stone_barriers_keep_their_condition_at_the_new_maximum_health() {
+        let mut battle = Battle::new(true);
+        battle.mark_researched(Research::StoneBarriers);
+        let pos = Vec2::Y * (FORT + 66.);
+        assert!(battle.issue_fort(FortOrder::PlaceBarrierLine(
+            TrapKind::StoneBarrier,
+            pos,
+            pos
+        )));
+        let legacy = encode("Road camp", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:22", 1)
+            .replacen("research_upgrades:[StoneBarriers],", "", 1)
+            .replacen("stake_health:Some(325.0)", "stake_health:Some(87.5)", 1);
+
+        let restored = load_bytes(legacy.as_bytes()).unwrap();
+        assert!(!restored.researched(Research::StoneBarriers));
+        assert_eq!(restored.traps[0].condition(), 0.5);
+        assert_eq!(restored.traps[0].barrier_health(), 162.5);
+
+        let saved = encode_binary("Road camp", &restored).unwrap();
+        let reloaded = load_bytes(&saved).unwrap();
+        assert_eq!(reloaded.traps[0].barrier_health(), 162.5);
+    }
+
+    #[test]
     fn legacy_snapshot_preserves_an_active_night_and_the_outpost() {
         let mut battle = Battle::new(true);
-        battle.scrap = 300;
-        battle.research_points = 15;
+        let optics = Research::SurveyOptics.spec();
+        battle.scrap = 300 + optics.scrap;
+        battle.research_points = 15 + optics.points;
         battle.complete_research(Research::Rangefinders);
-        battle.grant_blueprint_for_test(Gun::Flamethrower);
+        battle.complete_research(Research::SurveyOptics);
         battle.complete_research(Research::FieldEmplacements);
         assert!(battle.launch_expedition(Route::Scout));
         for gun in [

@@ -17,7 +17,7 @@ const BREACH_RANGE: f32 = 248.;
 pub struct WallTile(usize);
 
 impl WallTile {
-    pub(super) const COUNT: usize = TILE_COUNT;
+    pub(crate) const COUNT: usize = TILE_COUNT;
 
     pub fn all() -> impl Iterator<Item = Self> + Clone {
         (0..TILE_COUNT).map(Self)
@@ -59,6 +59,13 @@ impl WallTile {
     pub fn center(self) -> Vec2 {
         let offset = ((self.0 % TILES_PER_SIDE) as f32 + 0.5) * WALL_TILE_WIDTH - FORT;
         self.outward() * FORT + self.tangent() * offset
+    }
+
+    pub(crate) fn neighbors(self) -> [Self; 2] {
+        [
+            Self((self.0 + TILE_COUNT - 1) % TILE_COUNT),
+            Self((self.0 + 1) % TILE_COUNT),
+        ]
     }
 
     pub fn contact(self, pos: Vec2) -> Vec2 {

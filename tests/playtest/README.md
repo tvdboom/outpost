@@ -25,6 +25,33 @@ Use `--playtest --help` for options. Use `--strategy gunline --games 1 --seed
 test at a typical 60 FPS frame size. Rerunning into the same output directory
 replaces its five CSVs.
 
+Use `--strategy variants` to run 2,048 combinations of primary weapons, perimeter
+defenses, traps, workforce assignments, and expedition routes. The variants
+include full-soldier staffing and buy extra mounts when ammunition is plentiful.
+Use `--games 4` for 8,192 campaigns. The `variant` and `seed` columns identify
+replays. For instance, pass `--strategy variant-17 --games 1 --seed 180601` to
+replay variant 17 with that wave seed.
+
+Use `--strategy expeditions` to test the same combined defense with each route
+in turn. These strategies budget for the trip while keeping soldiers, ammo,
+and fuel at the fort.
+
+## Browser smoke test
+
+Package the HTML5 build with `just package-web`. The Playwright check selects
+Outpost, buys a machine gun, and verifies that the game clears Night 1 and
+writes a Day 2 autosave. Run it from the repository root with `playwright` and
+`cbor-x` on the Node module path. For example, on Windows use PowerShell.
+
+```powershell
+npm.cmd install --prefix target/playwright-check --no-save playwright cbor-x
+$env:NODE_PATH = (Resolve-Path target/playwright-check/node_modules).Path
+node tests/playtest/browser.cjs
+```
+
+The script uses Microsoft Edge on Windows and Playwright's installed Chromium
+on other platforms. Set `PLAYWRIGHT_CHANNEL` to select another Chromium channel.
+
 ## What plays each game
 
 Each campaign starts from the normal solo Outpost opening. The harness sends the

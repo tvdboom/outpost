@@ -96,7 +96,7 @@ impl Yard {
         let mut tower_posts = std::array::from_fn(|_| Vec::new());
         for tower in battle.active_watchtowers() {
             let tile = tower.tile;
-            tower_posts[tile.side()].push(battle.watchtower_position(tile).dot(tile.tangent()));
+            tower_posts[tile.side()].push(tile.center().dot(tile.tangent()));
         }
         Self {
             obstacles,
@@ -256,7 +256,7 @@ fn corners(bounds: &Aabb2d) -> [Vec2; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::WallEquipment;
+    use crate::{combat::WallEquipment, outposts::research::Research};
 
     #[test]
     fn wall_posts_keep_the_tower_entrance_clear() {
@@ -266,6 +266,7 @@ mod tests {
         }
         let tower = WallEquipment::Watchtower;
         let tile = tower.legacy_tile();
+        battle.mark_researched(Research::GuardTowers);
         assert!(battle.place_wall_equipment(tower, tile));
         let yard = battle.guard_yard();
         let center = tile.center() - tile.outward() * 17.;

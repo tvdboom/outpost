@@ -1,54 +1,92 @@
 use crate::combat::Kind;
 
-use super::{Approach, Hatch, Hive};
+use super::{Approach, BroodStats, Hatch, Hive};
 
 #[derive(Clone, Copy)]
 struct SoloWave {
     tier: u32,
-    regulars: usize,
+    level_ones: usize,
     swarms: usize,
-    health: f32,
-    damage: f32,
 }
 
-// Bring heavier brood into the same short night as lighter packs. Reduce
-// per-enemy durability and damage as the wave gains bodies and stronger tiers.
+const OVERTIME_NIGHTS: u32 = 24;
+
+// Larger waves trade individual durability and damage for more simultaneous pressure.
+const SOLO_STRENGTH: [(f32, f32); 14] = [
+    (0.90, 0.86),
+    (0.78, 0.70),
+    (0.70, 0.63),
+    (0.61, 0.55),
+    (0.57, 0.53),
+    (0.54, 0.49),
+    (0.51, 0.47),
+    (0.48, 0.45),
+    (0.46, 0.43),
+    (0.44, 0.42),
+    (0.42, 0.41),
+    (0.40, 0.39),
+    (0.43, 0.41),
+    (0.46, 0.43),
+];
+
+impl Kind {
+    pub(crate) fn solo_stats(self, boss: bool, night: u32) -> BroodStats {
+        let mut stats = self.stats(boss);
+        let index = night.saturating_sub(1) as usize;
+        let (health, damage) = SOLO_STRENGTH[index.min(SOLO_STRENGTH.len() - 1)];
+        let overtime = night
+            .saturating_sub(SOLO_STRENGTH.len() as u32)
+            .min(OVERTIME_NIGHTS);
+        let tier = self.difficulty_level();
+        let health_cap = 450. + 120. * tier.saturating_sub(3).pow(2) as f32;
+        let damage_cap = 28. + 3. * (night.min(24) + tier) as f32;
+        // Their first appearances give defenders time to adapt to the late-game brood.
+        let debut = match (tier, night) {
+            (8.., 1..=12) => 0.85,
+            (8.., 13) => 0.93,
+            _ => 1.,
+        };
+        stats.health = stats.health.min(health_cap) * (health + 0.019 * overtime as f32) * debut;
+        stats.damage = stats.damage.min(damage_cap) * (damage + 0.013 * overtime as f32) * debut;
+        stats
+    }
+}
+
+// Set the level-one count independently of heavier brood and swarm packs.
 const SOLO_WAVES: [SoloWave; 14] = [
-    SoloWave::new(1, 12, 1, 1.00, 1.00),
-    SoloWave::new(2, 18, 1, 1.15, 1.42),
-    SoloWave::new(2, 23, 1, 1.0848, 1.1616),
-    SoloWave::new(3, 24, 2, 0.8281, 0.8554),
-    SoloWave::new(3, 28, 2, 0.7735, 0.7990),
-    SoloWave::new(4, 29, 3, 0.6528, 0.6720),
-    SoloWave::new(4, 33, 3, 0.7992, 0.7884),
-    SoloWave::new(5, 34, 4, 0.5474, 0.5950),
-    SoloWave::new(5, 38, 4, 0.6321, 0.6837),
-    SoloWave::new(6, 38, 5, 0.6210, 0.6348),
-    SoloWave::new(7, 40, 5, 0.5738, 0.6342),
-    SoloWave::new(8, 42, 6, 0.4278, 0.4968),
-    SoloWave::new(8, 46, 6, 0.5160, 0.5805),
-    SoloWave::new(8, 48, 6, 0.6150, 0.6642),
+    SoloWave::new(1, 14, 1),
+    SoloWave::new(2, 20, 1),
+    SoloWave::new(2, 23, 1),
+    SoloWave::new(3, 25, 2),
+    SoloWave::new(3, 28, 2),
+    SoloWave::new(4, 30, 3),
+    SoloWave::new(4, 32, 3),
+    SoloWave::new(5, 34, 4),
+    SoloWave::new(5, 36, 4),
+    SoloWave::new(6, 37, 5),
+    SoloWave::new(7, 39, 5),
+    SoloWave::new(8, 39, 6),
+    SoloWave::new(8, 41, 6),
+    SoloWave::new(8, 43, 6),
 ];
 
 impl SoloWave {
-    const fn new(tier: u32, regulars: usize, swarms: usize, health: f32, damage: f32) -> Self {
+    const fn new(tier: u32, level_ones: usize, swarms: usize) -> Self {
         Self {
             tier,
-            regulars,
+            level_ones,
             swarms,
-            health,
-            damage,
         }
     }
 
     fn for_night(night: u32) -> Self {
         let index = night.saturating_sub(1) as usize;
         let mut wave = SOLO_WAVES[index.min(SOLO_WAVES.len() - 1)];
-        let overtime = night.saturating_sub(SOLO_WAVES.len() as u32).min(24);
-        wave.regulars += 2 * overtime as usize;
+        let overtime = night
+            .saturating_sub(SOLO_WAVES.len() as u32)
+            .min(OVERTIME_NIGHTS);
+        wave.level_ones += 2 * overtime as usize;
         wave.swarms += (overtime / 4) as usize;
-        wave.health += 0.07 * overtime as f32;
-        wave.damage += 0.075 * overtime as f32;
         wave
     }
 }
@@ -58,24 +96,39 @@ impl Hive {
         let size = SoloWave::for_night(night);
         let tier = size.tier;
         let mut roster = Kind::HIVE;
-        rng.shuffle(&mut roster);
+        // Appended brood enter the shuffle once they can appear in the wave or finale.
+        let last = roster
+            .iter()
+            .rposition(|kind| kind.difficulty_level() <= tier + 2)
+            .expect("each solo wave has eligible brood");
+        let roster = &mut roster[..=last];
+        rng.shuffle(roster);
         let kind_at_level = |level| {
             roster
                 .iter()
                 .copied()
-                .find(|kind| kind.difficulty_level() == level && kind.hatch_count() == 1)
+                .find(|&kind| {
+                    kind.difficulty_level() == level
+                        && kind.hatch_count() == 1
+                        && (level != Kind::MAX_LEVEL || kind == Kind::CrownTarantula)
+                })
                 .expect("each survival tier has an individual brood")
         };
-        let mut kinds = Vec::new();
+        let mut kinds = vec![kind_at_level(1); size.level_ones];
+        let low_tier_growth = night
+            .min(SOLO_WAVES.len() as u32 + OVERTIME_NIGHTS)
+            .div_ceil(2);
         for level in 2..=tier {
-            let mut count = 2 + ((tier - level) / 2 + night.min(16) / 6) as usize;
+            let mut count = match level {
+                2 => 4 + low_tier_growth,
+                3 => 3 + low_tier_growth,
+                _ => 2 + (tier - level) / 2 + night.min(16) / 6,
+            };
             if level >= 6 {
-                count += night.saturating_sub(SOLO_WAVES.len() as u32).min(12) as usize;
+                count += night.saturating_sub(SOLO_WAVES.len() as u32).min(12);
             }
-            kinds.extend(std::iter::repeat_n(kind_at_level(level), count));
+            kinds.extend(std::iter::repeat_n(kind_at_level(level), count as usize));
         }
-        let lights = size.regulars.saturating_sub(kinds.len()).max(4);
-        kinds.extend(std::iter::repeat_n(kind_at_level(1), lights));
         rng.shuffle(&mut kinds);
 
         let regulars = kinds.len();
@@ -91,7 +144,6 @@ impl Hive {
         if boss {
             kinds.push(kind_at_level(tier + 2));
         }
-
         let swarms = [Kind::DustMite, Kind::NeedleThrips]
             .into_iter()
             .cycle()
@@ -116,19 +168,8 @@ impl Hive {
                 Hatch { kind, approach }
             })
             .collect();
-        self.start_wave(wave, 0);
+        self.start_wave(wave, 0, false);
+        self.next_hatch = 0.35;
         self.solo_wave_tier = Some(tier);
     }
-}
-
-pub(crate) fn brood_health_and_damage(kind: Kind, boss: bool, night: u32) -> (f32, f32) {
-    let wave = SoloWave::for_night(night);
-    let stats = kind.stats(boss);
-    let tier = kind.difficulty_level();
-    let health_cap = 510. + 350. * tier.saturating_sub(3) as f32;
-    let damage_cap = 32. + 5. * night.min(20) as f32;
-    (
-        stats.health.min(health_cap) * wave.health,
-        stats.damage.min(damage_cap) * wave.damage,
-    )
 }

@@ -1,19 +1,25 @@
 use bevy::prelude::*;
 
-use super::{Painter, lighting, north_angle};
+use super::{
+    Painter, lighting, north_angle,
+    wall_fracture::{EndProfile, Fractures},
+};
 use crate::{
     combat::{
-        Battle, BroadcastPower, FENCE_PANEL_WIDTH, FencePanel, FenceTier, Material, Searchlight,
-        TrapKind, WALL_SIDES, WallEquipment, Watchtower,
+        BarrierLineStatus, BarrierSegment, Battle, BroadcastPower, FENCE_PANEL_WIDTH, FencePanel,
+        FenceTier, Material, Searchlight, TrapKind, WALL_SIDES, WallEquipment, Watchtower,
     },
     outposts::fort::{ANTENNA_POS, FENCE_GATE_CLOSE, FENCE_GATE_HALF_GAP, FortTarget, GATE_POS},
     ui::{assets::Art, interface::Interface},
 };
 
 const FENCE_GROUP: u8 = 22;
+const FENCE_SPRITES_PER_PANEL: u64 = 11;
 const EQUIPMENT_GROUP: u8 = 23;
 const TRAP_GROUP: u8 = 24;
 const PREVIEW_GROUP: u8 = 25;
+const TRAP_SPRITES_PER_ITEM: u64 = 8;
+const STAKE_POST_SPACING: f32 = 10.;
 const ANTENNA_SPARK_GROUP: u8 = 36;
 const VALID: Color = Color::srgba(0.69, 0.96, 0.73, 0.87);
 const INVALID: Color = Color::srgba(0.99, 0.44, 0.35, 0.68);
@@ -21,43 +27,87 @@ const SEARCHLIGHT_LENS_OFFSET: f32 = 26.;
 // Project the beam onto the moat below the bridge and its shadow.
 const SEARCHLIGHT_BEAM_Z: f32 = -16.7;
 
-pub(super) fn draw(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, tint: Color) {
+pub(super) fn draw(
+    p: &mut Painter,
+    art: &Art,
+    battle: &Battle,
+    ui: &Interface,
+    tint: Color,
+    images: &mut Assets<Image>,
+    fractures: &mut Fractures,
+) {
     if battle.fence.built {
         let opening = ui
             .expedition_animations
             .front()
             .map_or(0., |animation| animation.gate_open(FENCE_GATE_CLOSE));
-        draw_fence(p, art, battle, opening);
+        draw_fence(p, art, battle, opening, images, fractures);
     }
     draw_equipment(p, art, battle, ui, tint);
+    let paused = ui.game_paused(battle.phase) || ui.overview_open();
+    let sale = ui.barrier_sale.as_ref().filter(|_| !paused);
+    let mut metal_posts = Vec::new();
     for trap in &battle.traps {
-        let (sprite, angle) = trap_sprite(
+        let color = if sale.is_some_and(|sale| sale.quote.ids.contains(&trap.id)) {
+            Color::srgb(1., 0.30, 0.30)
+        } else {
+            tint.with_alpha(0.52 + 0.48 * trap.condition())
+        };
+        let sprite = trap_sprite(
             art,
+            battle,
             trap.kind,
             trap.pos,
-            tint.with_alpha(0.52 + 0.48 * trap.condition()),
+            trap.barrier_segment(),
+            color,
         );
-        p.sprite(TRAP_GROUP, trap.id, sprite, trap.pos, 2.2, angle);
+        draw_trap(
+            p,
+            (TRAP_GROUP, trap.id),
+            trap.kind,
+            trap.pos,
+            sprite,
+            2.2,
+            &mut metal_posts,
+        );
     }
-    if ui.game_paused(battle.phase) {
+    if paused {
         return;
     }
     if let (Some(kind), Some(pos)) = (ui.placement, ui.placement_preview) {
-        let kind = battle.trap_for_construction(kind);
+        if kind.is_barrier() {
+            if let Some(line) = &ui.barrier_preview {
+                let color = if line.status == BarrierLineStatus::Clear {
+                    tint.with_alpha(0.86)
+                } else {
+                    INVALID
+                };
+                for (index, &segment) in line.segments.iter().enumerate() {
+                    let sprite = trap_sprite(art, battle, kind, segment.pos, Some(segment), color);
+                    draw_trap(
+                        p,
+                        (PREVIEW_GROUP, index as u64),
+                        kind,
+                        segment.pos,
+                        sprite,
+                        7.6,
+                        &mut metal_posts,
+                    );
+                }
+            }
+            return;
+        }
         let color = if battle.can_place_trap(kind, pos) {
             VALID
         } else {
             INVALID
         };
-        let (sprite, angle) = trap_sprite(art, kind, pos, color);
+        let (sprite, angle) = trap_sprite(art, battle, kind, pos, None, color);
         p.image(
             PREVIEW_GROUP,
             0,
             &art.glow,
-            Vec2::splat(match kind {
-                TrapKind::Stakes | TrapKind::MetalBarrier => 60.,
-                _ => 88.,
-            }),
+            Vec2::splat(88.),
             pos,
             2.5,
             0.,
@@ -67,7 +117,14 @@ pub(super) fn draw(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, 
     }
 }
 
-fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
+fn draw_fence(
+    p: &mut Painter,
+    art: &Art,
+    battle: &Battle,
+    opening: f32,
+    images: &mut Assets<Image>,
+    fractures: &mut Fractures,
+) {
     let fence = &battle.fence;
     let electrical = battle.fence_powered();
     let height = fence.panel_height() + 4.;
@@ -84,7 +141,10 @@ fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
         }
         let condition = 0.68 + 0.32 * integrity;
         let tint = lighting(battle.light, 0.92, condition);
-        let id = panel.index() as u64 * 9;
+        let id = panel.index() as u64 * FENCE_SPRITES_PER_PANEL;
+        let ends = panel
+            .neighbors()
+            .map(|neighbor| fence.panel_integrity(neighbor) == 0.);
         let outward = panel.outward();
         let tangent = panel.tangent();
         let angle = north_angle(outward);
@@ -98,23 +158,25 @@ fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
         let section = FENCE_PANEL_WIDTH - gap;
         let pos = pos + Vec2::X * (pos.x - GATE_POS.x).signum() * gap * 0.5;
         let size = Vec2::new(section + 1., height);
+        let mesh = fractures.fence_texture(images, art, ends, false);
         // Back the translucent mesh with the same texture to give the wires more contrast.
         p.image(
             FENCE_GROUP,
             id + 8,
-            &art.fence,
+            &mesh,
             size,
             pos,
             3.79,
             angle,
             tint.with_alpha(0.45 * integrity),
         );
-        p.image(FENCE_GROUP, id, &art.fence, size, pos, 3.8, angle, tint);
+        p.image(FENCE_GROUP, id, &mesh, size, pos, 3.8, angle, tint);
         if fence.tier == FenceTier::Reinforced {
+            let reinforcement = fractures.fence_texture(images, art, ends, true);
             p.image(
                 FENCE_GROUP,
                 id + 1,
-                &art.metal,
+                &reinforcement,
                 Vec2::new(section + 1., 16.),
                 pos - outward * 5.,
                 3.81,
@@ -122,7 +184,7 @@ fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
                 tint,
             );
         }
-        if fence.tier != FenceTier::Simple {
+        if fence.tier != FenceTier::Simple && !ends[0] {
             p.image(
                 FENCE_GROUP,
                 id + 2,
@@ -135,17 +197,17 @@ fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
             );
         }
         let rail_pos = pos + outward * height * 0.18;
-        p.sprite(
-            FENCE_GROUP,
-            id + 7,
-            Sprite::from_color(
-                rail.with_alpha(condition * rail_opacity),
-                Vec2::new(section, 1.15),
-            ),
-            rail_pos,
-            3.815,
-            angle,
-        );
+        let rail_color = rail.with_alpha(condition * rail_opacity);
+        let mut straight = [-1., 1.].map(|side| rail_pos + tangent * side * section * 0.5);
+        for (index, broken) in ends.into_iter().enumerate() {
+            if broken {
+                let toward = tangent * (2. * index as f32 - 1.);
+                straight[index] -= toward * (size.x * EndProfile::WIRE.inset(index, 0.32));
+                let tip = straight[index] + toward * 6. - outward * (4. + index as f32 * 3.);
+                fence_rail(p, id + 9 + index as u64, straight[index], tip, rail_color);
+            }
+        }
+        fence_rail(p, id + 7, straight[0], straight[1], rail_color);
         if electrical && panel.slot() % 2 == 0 {
             let phase = (battle.total_time * 1.65
                 + panel.side() as f32 * 0.38
@@ -153,12 +215,26 @@ fn draw_fence(p: &mut Painter, art: &Art, battle: &Battle, opening: f32) {
                 .fract();
             if phase < 0.48 {
                 let progress = phase / 0.48;
-                let center = rail_pos + tangent * ((progress - 0.5) * (section - 20.).max(0.));
+                let center = straight[0].lerp(straight[1], 0.5)
+                    + tangent
+                        * ((progress - 0.5) * (straight[0].distance(straight[1]) - 20.).max(0.));
                 let alpha = (progress * std::f32::consts::PI).sin();
                 draw_electric_arc(p, art, FENCE_GROUP, id + 3, center, tangent, alpha, 3.84);
             }
         }
     }
+}
+
+fn fence_rail(p: &mut Painter, id: u64, start: Vec2, end: Vec2, color: Color) {
+    let span = end - start;
+    p.sprite(
+        FENCE_GROUP,
+        id,
+        Sprite::from_color(color, Vec2::new(span.length(), 1.15)),
+        start.lerp(end, 0.5),
+        3.815,
+        span.to_angle(),
+    );
 }
 
 pub(super) fn draw_antenna_spark(p: &mut Painter, art: &Art, power: BroadcastPower, time: f64) {
@@ -235,11 +311,15 @@ fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, t
                 .engineering_popover
                 .is_some_and(|(open, _)| open == target)
     };
+    let tower_image = match battle.material {
+        Material::Wood => &art.tower,
+        Material::Metal => &art.metal_tower,
+        Material::Stone => &art.stone_tower,
+    };
     for tower in battle.active_watchtowers() {
         let tile = tower.tile;
         let id = (tile.index() as u64 + 1) << 16;
-        let pos = battle.watchtower_position(tile);
-        let (image, size) = equipment_art(art, WallEquipment::Watchtower);
+        let pos = WallEquipment::Watchtower.position(tile);
         let angle = north_angle(tile.outward());
         if highlighted(FortTarget::Watchtower(tile)) {
             p.slot_glow(EQUIPMENT_GROUP, id + 3, art, pos);
@@ -248,58 +328,43 @@ fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, t
             EQUIPMENT_GROUP,
             id,
             &art.shadow,
-            size * 1.25,
+            Watchtower::SIZE * 1.25,
             pos - Vec2::new(3., 6.),
             0.35,
             angle,
             Color::srgba(0., 0., 0., 0.59),
         );
-        let (foundation, tower_tint) = match battle.material {
-            Material::Wood => (None, tint),
-            Material::Metal => (
-                Some(&art.metal),
-                tint.mix(&Color::srgb(0.53, 0.68, 0.71), 0.55),
-            ),
-            Material::Stone => (
-                Some(&art.stone),
-                tint.mix(&Color::srgb(0.77, 0.77, 0.68), 0.55),
-            ),
-        };
-        if let Some(foundation) = foundation {
-            p.image(
-                EQUIPMENT_GROUP,
-                id + 2,
-                foundation,
-                Vec2::new(48., 22.),
-                pos - tile.outward() * 13.,
-                5.15,
-                angle,
-                tint,
-            );
-        }
         p.image(
             EQUIPMENT_GROUP,
             id + 1,
-            image,
-            size,
+            tower_image,
+            Watchtower::SIZE,
             pos,
             5.2,
             angle,
-            tower_tint,
+            tint,
         );
     }
     for light in battle.searchlights() {
         if battle.wall_section(light.tile).integrity == 0. {
             continue;
         }
-        let (image, size) = equipment_art(art, WallEquipment::Searchlight);
         let id = 2 + light.tile.index() as u64 * 4;
         let pos = light.position();
         let angle = north_angle(light.aim);
         if highlighted(FortTarget::Searchlight(light.tile)) {
             p.slot_glow(EQUIPMENT_GROUP, id + 3, art, pos);
         }
-        p.image(EQUIPMENT_GROUP, id, image, size, pos, 5.2, angle, tint);
+        p.image(
+            EQUIPMENT_GROUP,
+            id,
+            &art.searchlight_overhead,
+            Searchlight::SIZE,
+            pos,
+            5.2,
+            angle,
+            tint,
+        );
         if light.active {
             let range = light.range();
             let lens = pos + light.aim * SEARCHLIGHT_LENS_OFFSET;
@@ -330,31 +395,144 @@ fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, t
     }
 }
 
-fn equipment_art(art: &Art, equipment: WallEquipment) -> (&Handle<Image>, Vec2) {
-    match equipment {
-        WallEquipment::Watchtower => (&art.tower, Watchtower::SIZE),
-        WallEquipment::Searchlight => (&art.searchlight_overhead, Searchlight::SIZE),
+fn draw_trap(
+    p: &mut Painter,
+    (group, id): (u8, u64),
+    kind: TrapKind,
+    pos: Vec2,
+    (sprite, angle): (Sprite, f32),
+    z: f32,
+    metal_posts: &mut Vec<Vec2>,
+) {
+    let first_id = id * TRAP_SPRITES_PER_ITEM;
+    if kind == TrapKind::MetalBarrier {
+        draw_metal_barrier(p, (group, first_id), sprite, pos, angle, z, metal_posts);
+        return;
+    }
+    if kind != TrapKind::Stakes {
+        p.sprite(group, first_id, sprite, pos, z, angle);
+        return;
+    }
+
+    // Rotate the row of contact points while keeping each planted post upright on screen.
+    let width = sprite.custom_size.unwrap().x;
+    let posts = ((width / STAKE_POST_SPACING).ceil() as u64).clamp(1, TRAP_SPRITES_PER_ITEM);
+    let step = Vec2::from_angle(angle) * (width / posts as f32);
+    for index in 0..posts {
+        let x = (index % 4) as f32 * 64.;
+        let post = Sprite {
+            rect: Some(Rect::new(x, 0., x + 64., 80.)),
+            custom_size: Some(Vec2::new(13.5, 17.)),
+            ..sprite.clone()
+        };
+        let ground = pos + step * (index as f32 + 0.5 - posts as f32 * 0.5);
+        p.sprite(
+            group,
+            first_id + index,
+            post,
+            ground + Vec2::Y * 6.,
+            z - ground.y * 0.0001,
+            0.,
+        );
     }
 }
 
-fn trap_sprite(art: &Art, kind: TrapKind, pos: Vec2, color: Color) -> (Sprite, f32) {
+fn draw_metal_barrier(
+    p: &mut Painter,
+    (group, id): (u8, u64),
+    sprite: Sprite,
+    pos: Vec2,
+    angle: f32,
+    z: f32,
+    posts: &mut Vec<Vec2>,
+) {
+    // The source is a front view. Rotate the rail and keep the supports upright at its ends.
+    const SCALE: f32 = 0.2;
+    let post_ground = Vec2::new(44., 65.);
+    let rail = Rect::new(78., 7., 162., 36.);
+    let length = sprite.custom_size.unwrap().x;
+    let part = |rect: Rect, size: Vec2| Sprite {
+        rect: Some(rect),
+        custom_size: Some(size),
+        ..sprite.clone()
+    };
+    let rail_center = pos + Vec2::Y * ((post_ground.y - rail.center().y) * SCALE);
+    p.sprite(
+        group,
+        id,
+        part(rail, Vec2::new(length, rail.height() * SCALE)),
+        rail_center,
+        z - pos.y * 0.0001,
+        angle,
+    );
+
+    let half = Vec2::from_angle(angle) * (length * 0.5);
+    let post_parts = [Rect::new(17., 0., 62., 42.), Rect::new(0., 42., 78., 74.)];
+    for (end, ground) in [pos - half, pos + half].into_iter().enumerate() {
+        // Joined rails share one support, including where the preview meets a built line.
+        if posts
+            .iter()
+            .any(|post| post.distance_squared(ground) < 0.01)
+        {
+            continue;
+        }
+        posts.push(ground);
+        for (index, rect) in post_parts.into_iter().enumerate() {
+            let offset = (rect.center() - post_ground) * Vec2::new(SCALE, -SCALE);
+            p.sprite(
+                group,
+                id + 1 + (end * post_parts.len() + index) as u64,
+                part(rect, rect.size() * SCALE),
+                ground + offset,
+                z + 0.006 - ground.y * 0.0001,
+                0.,
+            );
+        }
+    }
+}
+
+fn trap_sprite(
+    art: &Art,
+    battle: &Battle,
+    kind: TrapKind,
+    pos: Vec2,
+    barrier: Option<BarrierSegment>,
+    color: Color,
+) -> (Sprite, f32) {
+    let fort_angle = || {
+        let side = WALL_SIDES
+            .into_iter()
+            .max_by(|a, b| pos.dot(*a).total_cmp(&pos.dot(*b)))
+            .unwrap();
+        north_angle(side)
+    };
     let (image, size, angle) = match kind {
         TrapKind::Mine => (&art.mine, Vec2::splat(35.), 0.),
         TrapKind::Pit => (&art.pit, Vec2::splat(73.), 0.),
         TrapKind::Fire => (&art.fire_pot, Vec2::splat(48.), 0.),
-        TrapKind::Shock => (&art.shock_trap, Vec2::splat(52.), 0.),
-        TrapKind::Stakes | TrapKind::MetalBarrier => {
-            let side = WALL_SIDES
-                .into_iter()
-                .max_by(|a, b| pos.dot(*a).total_cmp(&pos.dot(*b)))
-                .unwrap();
-            let (image, size) = if kind == TrapKind::Stakes {
-                (&art.stakes, Vec2::new(44., 22.))
-            } else {
-                (&art.metal_barrier, Vec2::new(48., 15.))
+        TrapKind::Shock => (
+            &art.shock_trap,
+            Vec2::splat(52.),
+            battle
+                .shock_trap_barrier_angle(pos)
+                .unwrap_or_else(fort_angle),
+        ),
+        TrapKind::Stakes | TrapKind::MetalBarrier | TrapKind::StoneBarrier => {
+            let angle = barrier.map_or_else(fort_angle, |segment| segment.angle);
+            let (image, width, height) = match kind {
+                TrapKind::Stakes => (&art.stakes, 44., 22.),
+                TrapKind::MetalBarrier => (&art.metal_barrier, 48., 15.),
+                _ => (&art.stone, 48., 18.),
             };
-            (image, size, north_angle(side))
+            let width = barrier.map_or(width, |segment| segment.length);
+            (image, Vec2::new(width, height), angle)
         }
+    };
+    let angle = angle.rem_euclid(std::f32::consts::PI);
+    let angle = if angle > std::f32::consts::FRAC_PI_2 {
+        angle - std::f32::consts::PI
+    } else {
+        angle
     };
     (
         Sprite {
@@ -365,4 +543,118 @@ fn trap_sprite(art: &Art, kind: TrapKind, pos: Vec2, color: Color) -> (Sprite, f
         },
         angle,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn shock_traps_and_their_previews_follow_the_barrier_line() {
+    use bevy::asset::{AssetApp, AssetPlugin};
+    use bevy_kira_audio::AudioSource;
+
+    use super::{DrawCache, draw_world, fog::Fog};
+    use crate::combat::{FORT, orders::FortOrder};
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_asset::<AudioSource>()
+        .init_resource::<DrawCache>()
+        .init_resource::<Fog>()
+        .init_resource::<Interface>()
+        .add_systems(Update, draw_world);
+    let art = Art::load(app.world().resource::<AssetServer>(), false);
+    app.insert_resource(art);
+    app.world_mut().spawn(Window::default());
+
+    let check_axis = |app: &App, key, heading: Vec2| {
+        let world = app.world();
+        let entity = world.resource::<DrawCache>().entities[&key];
+        let transform = world.get::<Transform>(entity).unwrap();
+        let axis = (transform.rotation * Vec3::X).truncate();
+        assert!(axis.dot(heading.normalize()).abs() > 0.999, "{axis:?}");
+    };
+
+    let pos = Vec2::Y * (FORT + 122.);
+    for heading in [Vec2::Y, Vec2::X, Vec2::new(-1., -1.)] {
+        let mut battle = Battle::new(true);
+        battle.scrap = 500;
+        assert!(battle.place_trap(TrapKind::Shock, pos));
+        let trap = battle.traps[0].id;
+        let span = heading * 60.;
+        assert!(battle.issue_fort(FortOrder::PlaceBarrierLine(
+            TrapKind::Stakes,
+            pos - span,
+            pos + span,
+        )));
+        app.insert_resource(battle);
+        app.update();
+        check_axis(&app, (TRAP_GROUP, trap * TRAP_SPRITES_PER_ITEM), heading);
+
+        let mut battle = app.world_mut().resource_mut::<Battle>();
+        assert!(battle.issue_fort(FortOrder::SellTrap(trap)));
+        assert!(battle.can_place_trap(TrapKind::Shock, pos));
+        let mut ui = app.world_mut().resource_mut::<Interface>();
+        ui.start_placement(TrapKind::Shock);
+        ui.placement_preview = Some(pos);
+        app.update();
+        check_axis(&app, (PREVIEW_GROUP, 1), heading);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn metal_barrier_rails_turn_and_share_upright_posts() {
+    use bevy::ecs::world::CommandQueue;
+
+    use super::DrawCache;
+
+    let mut world = World::new();
+    let mut queue = CommandQueue::default();
+    let mut cache = DrawCache::default();
+    let mut posts = Vec::new();
+    let segments = [
+        (TRAP_GROUP, Vec2::ZERO, Vec2::new(0., 48.)),
+        (PREVIEW_GROUP, Vec2::new(0., 48.), Vec2::new(48., 48.)),
+        (PREVIEW_GROUP, Vec2::new(48., 48.), Vec2::new(96., 96.)),
+    ];
+    {
+        let mut commands = Commands::new(&mut queue, &world);
+        let mut painter = Painter {
+            commands: &mut commands,
+            cache: &mut cache,
+            used: default(),
+            armed_mount_bounds: Vec::new(),
+        };
+        for (index, (group, start, end)) in segments.into_iter().enumerate() {
+            let step = end - start;
+            let id = index as u64 * TRAP_SPRITES_PER_ITEM;
+            let sprite = Sprite::from_color(Color::WHITE, Vec2::new(step.length(), 15.));
+            draw_metal_barrier(
+                &mut painter,
+                (group, id),
+                sprite,
+                start.midpoint(end),
+                step.to_angle(),
+                2.2,
+                &mut posts,
+            );
+        }
+    }
+    queue.apply(&mut world);
+
+    assert_eq!(cache.entities.len(), 3 + 4 * 2);
+    for (&(_, id), &entity) in &cache.entities {
+        let transform = world.get::<Transform>(entity).unwrap();
+        if id % TRAP_SPRITES_PER_ITEM == 0 {
+            let (_, start, end) = segments[(id / TRAP_SPRITES_PER_ITEM) as usize];
+            assert!(
+                (transform.rotation * Vec3::X)
+                    .truncate()
+                    .distance((end - start).normalize())
+                    < 0.001
+            );
+        } else {
+            assert_eq!(transform.rotation, Quat::IDENTITY);
+        }
+    }
 }

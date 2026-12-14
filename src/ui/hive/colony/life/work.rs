@@ -1,7 +1,8 @@
-use bevy_egui::egui::{Painter, Pos2, Vec2, load::SizedTexture, vec2};
+use bevy_egui::egui::{Painter, Pos2, Vec2, load::SizedTexture, pos2, vec2};
 
 use super::{
-    Floor, LAND_AT, Map, Motion, Path, Stage, Worker, paint_egg, project, scale, shadow, smoothstep,
+    Chamber, Floor, LAND_AT, Map, Motion, Path, Stage, Worker, fermentation, paint_egg, project,
+    queen::Queen, scale, shadow, smoothstep,
 };
 use crate::hive::{Hive, WorkerRole};
 
@@ -9,7 +10,6 @@ mod layout;
 mod props;
 use layout::{Routes, Station};
 pub(super) use props::Cargo;
-use props::Load;
 
 const PICK_UP: f32 = LAND_AT + 0.32;
 const APPROACH_NEST: f32 = 0.54;
@@ -19,7 +19,9 @@ const LIFT_TIME: f32 = APPROACH_NEST + GRASP_EGG + LEAVE_NEST;
 const SET_DOWN: f32 = 1.16;
 const DELIVERY_SPEED: f32 = 92.;
 const RETURN_SPEED: f32 = 86.;
-const FORAGE_PAUSES: [f32; 2] = [1.05, 1.35];
+const CHAMBER_WORKER_LIMIT: usize = 10;
+pub(super) const SCAVENGE_ANIMATION_SECS: f32 = 8.;
+const WORKER_SIZE: [f32; Stage::ALL.len()] = [0.83, 0.90, 0.95, 1.];
 const NEST_SLOTS: [Vec2; 8] = [
     vec2(-23., -10.),
     vec2(-8., -12.),
@@ -83,6 +85,7 @@ fn walking(path: &Path, distance: f32, forward: bool, size: f32, lane: f32) -> W
         visibility: 1.,
         size,
         cargo: None,
+        chamber: None,
     }
 }
 
@@ -95,61 +98,32 @@ fn tending(ground: Pos2, target: Pos2, phase: f32, size: f32) -> Worker {
         visibility: 1.,
         size,
         cargo: None,
+        chamber: None,
     }
 }
 
-enum Stop {
-    Source(f32),
-    Destination(f32),
-    Walking(bool),
-}
-
 // Each shift pauses for two or three touches at a station before starting the next walk.
-fn shift(station: &Station, time: f32, speed: f32, size: f32, pauses: [f32; 2]) -> (Worker, Stop) {
+fn shift(station: &Station, time: f32, speed: f32, size: f32, pauses: [f32; 2]) -> Worker {
     let route = &station.path;
     let [gather, work] = pauses;
     let travel = route.length / speed;
     let t = time.rem_euclid(gather + work + 2. * travel);
     if t < gather {
-        let progress = t / gather;
-        (
-            tending(route.position(0.), station.source, t * 1.8, size),
-            Stop::Source(progress),
-        )
+        tending(route.position(0.), station.source, t * 1.8, size)
     } else if t < gather + travel {
-        (
-            walking(route, (t - gather) * speed, true, size, 4.),
-            Stop::Walking(true),
-        )
+        walking(route, (t - gather) * speed, true, size, 4.)
     } else if t < gather + travel + work {
         let elapsed = t - gather - travel;
-        let progress = elapsed / work;
-        (
-            tending(
-                route.position(route.length),
-                station.destination,
-                elapsed * 1.65,
-                size,
-            ),
-            Stop::Destination(progress),
+        tending(
+            route.position(route.length),
+            station.destination,
+            elapsed * 1.65,
+            size,
         )
     } else {
         let remaining = gather + work + 2. * travel - t;
-        (
-            walking(route, remaining * speed, false, size, 4.),
-            Stop::Walking(false),
-        )
+        walking(route, remaining * speed, false, size, 4.)
     }
-}
-
-fn staff(stage: Stage, hive: &Hive, role: WorkerRole) -> usize {
-    (hive.assigned(role) as usize).min(stage as usize + 2)
-}
-
-fn forage_worker(station: &Station, time: f32, speed: f32, size: f32) -> Worker {
-    let (mut worker, _) = shift(station, time, speed, size, FORAGE_PAUSES);
-    worker.tunnel_distance = worker.ground.distance(station.path.position(0.));
-    worker
 }
 
 pub(super) fn fermentation(
@@ -169,112 +143,136 @@ pub(super) fn fermentation(
     } else {
         1
     };
-    for (index, station) in layout::fermentation().iter().take(crew).enumerate() {
-        let (mut worker, stop) = shift(station, time + index as f32 * 2.7, 34., 0.96, [1.32, 2.83]);
+    for (index, &(ground, bubble)) in layout::FERMENTATION.iter().take(crew).enumerate() {
+        let phase = time / 0.9 + index as f32 * 0.43;
+        let mut worker = tending(ground, bubble, phase, 0.96);
         worker.visibility = visibility;
-        if let Stop::Destination(progress) = stop {
-            props::stir_ferment(
-                painter,
-                map,
-                station.destination,
-                progress,
-                opacity * visibility,
-            );
-        }
+        fermentation::stir(painter, map, bubble, phase, opacity * visibility);
         workers.push(worker);
     }
 }
 
-pub(super) fn chambers(
-    painter: &Painter,
-    map: &Map,
-    workers: &mut Vec<Worker>,
-    stage: Stage,
-    hive: &Hive,
-    time: f32,
-    opacity: f32,
-) {
+pub(super) fn chambers(workers: &mut Vec<Worker>, stage: Stage, hive: &Hive, time: f32) {
     let routes = Routes::get(stage);
-    let worker_size = [0.83, 0.90, 0.95, 1.][stage as usize];
-    let forage_roles = [WorkerRole::Biomass, WorkerRole::Resin, WorkerRole::Essence];
-    for (role, station) in forage_roles.into_iter().zip(&routes.forage) {
-        let count = staff(stage, hive, role);
-        let role_offset = role as usize as f32;
-        let speed = 42. + 4. * role_offset;
-        let period = 2. * station.path.length / speed + FORAGE_PAUSES.into_iter().sum::<f32>();
-        for index in 0..count {
-            let clock = time + 1.8 * role_offset + period * index as f32 / count as f32;
-            workers.push(forage_worker(station, clock, speed, worker_size * 0.92));
-        }
-    }
-
-    let researchers = staff(stage, hive, WorkerRole::Evolution);
-    if researchers > 0 {
-        let station = &routes.sample;
-        let (mut collector, stop) = shift(station, time + 1.2, 39., worker_size, [1.5, 2.55]);
-        let mut stirring = 0.;
-        match stop {
-            Stop::Source(progress) => {
-                let grip = smoothstep((progress - 0.29) / 0.56);
-                collector.cargo = Some(Cargo::new(Load::Essence, station.source, grip).fade(grip));
-                props::ripples(
-                    painter,
-                    map,
-                    station.source,
-                    (progress * 1.8).fract(),
-                    opacity,
-                );
-            }
-            Stop::Destination(progress) => {
-                stirring = smoothstep((progress - 0.25) / 0.33)
-                    * (1. - 0.58 * smoothstep((progress - 0.7) / 0.3));
-                let grip = 1. - smoothstep((progress - 0.1) / 0.44);
-                let fade = 1. - smoothstep((progress - 0.54) / 0.2);
-                collector.cargo =
-                    Some(Cargo::new(Load::Essence, station.destination, grip).fade(fade));
-            }
-            Stop::Walking(true) => collector.cargo = Some(Cargo::held(Load::Essence)),
-            Stop::Walking(false) => {}
-        }
-        workers.push(collector);
-
-        for index in 1..researchers {
-            let station = &routes.mixing;
-            let (mut mixer, stop) = shift(
-                station,
-                time + index as f32 * 1.84,
-                31.,
-                worker_size * 0.94,
-                [1.32, 3.2],
-            );
-            mixer.ground += [Vec2::ZERO, vec2(-15., 4.), vec2(12., -3.), vec2(-8., 14.)][index - 1];
-            if let Stop::Destination(progress) = stop {
-                mixer.heading = (station.destination - mixer.ground).normalized();
-                stirring = stirring.max(0.75 * (progress * std::f32::consts::PI).sin());
-            }
-            workers.push(mixer);
-        }
-        props::mixing_bed(painter, map, station.destination, time, stirring, opacity);
-    }
-
-    let (groomer, _) = shift(&routes.grooming, time + 0.5, 33., worker_size, [2.4, 2.7]);
-    workers.push(groomer);
-
-    let nurses = if stage as usize >= Stage::Expanded as usize {
-        2
-    } else {
-        1
-    };
-    for (index, station) in routes.nurses.iter().take(nurses).enumerate() {
-        let (nurse, _) = shift(
+    let worker_size = WORKER_SIZE[stage as usize];
+    let researchers = hive.assigned(WorkerRole::Evolution) as usize;
+    for (index, station) in routes.study.iter().take(researchers).enumerate() {
+        let mut researcher = shift(
             station,
-            time + index as f32 * 2.73,
-            33. + index as f32 * 4.,
-            worker_size * 0.9,
-            [2.14, 2.73],
+            time + index as f32 * 1.37,
+            27.,
+            worker_size,
+            [2.4, 2.8],
         );
-        workers.push(nurse);
+        researcher.chamber = Some(Chamber::Evolution);
+        workers.push(researcher);
     }
+}
+
+pub(super) fn attendants(
+    stage: Stage,
+    count: usize,
+    time: f32,
+    queen: &Queen,
+) -> impl Iterator<Item = Worker> {
+    // Contact points on the painted feet, lower leg plates and edge of the abdomen.
+    const PERCHES: [(Vec2, f32); CHAMBER_WORKER_LIMIT] = [
+        (vec2(180., 409.), 1.),
+        (vec2(622., 391.), -1.),
+        (vec2(365., 393.), 1.),
+        (vec2(509., 397.), -1.),
+        (vec2(728., 352.), 1.),
+        (vec2(43., 392.), -1.),
+        (vec2(226., 365.), -1.),
+        (vec2(395., 410.), -1.),
+        (vec2(650., 397.), 1.),
+        (vec2(804., 361.), -1.),
+    ];
+    let size = WORKER_SIZE[stage as usize];
+    PERCHES
+        .into_iter()
+        .take(count)
+        .enumerate()
+        .map(move |(index, (spot, facing))| {
+            const APPROACH: f32 = 0.8;
+            const GROOM: f32 = 2.64;
+            const BACK_AWAY: f32 = 0.69;
+            let clock = (time + index as f32 * 0.91).rem_euclid(APPROACH + GROOM + BACK_AWAY);
+            let station = queen.landmark(spot) + vec2(-19. * facing, 6.) * size;
+            let outside = station + vec2(-8. * facing, 26.) * size;
+            let touch = queen.contact(spot);
+            let work_age = clock - APPROACH;
+            if (0. ..GROOM).contains(&work_age) {
+                tending(station, touch, work_age / (GROOM / 3.), size)
+            } else {
+                let progress = smoothstep(clock / APPROACH)
+                    * (1. - smoothstep((work_age - GROOM) / BACK_AWAY));
+                let ground = outside.lerp(station, progress);
+                let mut worker = tending(ground, station + vec2(20. * facing, -6.), 0., size);
+                worker.motion = Motion::Walk(progress * outside.distance(station));
+                worker
+            }
+        })
+}
+
+pub(super) fn attendants_during_departure(remaining: usize, crew: usize) -> usize {
+    remaining.min(CHAMBER_WORKER_LIMIT.saturating_sub(crew))
+}
+
+pub(super) fn departing_scavengers(
+    stage: Stage,
+    remaining: usize,
+    crew: usize,
+    started: f32,
+    time: f32,
+    queen: &Queen,
+) -> Vec<Worker> {
+    let mouth = match stage {
+        Stage::Starter => pos2(269., 91.),
+        Stage::Growing => pos2(273., 91.),
+        Stage::Expanded | Stage::Mature => pos2(265., 88.),
+    };
+    (0..crew)
+        .filter_map(|index| {
+            let steps_off = started + index as f32 * 0.28;
+            let slot = remaining + index;
+            let mut worker = attendants(stage, slot + 1, time.min(steps_off), queen).nth(slot)?;
+            if time <= steps_off {
+                return Some(worker);
+            }
+            let path = Path::new(vec![
+                worker.ground,
+                worker.ground + vec2(-12., 25.),
+                pos2(462., 448.),
+                pos2(387., 428.),
+                pos2(329., 393.),
+                pos2(288., 349.),
+                pos2(249., 308.),
+                pos2(246., 271.),
+                pos2(278., 234.),
+                pos2(284., 191.),
+                pos2(281., 153.),
+                pos2(274., 121.),
+                mouth,
+            ]);
+            let distance = (time - steps_off) * 112.;
+            if distance >= path.length {
+                return None;
+            }
+            let recess = path.length - distance;
+            worker.heading = path.heading(distance);
+            worker.ground = path.position(distance)
+                + worker.heading.rot90()
+                    * (index as f32 % 3. - 1.)
+                    * 7.
+                    * smoothstep(distance / 35.)
+                    * smoothstep(recess / 35.);
+            worker.motion = Motion::Walk(distance);
+            worker.tunnel_distance = recess;
+            worker.chamber = None;
+            Some(worker)
+        })
+        .collect()
 }
 
 fn nest_slot(cycle: i32) -> usize {
@@ -322,7 +320,7 @@ fn collecting_egg(start: Pos2, spot: Pos2, time: f32) -> Worker {
     if (APPROACH_NEST..APPROACH_NEST + GRASP_EGG).contains(&time) {
         let age = time - APPROACH_NEST;
         let mut worker = tending(contact, spot, age * 2., 0.96);
-        worker.cargo = Some(Cargo::new(Load::Egg, spot, smoothstep(age / GRASP_EGG)));
+        worker.cargo = Some(Cargo::new(spot, smoothstep(age / GRASP_EGG)));
         return worker;
     }
 
@@ -342,9 +340,9 @@ fn collecting_egg(start: Pos2, spot: Pos2, time: f32) -> Worker {
     worker.heading = (to - from).normalized();
     worker.motion = Motion::Walk(from.distance(to) * progress);
     worker.cargo = Some(if carrying {
-        Cargo::held(Load::Egg)
+        Cargo::held()
     } else {
-        Cargo::new(Load::Egg, spot, 0.)
+        Cargo::new(spot, 0.)
     });
     worker
 }
@@ -365,13 +363,13 @@ fn courier(
         collecting_egg(route.position(0.), spot, t)
     } else if t < arrived {
         let mut worker = walking(route, (t - LIFT_TIME) * DELIVERY_SPEED, true, 0.96, 7.);
-        worker.cargo = Some(Cargo::held(Load::Egg));
+        worker.cargo = Some(Cargo::held());
         worker
     } else if t < arrived + SET_DOWN {
         let t = t - arrived;
         let grip = 1. - smoothstep((t - 0.12) / 0.81);
         let mut worker = tending(route.position(route.length), destination, t * 1.55, 0.96);
-        worker.cargo = Some(Cargo::new(Load::Egg, destination, grip));
+        worker.cargo = Some(Cargo::new(destination, grip));
         worker
     } else {
         let distance = route.length - (t - arrived - SET_DOWN) * RETURN_SPEED;
@@ -478,78 +476,78 @@ fn newborn(path: &Path, slot: Pos2, elapsed: f32) -> Option<Worker> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hive::Order;
+    use crate::{
+        hive::Order,
+        ui::hive::{Chamber, colony::paths::ART_SIZE},
+    };
 
     #[test]
     fn workforce_assignments_control_each_chamber_at_every_stage() {
-        let ctx = bevy_egui::egui::Context::default();
-        for stage in Stage::ALL {
-            let mut hive = Hive::default();
-            for role in WorkerRole::ALL {
-                let chamber = role as usize;
-                assert!(hive.apply(
-                    Order::Assign {
-                        chamber,
-                        workers: 0
-                    },
-                    false,
-                    0.
-                ));
-            }
-            let map = Map::new(
-                bevy_egui::egui::Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)),
-                stage as usize as f32,
-            );
-            let snapshot = |hive: &Hive| {
-                let mut workers = Vec::new();
-                let mut output = ctx.run_ui(Default::default(), |view| {
-                    chambers(view.painter(), &map, &mut workers, stage, hive, 1.4, 1.);
-                });
-                output.textures_delta.clear();
-                workers
-            };
-            let baseline = snapshot(&hive).len();
-            for role in WorkerRole::ALL {
-                let chamber = role as usize;
-                assert!(hive.apply(
-                    Order::Assign {
-                        chamber,
-                        workers: 1
-                    },
-                    false,
-                    0.
-                ));
-                let workers = snapshot(&hive);
-                assert_eq!(workers.len(), baseline + 1);
-                let assigned = workers[0].ground;
-                let y = if matches!(role, WorkerRole::Evolution) {
-                    450. ..=670.
-                } else {
-                    80. ..=207.
-                };
-                assert!(
-                    assigned.x < 400. && y.contains(&assigned.y),
-                    "{stage:?} at {assigned:?}"
-                );
-                assert!(hive.apply(
-                    Order::Assign {
-                        chamber,
-                        workers: 0
-                    },
-                    false,
-                    0.
-                ));
-                assert_eq!(snapshot(&hive).len(), baseline);
-            }
+        let mut hive = Hive::default();
+        let assign = |hive: &mut Hive, role: WorkerRole, workers| {
             assert!(hive.apply(
                 Order::Assign {
-                    chamber: WorkerRole::Biomass as usize,
-                    workers: 5
+                    chamber: role as usize,
+                    workers,
                 },
                 false,
                 0.
             ));
-            assert_eq!(snapshot(&hive).len(), baseline + stage as usize + 2);
+        };
+        for _ in 0..3 {
+            hive.apply_cheat(false);
+        }
+        for role in WorkerRole::SPECIALISTS {
+            assign(&mut hive, role, 0);
+        }
+        for stage in Stage::ALL {
+            for role in [WorkerRole::Queen, WorkerRole::Evolution] {
+                let tends_queen = matches!(role, WorkerRole::Queen);
+                let chamber = if tends_queen {
+                    Chamber::Queen
+                } else {
+                    Chamber::Evolution
+                };
+                let floor = stage.room_bounds(chamber).expand(0.02);
+                let specialist = if tends_queen {
+                    WorkerRole::Evolution
+                } else {
+                    role
+                };
+                for (assigned, visible) in [(1, 1), (2, 2), (5, 5), (10, 10), (12, 10), (0, 0)] {
+                    let specialists = if tends_queen {
+                        hive.population() - assigned
+                    } else {
+                        assigned
+                    };
+                    assign(&mut hive, specialist, specialists);
+                    for step in 0..40 {
+                        let time = step as f32 * 0.25;
+                        let workers = if tends_queen {
+                            let queen = Queen::new(stage.floor(), 174., Vec2::ONE, time, 0.);
+                            let count = hive.assigned(WorkerRole::Queen) as usize;
+                            attendants(stage, count, time, &queen).collect::<Vec<_>>()
+                        } else {
+                            let mut workers = Vec::new();
+                            chambers(&mut workers, stage, &hive, time);
+                            workers
+                        };
+                        assert_eq!(workers.len(), visible, "{role:?} in {stage:?}");
+                        for worker in workers {
+                            let ground = (worker.ground.to_vec2() / ART_SIZE).to_pos2();
+                            assert!(
+                                floor.contains(ground),
+                                "{role:?} in {stage:?} at {ground:?}"
+                            );
+                            assert_eq!(worker.visibility, 1.);
+                            assert_eq!(worker.tunnel_distance, f32::INFINITY);
+                        }
+                    }
+                }
+                if tends_queen {
+                    assign(&mut hive, specialist, 0);
+                }
+            }
         }
     }
 
@@ -610,25 +608,36 @@ mod tests {
     }
 
     #[test]
-    fn foragers_emerge_stop_to_gather_and_return_to_the_same_tunnel() {
+    fn exactly_the_dispatched_crew_leaves_through_the_tunnel() {
         for stage in Stage::ALL {
-            for station in &Routes::get(stage).forage {
-                let speed = 42.;
-                let arrival = FORAGE_PAUSES[0] + station.path.length / speed;
-                let tucked_away = forage_worker(station, 0.1, speed, 1.);
-                let working = forage_worker(station, arrival + 0.15, speed, 1.);
-                let returning =
-                    forage_worker(station, arrival + FORAGE_PAUSES[1] + 0.15, speed, 1.);
-                assert_eq!(tucked_away.tunnel_distance, 0.);
-                assert!(matches!(working.motion, Motion::Work(_)));
-                assert!(returning.tunnel_distance < working.tunnel_distance);
-                assert!(working.cargo.is_none() && returning.cargo.is_none());
+            let queen = Queen::new(stage.floor(), 250., Vec2::ONE, 0., 0.);
+            for crew in [2, 4, 6] {
+                let sample = |time| departing_scavengers(stage, 2, crew, 0., time, &queen);
+                let start = sample(0.);
+                assert_eq!(start.len(), crew);
+                assert_eq!(
+                    start[0].ground,
+                    attendants(stage, 3, 0., &queen).nth(2).unwrap().ground
+                );
+                let walking = sample(3.);
+                assert_eq!(walking.len(), crew);
+                assert!(
+                    walking
+                        .iter()
+                        .all(|worker| matches!(worker.motion, Motion::Walk(_)))
+                );
+                assert!((0..80).any(|step| {
+                    sample(step as f32 * 0.1)
+                        .iter()
+                        .any(|worker| worker.tunnel_distance <= 12. && worker.ground.y < 120.)
+                }));
+                assert!(sample(SCAVENGE_ANIMATION_SECS).is_empty());
             }
         }
     }
 
     #[test]
-    fn fermentation_crew_works_on_the_floor_and_stays_visible_when_open() {
+    fn fermentation_crew_keeps_facing_the_resin_throughout_the_loop() {
         let ctx = bevy_egui::egui::Context::default();
         let map = Map::new(
             bevy_egui::egui::Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)),
@@ -653,13 +662,50 @@ mod tests {
         for step in 0..24 {
             let workers = sample(step as f32 * 0.25, 1.);
             assert_eq!(workers.len(), 2);
-            for worker in workers {
+            for (worker, &(ground, bubble)) in workers.iter().zip(&layout::FERMENTATION) {
                 assert_eq!(worker.visibility, 1.);
                 assert_eq!(worker.tunnel_distance, f32::INFINITY);
-                assert!((480. ..=710.).contains(&worker.ground.x));
-                assert!((640. ..=700.).contains(&worker.ground.y));
+                assert_eq!(worker.ground, ground);
+                assert_eq!(worker.heading, (bubble - ground).normalized());
+                assert!(matches!(worker.motion, Motion::Work(_)));
             }
         }
+    }
+
+    #[test]
+    fn attendants_step_up_to_the_queen_and_face_her_while_grooming() {
+        let stage = Stage::Mature;
+        let hive = Hive::default();
+        assert!(hive.assigned(WorkerRole::Queen) > 0);
+        let sample = |time| {
+            let queen = Queen::new(stage.floor(), 525., Vec2::ONE, time, 0.);
+            attendants(
+                stage,
+                hive.assigned(WorkerRole::Queen) as usize,
+                time,
+                &queen,
+            )
+            .next()
+            .unwrap()
+        };
+        let waiting = sample(0.);
+        let approaching = sample(0.4);
+        let grooming = sample(1.4);
+        let backing = sample(3.8);
+        let target = Queen::new(stage.floor(), 525., Vec2::ONE, 1.4, 0.).contact(vec2(180., 409.));
+
+        assert!(matches!(approaching.motion, Motion::Walk(_)));
+        assert!(matches!(grooming.motion, Motion::Work(_)));
+        assert!(matches!(backing.motion, Motion::Walk(_)));
+        assert!(waiting.ground.distance(target) > approaching.ground.distance(target));
+        assert!(approaching.ground.distance(target) > grooming.ground.distance(target));
+        assert!(backing.ground.distance(target) > grooming.ground.distance(target));
+        assert!(
+            grooming
+                .heading
+                .dot((target - grooming.ground).normalized())
+                > 0.99
+        );
     }
 
     #[test]

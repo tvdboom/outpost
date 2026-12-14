@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::{
     Screen,
     combat::{Battle, Gun, Phase, Resupply, Sound},
-    hive::Side,
+    hive::{BROOD_SIZE_SCALE, Side},
     outposts::fort::ARMORY_DOORS,
     ui::{
         assets::{Art, Covers},
@@ -125,8 +125,15 @@ pub(crate) struct AudioSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
+        let mode = if cfg!(not(target_arch = "wasm32"))
+            && std::env::var_os("OUTPOST_MUTE").is_some_and(|value| value == "1")
+        {
+            AudioMode::Muted
+        } else {
+            AudioMode::default()
+        };
         Self {
-            mode: AudioMode::default(),
+            mode,
             unmuted_mode: AudioMode::default(),
             master: 1.,
             effects: 0.58,
@@ -194,6 +201,21 @@ fn gain(base: f32, level: f32) -> f32 {
 }
 
 impl EffectsPlayback {
+    pub(crate) fn save_success(
+        &mut self,
+        settings: &AudioSettings,
+        covers: &Covers,
+        audio: &Audio,
+    ) {
+        self.play(
+            audio,
+            &covers.save_success,
+            -6.,
+            settings.effects_level(),
+            1.,
+        );
+    }
+
     fn play(
         &mut self,
         audio: &Audio,
@@ -557,6 +579,7 @@ pub(crate) fn play_battle_sounds(
 ) {
     let level = ui.menu.audio.effects_level();
     let night = battle.phase == Phase::Night;
+    let outpost = battle.local_side == Side::Outpost;
     let hive_colony = battle.local_side == Side::Hive
         && ui.presented_phase().unwrap_or(battle.phase) == Phase::Day;
     let sounds = battle.sounds.drain(..);
@@ -568,6 +591,12 @@ pub(crate) fn play_battle_sounds(
     let mut cues = Vec::new();
     for event in sounds {
         let (source, base, rate, pos) = match event {
+            Sound::Sale => {
+                if outpost {
+                    effects.play(&audio, &art.sale, -7., level, 1.);
+                }
+                continue;
+            }
             Sound::Construction(construction) => {
                 effects.play(
                     &audio,
@@ -698,7 +727,7 @@ pub(crate) fn play_battle_sounds(
 }
 
 fn brood_weight(size: f32) -> f32 {
-    ((size - 34.) / 155.).clamp(0., 1.)
+    ((size / BROOD_SIZE_SCALE - 34.) / 155.).clamp(0., 1.)
 }
 
 fn brood_pitch(weight: f32) -> f64 {

@@ -4,7 +4,7 @@ use super::{Painter, expedition, north_angle, rect, wall_fracture::Fractures};
 use crate::{
     combat::{
         Battle, FORT, Fx, Material, WALL_COLLAPSE_TIME, WALL_DEPTH, WALL_RECOIL_TIME, WALL_SIDES,
-        WALL_TILE_WIDTH, WallTile,
+        WALL_TILE_WIDTH, WallSection, WallTile,
     },
     outposts::fort::GATE_POS,
     ui::assets::Art,
@@ -86,6 +86,13 @@ impl<'a> WallArt<'a> {
                 tint.blue * shade + hit * 0.06,
                 1.,
             );
+            let mut ends = tile
+                .neighbors()
+                .map(|neighbor| battle.wall_section(neighbor).open());
+            if gate {
+                // Gate leaves use the opposite horizontal axis from the south wall.
+                ends.reverse();
+            }
             let (source, dimensions, angle, scar, material) = if gate {
                 (
                     &art.gate,
@@ -103,7 +110,14 @@ impl<'a> WallArt<'a> {
                     self.material,
                 )
             };
-            let texture = fractures.texture(images, source, material, id, scar, section.integrity);
+            let texture = fractures.texture(
+                images,
+                source,
+                material,
+                id,
+                WallSection { scar, ..section },
+                ends,
+            );
             if section.integrity == 0. {
                 let progress = 1. - section.collapse / WALL_COLLAPSE_TIME;
                 let drift = progress * (2. - progress);

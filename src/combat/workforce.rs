@@ -146,7 +146,7 @@ impl Battle {
         let scouts = self.assigned(Job::Expeditions);
         let engineers = self.assigned(Job::Engineering);
         let (ammo_bonus, scrap_bonus) = if self.solo_opponent() == Some(crate::hive::Side::Hive) {
-            (20, 13)
+            (20, 17)
         } else {
             (0, 0)
         };

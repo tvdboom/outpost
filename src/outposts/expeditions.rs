@@ -10,6 +10,7 @@ pub const RESERVE_CREW: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
+    // The route index is the number of extra nights compared with a scout.
     Scout,
     Convoy,
     Recon,
@@ -20,7 +21,6 @@ pub struct RouteSpec {
     pub crew: u32,
     pub ammo: u32,
     pub fuel: u32,
-    min_days: u32,
     lost: f32,
     tech_chance: f32,
     pub recruit_chance: f32,
@@ -30,46 +30,37 @@ impl Route {
     pub const ALL: [Self; 3] = [Self::Scout, Self::Convoy, Self::Recon];
 
     pub const fn spec(self) -> RouteSpec {
-        match self {
-            Self::Scout => RouteSpec {
-                name: "Road scouts",
-                crew: 2,
-                ammo: 18,
-                fuel: 28,
-                min_days: 1,
-                lost: 0.075,
-                tech_chance: 0.40,
-                recruit_chance: 0.35,
-            },
-            Self::Convoy => RouteSpec {
-                name: "Salvage convoy",
-                crew: 4,
-                ammo: 34,
-                fuel: 59,
-                min_days: 2,
-                lost: 0.14,
-                tech_chance: 0.60,
-                recruit_chance: 0.60,
-            },
-            Self::Recon => RouteSpec {
-                name: "Deep recon",
-                crew: 6,
-                ammo: 60,
-                fuel: 104,
-                min_days: 3,
-                lost: 0.23,
-                tech_chance: 0.80,
-                recruit_chance: 0.90,
-            },
+        let (name, crew, ammo, fuel, lost, tech_chance, recruit_chance) = match self {
+            Self::Scout => ("Road scouts", 2, 18, 28, 0.075, 0.40, 0.35),
+            Self::Convoy => ("Salvage convoy", 4, 45, 64, 0.14, 0.60, 0.60),
+            Self::Recon => ("Deep recon", 6, 95, 144, 0.23, 0.80, 0.90),
+        };
+        RouteSpec {
+            name,
+            crew,
+            ammo,
+            fuel,
+            lost,
+            tech_chance,
+            recruit_chance,
         }
     }
 
-    fn reward_multiplier(self) -> u32 {
-        3_u32.pow(self.spec().min_days - 1)
+    pub(crate) const fn cost_multiplier(self) -> u32 {
+        3_u32.pow(self as u32)
+    }
+
+    fn haul_multiplier(self) -> u32 {
+        // Longer routes trade crew time and supplies for larger hauls and recruit pools.
+        match self {
+            Self::Scout => 1,
+            Self::Convoy => 3,
+            Self::Recon => 7,
+        }
     }
 
     fn supplies(self, cache: u32) -> [u32; 3] {
-        let scale = 6 * self.reward_multiplier();
+        let scale = 6 * self.haul_multiplier();
         [cache * scale * 2, (cache + 3) * scale, (cache + 1) * scale]
     }
 
@@ -78,7 +69,7 @@ impl Route {
     }
 
     pub fn recruit_range(self) -> std::ops::RangeInclusive<u32> {
-        let minimum = self.reward_multiplier();
+        let minimum = 3_u32.pow(self as u32);
         minimum..=2 * minimum
     }
 
@@ -88,9 +79,21 @@ impl Route {
 
     pub const CASUALTY_CHANCE: f32 = 0.29;
 
-    fn days(self, jeep: bool) -> std::ops::RangeInclusive<u32> {
-        let min = self.spec().min_days - u32::from(jeep);
+    pub(crate) fn days(self, jeep: bool) -> std::ops::RangeInclusive<u32> {
+        let min = 1 + self as u32 - u32::from(jeep);
         min.max(1)..=min + 1
+    }
+
+    pub(crate) fn discovery_chance(self) -> f32 {
+        self.spec().tech_chance
+    }
+
+    pub(crate) fn roll_casualties(mut roll: impl FnMut() -> f32, crew: u32) -> u32 {
+        if roll() < Self::CASUALTY_CHANCE {
+            1 + (crew / 2 - 1).min((roll() * 3.) as u32)
+        } else {
+            0
+        }
     }
 }
 
@@ -104,6 +107,8 @@ pub struct Departure {
     pub jeep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fuel_spent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ammo_spent: Option<u32>,
 }
 
 impl Departure {
@@ -155,6 +160,7 @@ pub(crate) struct ExpeditionReturn {
     pub jeep: bool,
     pub crew: u32,
     pub lost: u32,
+    pub ammo_spent: u32,
     pub fuel_spent: Option<u32>,
     pub recruits: u32,
     pub resources: [u32; 3],
@@ -199,16 +205,24 @@ impl Battle {
             .into_iter()
             .filter(|&research| self.researched(research))
             .count();
-        (route.spec().tech_chance * (1. + 0.10 * upgrades as f32)).min(1.)
+        (route.discovery_chance() * (1. + 0.10 * upgrades as f32)).min(1.)
+    }
+
+    pub(crate) fn has_undiscovered_technologies(&self) -> bool {
+        self.undiscovered_technologies().next().is_some()
+    }
+
+    fn undiscovered_technologies(&self) -> impl Iterator<Item = Research> + '_ {
+        Research::ALL
+            .into_iter()
+            .filter(|&research| research.available_in_workshop() && !self.researched(research))
     }
 
     fn discoverable_technologies(&self) -> impl Iterator<Item = Research> + '_ {
-        Research::ALL.into_iter().filter(|&research| {
-            research.available_in_workshop()
-                && !self.researched(research)
-                && research
-                    .prerequisite()
-                    .is_none_or(|required| self.researched(required))
+        self.undiscovered_technologies().filter(|&research| {
+            research
+                .prerequisite()
+                .is_none_or(|required| self.researched(required))
         })
     }
 
@@ -266,6 +280,7 @@ impl Battle {
             crew: spec.crew,
             jeep,
             fuel_spent: Some(fuel),
+            ammo_spent: Some(spec.ammo),
         });
         self.expeditions
             .movements
@@ -288,11 +303,7 @@ impl Battle {
             if self.rand() < route.missing_chance() {
                 continue;
             }
-            let loss = if self.rand() < Route::CASUALTY_CHANCE {
-                1 + (departure.crew / 2 - 1).min((self.rand() * 3.) as u32)
-            } else {
-                0
-            };
+            let loss = Route::roll_casualties(|| self.rand(), departure.crew);
             let returning = departure.crew - loss;
             let spec = route.spec();
             let recruits = if self.rand() < spec.recruit_chance {
@@ -309,6 +320,12 @@ impl Battle {
                 jeep: departure.jeep,
                 crew: departure.crew,
                 lost: loss,
+                // Saves before the cost rebalance omit the starting ammo cost.
+                ammo_spent: departure.ammo_spent.unwrap_or(match route {
+                    Route::Scout => 18,
+                    Route::Convoy => 34,
+                    Route::Recon => 60,
+                }),
                 fuel_spent: departure.fuel_spent,
                 recruits,
                 resources: [ammo, fuel, scrap],

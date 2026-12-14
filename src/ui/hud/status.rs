@@ -24,12 +24,30 @@ const CLOCK_INSET: f32 = 14.;
 const ROW_HEIGHT: f32 = 52.;
 const FRAME_INSET: i8 = 12;
 const OVERVIEW_BUTTONS_WIDTH: f32 = 96.;
+const WEAPONS_BUTTON_WIDTH: f32 = 52.;
 const RESUPPLY_GAINS_LAYER: &str = "resupply-gains";
 const DAWN_GAIN_LAYER: &str = "dawn-gain-banner";
 
+#[derive(Clone, Copy)]
 pub(crate) enum OverviewAction {
     Enemies,
+    Weapons,
     NightReport,
+}
+
+impl OverviewAction {
+    pub(crate) fn apply(self, ctx: &egui::Context, ui: &mut Interface) {
+        match self {
+            Self::Enemies | Self::Weapons => {
+                ui.toggle_enemy_overview();
+                crate::ui::audio::set_ui_click(ctx, ui.enemy_overview_open);
+            }
+            Self::NightReport => {
+                ui.toggle_night_report();
+                crate::ui::audio::set_ui_click(ctx, ui.night_report_open);
+            }
+        }
+    }
 }
 
 pub(super) fn desktop_bottom(vp: Rect) -> f32 {
@@ -64,19 +82,35 @@ pub(crate) fn draw(
     } else {
         StatusIcon::Night
     };
-    let readouts = faction_status(battle, phase_icon).map(|(icon, count, gain)| {
-        let text = Readout::new(ctx, icon.label(), count.to_string(), scale);
-        (icon, text, gain)
-    });
-    let day_actions = battle.phase == Phase::Day && battle.local_side == Side::Outpost;
-    if compact {
-        return draw_compact(ctx, vp, battle, ui, readouts, reveal, day_actions);
-    }
-    let action_space = if day_actions {
-        OVERVIEW_BUTTONS_WIDTH
-    } else {
-        0.
+    let readouts: Vec<_> = faction_status(battle, phase_icon)
+        .map(|(icon, count, gain)| {
+            let text = Readout::new(ctx, icon.label(), count.to_string(), scale);
+            (icon, text, gain)
+        })
+        .collect();
+    let (actions, action_space): (&[_], _) = match (battle.local_side, battle.phase) {
+        (Side::Outpost, Phase::Day) => (
+            &[OverviewAction::Enemies, OverviewAction::NightReport],
+            OVERVIEW_BUTTONS_WIDTH,
+        ),
+        (Side::Hive, Phase::Day) => (
+            &[OverviewAction::Weapons, OverviewAction::NightReport],
+            OVERVIEW_BUTTONS_WIDTH,
+        ),
+        (Side::Hive, Phase::Night) => (&[OverviewAction::Weapons], WEAPONS_BUTTON_WIDTH),
+        _ => (&[], 0.),
     };
+    if compact {
+        return draw_compact(
+            ctx,
+            vp,
+            battle,
+            ui,
+            readouts,
+            reveal,
+            (actions, action_space),
+        );
+    }
     let frame_width = 2. * (f32::from(FRAME_INSET) + 1.);
     // Reserve room on both sides so the centered bar clears the settings and audio controls.
     let room = (vp.width() - 2. * (HUD_INSET + HUD_SPACE)) / scale - frame_width - action_space;
@@ -154,19 +188,20 @@ pub(crate) fn draw(
                         divider(&painter, left - vec2(gap / 2., 0.));
                     }
                 }
-                if day_actions {
+                if !actions.is_empty() {
                     let start = row.rect.left_center() + vec2(status_width, 0.);
-                    overview = overview_buttons(view, start, ui, 38.);
+                    overview = overview_buttons(view, start, ui, 38., actions, action_space);
                 }
                 if extra_width > 0. {
-                    let section_start = row.rect.left_center() + vec2(status_width, 0.);
+                    let section_start =
+                        row.rect.left_center() + vec2(status_width + action_space, 0.);
                     let clip =
                         Rect::from_min_max(pos2(section_start.x, row.rect.top()), row.rect.max);
                     let mut painter = painter.with_clip_rect(clip);
                     painter.multiply_opacity(reveal);
                     divider(&painter, section_start + vec2(0.5, 0.));
                     let clock_row = Rect::from_min_max(clip.min + vec2(CLOCK_INSET, 0.), clip.max);
-                    overview = clock(view, &painter, clock_row, battle, ui, scale);
+                    overview = clock(view, &painter, clock_row, battle, ui, scale).or(overview);
                 }
             });
     });
@@ -183,7 +218,7 @@ pub(crate) fn draw(
                 .show(view, |view| {
                     let (row, painter) =
                         view.allocate_painter(vec2(CLOCK_WIDTH, ROW_HEIGHT), Sense::hover());
-                    overview = clock(view, &painter, row.rect, battle, ui, scale);
+                    overview = clock(view, &painter, row.rect, battle, ui, scale).or(overview);
                 });
         });
     }
@@ -193,7 +228,7 @@ pub(crate) fn draw(
 fn faction_status(
     battle: &Battle,
     phase: StatusIcon,
-) -> [(StatusIcon, u32, Option<RangeInclusive<i64>>); 5] {
+) -> impl Iterator<Item = (StatusIcon, u32, Option<RangeInclusive<i64>>)> {
     let phase = (phase, battle.night, None);
     let day = battle.phase == Phase::Day;
     let income = |value: i64| day.then_some(value..=value);
@@ -207,8 +242,13 @@ fn faction_status(
             (StatusIcon::Biomass, biomass, income(biomass_gain)),
             (StatusIcon::Resin, resin, income(resin_gain)),
             (StatusIcon::Essence, essence, income(essence_gain)),
-            (StatusIcon::Nests, hive.nests, None),
-        ];
+            (
+                StatusIcon::Workers,
+                hive.population(),
+                income(i64::from(hive.worker_growth())),
+            ),
+        ]
+        .into_iter();
     }
     let [ammo, fuel, scrap, people] = if day {
         let [ammo, fuel, scrap] = battle.production().supplies.map(i64::from);
@@ -230,6 +270,7 @@ fn faction_status(
         (StatusIcon::Scrap, battle.scrap, scrap),
         (StatusIcon::People, battle.population, people),
     ]
+    .into_iter()
 }
 
 type StatusReadout = (StatusIcon, Readout, Option<RangeInclusive<i64>>);
@@ -239,9 +280,9 @@ fn draw_compact(
     vp: Rect,
     battle: &Battle,
     ui: &Interface,
-    readouts: [StatusReadout; 5],
+    readouts: Vec<StatusReadout>,
     reveal: f32,
-    day_actions: bool,
+    (actions, action_space): (&[OverviewAction], f32),
 ) -> Option<OverviewAction> {
     let inset = mobile::INSET;
     let stacked = mobile::stack_status(vp);
@@ -271,11 +312,6 @@ fn draw_compact(
                         vec2(width - 10., mobile::TAP_HEIGHT - 2.),
                         Sense::hover(),
                     );
-                    let action_space = if day_actions {
-                        OVERVIEW_BUTTONS_WIDTH
-                    } else {
-                        0.
-                    };
                     let readout_width = row.rect.width() - action_space;
                     let cell_width = readout_width / readouts.len() as f32;
                     let gain_id = Id::new("compact-status-gain");
@@ -326,9 +362,16 @@ fn draw_compact(
                             }
                         }
                     }
-                    if day_actions {
+                    if !actions.is_empty() {
                         let start = row.rect.left_center() + vec2(readout_width, 0.);
-                        overview = overview_buttons(view, start, ui, mobile::TAP_HEIGHT);
+                        overview = overview_buttons(
+                            view,
+                            start,
+                            ui,
+                            mobile::TAP_HEIGHT,
+                            actions,
+                            action_space,
+                        );
                     }
                 });
         });
@@ -346,7 +389,7 @@ fn draw_compact(
                             vec2(CLOCK_WIDTH, mobile::TAP_HEIGHT - 2.),
                             Sense::hover(),
                         );
-                        overview = clock(view, &painter, row.rect, battle, ui, 1.);
+                        overview = clock(view, &painter, row.rect, battle, ui, 1.).or(overview);
                     });
             });
     }
@@ -358,47 +401,51 @@ fn overview_buttons(
     start: Pos2,
     ui: &Interface,
     size: f32,
+    actions: &[OverviewAction],
+    width: f32,
 ) -> Option<OverviewAction> {
     divider(view.painter(), start);
-    let stride = (OVERVIEW_BUTTONS_WIDTH - 8.) / 2.;
-    for (index, (label, tooltip, icon, selected, action)) in [
-        (
-            "Enemies",
-            "Enemies  [E]",
-            Glyph::Ant,
-            ui.enemy_overview_open,
-            OverviewAction::Enemies,
-        ),
-        (
-            "Night Report",
-            "Night Report  [R]",
-            Glyph::NightReport,
-            ui.night_report_open,
-            OverviewAction::NightReport,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let stride = (width - 8.) / actions.len() as f32;
+    for (index, &action) in actions.iter().enumerate() {
+        let (label, tooltip, icon, selected) = match action {
+            OverviewAction::Enemies => (
+                "Enemies",
+                "Enemies  [E]",
+                Glyph::Ant,
+                ui.enemy_overview_open,
+            ),
+            OverviewAction::Weapons => (
+                "Weapons",
+                "Weapons  [E]",
+                Glyph::Armory,
+                ui.enemy_overview_open,
+            ),
+            OverviewAction::NightReport => (
+                "Night Report",
+                "Night Report  [R]",
+                Glyph::NightReport,
+                ui.night_report_open,
+            ),
+        };
+        let id = match action {
+            OverviewAction::Weapons => Id::new("hive-weapons"),
+            _ => Id::new(("day-overview", label)),
+        };
+        let enabled = !ui.gameplay_blocked();
         let center = start + vec2(8. + stride * (index as f32 + 0.5), 0.);
         let hitbox =
             Rect::from_center_size(center, vec2(size, size.min(view.clip_rect().height())));
         let response = view.interact(
             hitbox,
-            Id::new(("day-overview", label)),
-            if ui.gameplay_blocked() {
-                Sense::hover()
-            } else {
+            id,
+            if enabled {
                 Sense::click()
+            } else {
+                Sense::hover()
             },
         );
         response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Button,
-                !ui.gameplay_blocked(),
-                selected,
-                label,
-            )
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label)
         });
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -407,7 +454,7 @@ fn overview_buttons(
         super::row_surface(
             view.painter(),
             surface,
-            !ui.gameplay_blocked(),
+            enabled,
             selected || response.hovered(),
         );
         glyph(
@@ -639,7 +686,7 @@ fn clock(
     );
 
     let hitbox = Rect::from_min_max(pos2(hostiles.x, row.top()), row.max);
-    let overview = if !hive && !ui.gameplay_blocked() && ui.reveal <= 0.18 && hitbox.is_positive() {
+    let overview = if !hive && !ui.gameplay_blocked() && hitbox.is_positive() {
         let response = view
             .interact(hitbox, Id::new("night-enemy-overview"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -688,7 +735,7 @@ pub(super) enum StatusIcon {
     Biomass,
     Resin,
     Essence,
-    Nests,
+    Workers,
 }
 
 impl StatusIcon {
@@ -703,7 +750,7 @@ impl StatusIcon {
             Self::Biomass => "BIOMASS",
             Self::Resin => "RESIN",
             Self::Essence => "ESSENCE",
-            Self::Nests => "NESTS",
+            Self::Workers => "WORKERS",
         }
     }
 }
@@ -719,7 +766,7 @@ pub(super) fn status_icon(painter: &Painter, center: Pos2, icon: &StatusIcon, sc
         StatusIcon::Biomass => (Glyph::Biomass, scale),
         StatusIcon::Resin => (Glyph::Resin, scale),
         StatusIcon::Essence => (Glyph::Essence, scale),
-        StatusIcon::Nests => (Glyph::Nest, scale),
+        StatusIcon::Workers => (Glyph::Nest, scale),
     };
     glyph(painter, center, icon, ACCENT, scale);
 }
@@ -822,10 +869,11 @@ mod tests {
         hive.start_night();
         let brood = captions(
             &hive,
-            &["NIGHT", "BIOMASS", "RESIN", "ESSENCE", "NESTS", "BROOD"],
+            &["NIGHT", "BIOMASS", "RESIN", "ESSENCE", "WORKERS", "BROOD"],
         );
         assert_eq!(human.len(), 6);
         assert_eq!(brood.len(), 6);
+        assert!(captions(&hive, &["EVOLUTION"]).is_empty());
         assert!(brood[0].y < 70.);
         assert!(brood.iter().zip(human).all(|(a, b)| a.y == b.y));
     }
@@ -966,7 +1014,7 @@ mod tests {
 
             battle.tick(0.16);
             assert_eq!(battle.hostiles(), 1);
-            assert!(!battle.can_see(battle.enemies[0].pos));
+            assert!(battle.can_see(battle.enemies[0].emergence_pos()));
             battle.time = battle.duration;
             let end_shapes = frame(&battle);
             for (label, frame_shapes) in [("40s", &shapes), ("0s", &end_shapes)] {

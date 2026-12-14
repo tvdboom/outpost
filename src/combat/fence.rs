@@ -60,6 +60,13 @@ impl FencePanel {
         let offset = (self.slot() as f32 + 0.5) * FENCE_PANEL_WIDTH - FENCE;
         self.outward() * FENCE + self.tangent() * offset
     }
+
+    pub(crate) fn neighbors(self) -> [Self; 2] {
+        [
+            Self((self.0 + PANEL_COUNT - 1) % PANEL_COUNT),
+            Self((self.0 + 1) % PANEL_COUNT),
+        ]
+    }
 }
 
 impl Perimeter {

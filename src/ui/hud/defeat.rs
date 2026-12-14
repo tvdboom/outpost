@@ -29,8 +29,8 @@ pub(super) fn draw(ctx: &egui::Context, battle: &Battle, ui: &mut Interface) -> 
         DefeatView::Results { elapsed } => results(ctx, battle, ui, elapsed),
         DefeatView::Spectating => {
             let back = spectator_bar(ctx, ui.touch_input);
-            if (ui.touch_input || !ctx.is_pointer_over_egui())
-                && !draw_enemy_details(ctx, battle, ui)
+            if !draw_enemy_details(ctx, battle, ui)
+                && (ui.touch_input || !ctx.is_pointer_over_egui())
                 && let Some(FortTarget::Mount(slot)) = ui.hovered
             {
                 weapon_details(ctx, battle, ui, battle.mounts[slot]);
@@ -206,27 +206,35 @@ fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: M
     };
     let spec = battle.gun_spec(gun);
     let supply_label = if gun == Gun::Flamethrower {
-        "Fuel per shot"
+        "Fuel per flame burst"
     } else {
         "Ammo per shot"
     };
     let supply = mount.shot_supply(&spec).to_string();
+    let interval = mount.shot_interval(gun, &spec);
+    let focus = if interval.is_none() {
+        Rate::Hold.name()
+    } else if gun == Gun::HeavyMachineGun {
+        mount.anti_air_mode.name()
+    } else {
+        mount.target_priority(gun).name()
+    };
     let (firing_label, firing_value) = if gun == Gun::Flamethrower {
-        let value = if mount.flame_power() == 0 {
+        let value = if interval.is_none() {
             Rate::Hold.name().to_owned()
         } else {
             format!("{:.1}× range", mount.flame_range_multiplier())
         };
         ("Flame power", value)
     } else if matches!(gun, Gun::Artillery | Gun::HeavyMachineGun) {
-        let value = mount.shot_interval(gun, &spec).map_or_else(
+        let value = interval.map_or_else(
             || Rate::Hold.name().to_owned(),
             |interval| format!("{:.0}", interval.recip()),
         );
         ("Shots per second", value)
     } else if gun.fires_salvos() {
         let count = mount.shots_per_salvo(&spec);
-        let value = if count == 0 {
+        let value = if interval.is_none() {
             Rate::Hold.name().to_owned()
         } else {
             count.to_string()
@@ -238,9 +246,9 @@ fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: M
         };
         (label, value)
     } else {
-        let value = mount.shot_interval(gun, &spec).map_or_else(
+        let value = interval.map_or_else(
             || Rate::Hold.name().to_owned(),
-            |interval| format!("{interval:.2} s"),
+            |interval| format!("{interval:.2}s"),
         );
         ("Firing interval", value)
     };
@@ -259,12 +267,8 @@ fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: M
             view.vertical(|view| {
                 view.label(RichText::new(spec.name).size(19.).strong());
                 view.label(
-                    RichText::new(format!(
-                        "Level {} · {}",
-                        battle.gun_level(gun),
-                        mount.target_priority(gun).name()
-                    ))
-                    .color(ACCENT),
+                    RichText::new(format!("Level {} · {}", battle.gun_level(gun), focus))
+                        .color(ACCENT),
                 );
             });
         });
@@ -277,7 +281,10 @@ fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: M
                 } else {
                     "Damage per shot"
                 },
-                format!("{:.1}", spec.damage),
+                format!(
+                    "{:.1}",
+                    mount.weapon_damage(&spec) * battle.weapon_damage_bonus(gun.damage_kind())
+                ),
                 16.,
             );
             stat(&mut columns[1], firing_label, firing_value, 16.);
@@ -297,7 +304,7 @@ fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: M
         });
     };
     if ui.touch_input {
-        super::touch_details(ctx, "touch-spectator-weapon", 246., contents);
+        super::bottom_details(ctx, "touch-spectator-weapon", 246., contents);
     } else {
         egui::Popup::new(
             Id::new("spectator-weapon-details"),
@@ -470,18 +477,17 @@ fn siege_defeat_displays_its_final_night_report() {
         assert!(banner.contains_rect(night));
         assert!(night.left() > banner.center().x && night.top() > banner.center().y);
         assert!(title.bottom() < night.top());
-        let weapon = label("Weapon damage").unwrap();
-        assert!(banner.bottom() < weapon.top());
         let [home, spectate, retry] =
             ["Main menu", "Spectate", "Retry"].map(|name| label(name).unwrap());
-        assert!(weapon.bottom() < home.top());
+        let activity = label("Brood activity").unwrap();
+        assert!(banner.bottom() < activity.top() && activity.bottom() < home.top());
         assert!(home.right() < spectate.left() && spectate.right() < retry.left());
         assert!(label("Night 1").is_none());
-        if !mobile::compact(viewport) {
+        if size.x == 1360. {
+            let weapon = label("Weapon damage").unwrap();
+            assert!(banner.bottom() < weapon.top() && weapon.bottom() < home.top());
             assert!(label("Machine gun").is_some());
             assert!(label("Soldier rifle").is_some());
-            let enemies = label("Enemy activity").unwrap();
-            assert!(banner.bottom() < enemies.top() && enemies.bottom() < home.top());
         }
     }
 }

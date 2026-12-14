@@ -1,14 +1,14 @@
 use bevy::{asset::RenderAssetUsages, image::ImageLoaderSettings, prelude::*};
 
 use super::{
-    Painter, enemy_depth, enemy_emergence, enemy_water, leap_pose, lighting, north_angle, rect,
-    trap_fire,
+    Painter, brood_abilities::web, enemy_depth, enemy_emergence, enemy_water, leap_pose, lighting,
+    north_angle, rect, trap_fire,
 };
 use crate::utils::math::smoothstep;
 use crate::{
     combat::{
-        Battle, DeathOrigin, EMERGE_TIME, Enemy, EnemyBurrow, EnemyState, FENCE, FencePanel,
-        HIT_TIME, Kind, moat_clearance,
+        Battle, DAWN_CORPSE_FADE_TIME, DeathOrigin, EMERGE_TIME, Enemy, EnemyBurrow, EnemyState,
+        FENCE, FencePanel, HIT_TIME, Kind, moat_clearance,
     },
     hive::{
         Trait,
@@ -106,7 +106,7 @@ pub(super) fn draw(
     } else {
         battle.light
     };
-    let mut angle = north_angle(enemy.facing);
+    let mut angle = north_angle(enemy.facing) - enemy.flight_bank() * 0.44;
     let mut position = enemy.pos;
     let mut dimensions = Vec2::splat(size * SPRITE_SCALE);
     let mut opacity = 1.;
@@ -128,7 +128,14 @@ pub(super) fn draw(
     let mut mirror = false;
     let mut over_fence = false;
     let mut head_crop = 0.;
+    let web_attack = enemy.web_attack();
     let (motion, progress) = match enemy.state {
+        EnemyState::Assault { .. } if web_attack.is_some() => {
+            let (progress, shift, lift) = web::spider_pose(web_attack.unwrap());
+            position += enemy.facing * (size * shift);
+            height += size * lift;
+            (BroodMotion::Attack, progress)
+        }
         EnemyState::Advance
         | EnemyState::Breach { .. }
         | EnemyState::Assault { attack: None, .. } => {
@@ -144,6 +151,10 @@ pub(super) fn draw(
                 over_fence = crossing > 0.35;
             }
             let motion = if airborne {
+                let (launch_height, launch_roll) = enemy.passenger_launch_pose();
+                height += launch_height;
+                angle += launch_roll;
+                dimensions.x *= 1. - enemy.flight_bank().abs() * 0.18;
                 height += size * 0.035 * (enemy.stride * std::f32::consts::TAU).cos();
                 BroodMotion::Fly
             } else if wading.is_some() {
@@ -262,7 +273,10 @@ pub(super) fn draw(
                 height = leap_pose(enemy, leap).0.y;
             }
             height *= 1. - fall * fall;
-            opacity = smoothstep((enemy.corpse_lifetime() - time) / CORPSE_FADE_TIME);
+            let dawn_age = battle.dawn_corpse_age.unwrap_or(0.);
+            let age_before_fade = time - dawn_age;
+            opacity = smoothstep((enemy.corpse_lifetime() - age_before_fade) / CORPSE_FADE_TIME)
+                * (1. - smoothstep(dawn_age / DAWN_CORPSE_FADE_TIME));
             ground_shadow *= 1. - fall * 0.45;
             mirror = enemy.id.is_multiple_of(2);
             (BroodMotion::Die, time / DEATH_ANIMATION)
@@ -275,7 +289,6 @@ pub(super) fn draw(
     {
         let pulse = (battle.total_time * 2.8).sin() * 0.5 + 0.5;
         let color = match enemy.kind.ability() {
-            Trait::Guard => Color::srgba(0.48, 0.59, 0.45, 0.13 + pulse * 0.08),
             Trait::Queen => Color::srgba(0.56, 0.23, 0.19, 0.18 + pulse * 0.10),
             _ => Color::srgba(0.60, 0.47, 0.25, 0.13 + pulse * 0.08),
         };
@@ -346,6 +359,11 @@ pub(super) fn draw(
         ..default()
     };
 
+    let shell = if enemy.available() {
+        enemy.shell_extension()
+    } else {
+        0.
+    };
     let body_depth = match (enemy.state, water, wading) {
         (EnemyState::Dead(time), Some(clearance), _) if height <= 0. => {
             let fall_time = if airborne || matches!(enemy.death_origin, DeathOrigin::Leap(_)) {
@@ -367,19 +385,78 @@ pub(super) fn draw(
             painter, art, enemy, sprite, position, layer, angle, clearance, light,
         ),
         _ => {
+            let body_depth = painter.brood_body(
+                enemy,
+                sprite,
+                position + Vec2::Y * height,
+                layer + smoothstep(shell) * 0.12,
+                angle,
+            );
             painter.image(
                 8,
                 enemy.id * 2,
                 &art.shadow,
                 Vec2::new(0.78, 0.66) * size,
                 shadow_position - Vec2::new(5., 5.),
-                ground_z - 0.14,
+                ground_z.min(body_depth) - 0.14,
                 angle,
                 Color::srgba(0., 0., 0., ground_shadow * opacity / (1. + height * 0.014)),
             );
-            painter.brood_body(enemy.id, sprite, position + Vec2::Y * height, layer, angle)
+            body_depth
         }
     };
+
+    if shell > 0. {
+        super::brood_abilities::bastion_shell(
+            painter,
+            art,
+            enemy,
+            position + Vec2::Y * height,
+            body_depth,
+            angle,
+            tint,
+        );
+    }
+
+    if let Some(attack) = web_attack {
+        let jaws = enemy.web_mouth() + (position - enemy.pos) + Vec2::Y * height;
+        web::draw(painter, art, battle, enemy, attack, jaws);
+    }
+
+    if airborne && height > 5. && enemy.available() {
+        super::brood_abilities::bank_trail(
+            painter,
+            art,
+            enemy,
+            position + Vec2::Y * height,
+            body_depth,
+        );
+        let fly = BroodMotion::Fly;
+        for (index, offset) in [-0.28, 0., 0.28]
+            .into_iter()
+            .take(enemy.passenger_count() as usize)
+            .enumerate()
+        {
+            let frame = (enemy.stride * fly.frames() as f32) as usize;
+            let source = Kind::FireWasp.brood_index() * fly.frames() as usize + frame;
+            let cell = BroodMotion::CELL;
+            painter.sprite(
+                82,
+                enemy.id * 3 + index as u64,
+                Sprite {
+                    image: art.brood_motions[fly as usize].clone(),
+                    rect: Some(rect(cell, cell, fly.columns(), source)),
+                    custom_size: Some(Vec2::splat(size * 0.49)),
+                    color: tint,
+                    ..default()
+                },
+                position + (Vec2::Y * height + enemy.facing.perp() * size * offset)
+                    - enemy.facing * size * (0.32 - offset.abs() * 0.26),
+                body_depth - 0.04,
+                angle,
+            );
+        }
+    }
 
     if enemy.available() && enemy.burn > 0. {
         trap_fire::draw_burning_enemy(
@@ -409,9 +486,9 @@ fn flight_strike(kind: Kind, progress: f32) -> (f32, f32, f32) {
     // Forward travel, height above the cruising plane, and roll projected into the view.
     match kind {
         Kind::FireWasp => (
-            0.32 * strike - 0.10 * load - 0.055 * recoil,
-            0.065 * load - 0.19 * strike + 0.070 * recoil,
-            0.055 * load - 0.045 * recoil,
+            0.10 * strike - 0.14 * load - 0.11 * recoil,
+            0.19 * load + 0.045 * strike + 0.09 * recoil,
+            0.09 * load - 0.08 * recoil,
         ),
         Kind::DiveDragonfly => (
             0.36 * strike - 0.135 * load - 0.080 * recoil,
@@ -422,6 +499,11 @@ fn flight_strike(kind: Kind, progress: f32) -> (f32, f32, f32) {
             0.26 * strike - 0.075 * load - 0.045 * recoil,
             0.120 * load - 0.215 * strike + 0.045 * recoil,
             0.17 * load + 0.09 * strike - 0.13 * recoil,
+        ),
+        Kind::Flintwing => (
+            0.28 * strike - 0.09 * load - 0.07 * recoil,
+            0.140 * load - 0.22 * strike + 0.080 * recoil,
+            0.07 * load - 0.06 * recoil,
         ),
         _ => (0., 0., 0.),
     }
@@ -472,14 +554,21 @@ mod tests {
     }
 
     #[test]
-    fn flying_brood_pull_back_before_contact_and_recover_to_hover() {
+    fn flying_brood_wind_up_and_recover_for_their_own_attacks() {
         for kind in Kind::HIVE.into_iter().filter(|kind| kind.flies()) {
             assert_eq!(flight_strike(kind, 0.), (0., 0., 0.), "{kind:?}");
             assert_eq!(flight_strike(kind, 1.), (0., 0., 0.), "{kind:?}");
             let (windup, rise, _) = flight_strike(kind, ATTACK_IMPACT * 0.67);
             assert!(windup < 0. && rise > 0., "{kind:?}");
             let (lunge, dip, _) = flight_strike(kind, ATTACK_IMPACT);
-            assert!(lunge > 0.2 && (-0.30..-0.15).contains(&dip), "{kind:?}");
+            if kind == Kind::FireWasp {
+                assert!(
+                    lunge > 0. && dip > 0.,
+                    "the cinder lance fires while hovering"
+                );
+            } else {
+                assert!(lunge > 0.2 && (-0.30..-0.15).contains(&dip), "{kind:?}");
+            }
             let (pull_out, climb, _) = flight_strike(kind, ATTACK_IMPACT + 0.205);
             assert!(pull_out < 0. && climb > 0., "{kind:?}");
         }

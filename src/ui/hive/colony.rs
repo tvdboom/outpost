@@ -2,13 +2,19 @@ use bevy_egui::egui::{self, Color32, Id, Mesh, Pos2, Rect, epaint::Vertex, pos2,
 
 use super::Chamber;
 use crate::{
+    combat::Phase,
     hive::{Evolution, Hive},
-    ui::{assets::HIVE_COLONY_ART, hud::map_tag, interface::Interface},
+    ui::{
+        assets::HIVE_COLONY_ART,
+        hud::{day_panel_transform, map_tag},
+        interface::Interface,
+    },
     utils::math::smoothstep,
 };
 
 mod life;
 mod paths;
+mod water;
 
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
 const FERMENTATION_FLOOR: Rect = Rect::from_min_max(pos2(0.37, 0.724), pos2(0.635, 0.91));
@@ -113,7 +119,7 @@ impl Stage {
 
     fn room_bounds(self, chamber: Chamber) -> Rect {
         let [min, max] = match (self, chamber) {
-            (Self::Starter, Chamber::Workers) => [pos2(0.103, 0.088), pos2(0.29, 0.264)],
+            (Self::Starter, Chamber::Scavenger) => [pos2(0.103, 0.088), pos2(0.29, 0.264)],
             (Self::Starter, Chamber::Hatchery) => [pos2(0.703, 0.09), pos2(0.895, 0.264)],
             (Self::Starter, Chamber::Evolution) => [pos2(0.08, 0.509), pos2(0.243, 0.71)],
             (Self::Starter, Chamber::Tunnels) => [pos2(0.751, 0.493), pos2(0.965, 0.715)],
@@ -126,7 +132,7 @@ impl Stage {
                     growing.max.lerp(mature.max, 0.58),
                 );
             }
-            (Self::Mature, Chamber::Workers) => [pos2(0.009, 0.047), pos2(0.397, 0.373)],
+            (Self::Mature, Chamber::Scavenger) => [pos2(0.009, 0.047), pos2(0.397, 0.373)],
             (Self::Mature, Chamber::Hatchery) => [pos2(0.593, 0.042), pos2(0.994, 0.303)],
             (Self::Mature, Chamber::Evolution) => [pos2(0.005, 0.449), pos2(0.373, 0.847)],
             (Self::Mature, Chamber::Tunnels) => [pos2(0.608, 0.41), pos2(0.993, 0.865)],
@@ -198,7 +204,13 @@ fn fit_outline(chamber: Chamber, bounds: Rect) -> Vec<Pos2> {
 
 pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hive, night: u32) {
     let stage = Stage::for_colony(night, hive);
-    let phase = ctx.animate_value_with_time(Id::new("hive-cavern-growth"), stage as u8 as f32, 1.2);
+    // At dawn the whole colony is fading in with its new layout already in place.
+    let growth_time = if ui.hive_dawn_active() { 0. } else { 1.2 };
+    let phase = ctx.animate_value_with_time(
+        Id::new("hive-cavern-growth"),
+        stage as u8 as f32,
+        growth_time,
+    );
     let map = Map::new(vp, phase);
     let unlocked = hive.researched(Evolution::FermentationChamber);
     let opened = ctx.animate_value_with_time(
@@ -206,7 +218,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         if unlocked { 1. } else { 0. },
         if unlocked { 0.85 } else { 0. },
     );
-    let hovered = if ui.gameplay_blocked() {
+    let hovered = if ui.gameplay_blocked() || ui.overview_open() {
         None
     } else {
         chamber_interaction(ctx, vp, &map, ui, unlocked && opened > 0.5)
@@ -215,35 +227,41 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         .layer_painter(egui::LayerId::background())
         .with_clip_rect(vp);
     painter.rect_filled(vp, 0, Color32::from_rgb(15, 13, 12));
+    let time = ctx.input(|input| input.time) as f32;
     let first = ui.chamber_art[map.from as usize];
     let next = ui.chamber_art[map.to as usize];
     if let Some(texture) = first.or(next) {
         let stage = if first.is_some() { map.from } else { map.to };
-        draw_terrain(&painter, &map, texture, stage, hovered, 1.);
+        draw_terrain(&painter, &map, texture, stage, hovered, 1., time);
     }
     if map.mix > 0.
         && first.is_some()
         && let Some(texture) = next
     {
-        draw_terrain(&painter, &map, texture, map.to, hovered, map.mix);
+        draw_terrain(&painter, &map, texture, map.to, hovered, map.mix, time);
+    }
+    if let Some(texture) = ui.hive_cave_sides {
+        draw_cave_sides(&painter, vp, map.rect, texture, hovered.is_some());
     }
     if opened > 0.
         && let Some(texture) = ui.hive_fermentation
     {
         draw_fermentation(&painter, &map, texture, opened, hovered);
     }
-    let time = ctx.input(|input| input.time) as f32;
     life::draw(&painter, &map, ui, hive, time, opened);
     if let Some(chamber) = hovered {
+        let scale = day_panel_transform(vp, Phase::Day, ui.touch_input).scaling;
         let mut anchor = map.position(map.room_bounds(chamber).center_bottom()) - vec2(0., 8.);
-        let margin = 96_f32.min(vp.width() * 0.5);
+        let margin = (96. * scale).min(vp.width() * 0.5);
         anchor.x = anchor.x.clamp(vp.left() + margin, vp.right() - margin);
-        map_tag(&painter, anchor, chamber.name(), chamber.icon(), 13.);
+        map_tag(&painter, anchor, chamber.name(), chamber.icon(), 13., scale);
     }
-    if ui.hive_queen.is_some()
+    if first.or(next).is_some()
+        || ui.hive_queen.is_some()
         || ui.hive_worker.is_some()
         || ui.hive_egg.is_some()
-        || ui.hive_brood.iter().any(Option::is_some)
+        || ui.hive_brood.is_some()
+        || (opened > 0. && ui.hive_fermentation.is_some())
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
@@ -321,6 +339,48 @@ fn contains(outline: &[Pos2], point: Pos2) -> bool {
     inside
 }
 
+fn draw_cave_sides(
+    painter: &egui::Painter,
+    viewport: Rect,
+    map: Rect,
+    texture: egui::TextureId,
+    shaded: bool,
+) {
+    let margin = (viewport.width() - map.width()) * 0.5;
+    if margin <= 0. {
+        return;
+    }
+    // Let wider windows reveal more rock. Feather the join into the painted map.
+    let overlap = (map.height() * 0.1).min(margin);
+    // Sample the outer portion of each half of the atlas to avoid its center seam.
+    let texture_span = 0.42;
+    let panel_width = (map.height() * 2. * texture_span).max(margin + overlap);
+    let shade = if shaded { HOVER_SHADOW } else { TERRAIN_LIGHT };
+    let tint = Color32::from_gray(shade);
+    for (edge, outer, direction, inner_u) in [
+        (map.left(), viewport.left(), -1., texture_span),
+        (map.right(), viewport.right(), 1., 1. - texture_span),
+    ] {
+        let mesh = grid(texture, [9, 1], |point| {
+            // Eight segments for the blend and one for the solid rock beyond the map.
+            let blend = (point.x * 9. / 8.).min(1.);
+            let x = if point.x == 1. {
+                outer
+            } else {
+                edge - direction * overlap * (1. - blend)
+            };
+            let y = map.top() + point.y * map.height();
+            let u = inner_u + (x - edge + direction * overlap) / panel_width * texture_span;
+            Vertex {
+                pos: pos2(x, y),
+                uv: pos2(u, point.y),
+                color: tint.gamma_multiply(smoothstep(blend)),
+            }
+        });
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 fn draw_terrain(
     painter: &egui::Painter,
     map: &Map,
@@ -328,6 +388,7 @@ fn draw_terrain(
     stage: Stage,
     highlight: Option<Chamber>,
     opacity: f32,
+    time: f32,
 ) {
     let light = highlight.map(|room| {
         let bounds = stage.room_bounds(room);
@@ -335,12 +396,28 @@ fn draw_terrain(
         let feather = bounds.width().min(bounds.height()) * 0.24;
         move |uv| room_light(&outline, uv, feather)
     });
-    let mesh = grid(texture, [48, 32], |uv| Vertex {
-        pos: map.position(uv),
-        uv,
-        color: Color32::from_gray(TERRAIN_LIGHT).gamma_multiply(opacity),
+    let pools = water::Pools::for_stage(stage);
+    let tint = Color32::from_gray(TERRAIN_LIGHT).gamma_multiply(opacity);
+    let mesh = grid(texture, [60, 50], |point| {
+        let uv = water::terrain_uv(point);
+        Vertex {
+            pos: map.position(uv),
+            uv: pools.sample(uv, time),
+            color: tint,
+        }
     });
-    paint_ground(painter, mesh, light);
+    paint_ground(
+        painter,
+        mesh,
+        light.as_ref().map(|light_at| {
+            move |pos: Pos2| light_at(((pos - map.rect.min) / map.rect.size()).to_pos2())
+        }),
+    );
+    pools.draw(painter, map, time, opacity, |uv| {
+        light
+            .as_ref()
+            .map_or(1., |light_at| egui::lerp(0.66..=1., light_at(uv)))
+    });
 }
 
 fn room_light(outline: &[Pos2], point: Pos2, feather: f32) -> f32 {
@@ -393,7 +470,7 @@ fn paint_ground(painter: &egui::Painter, mut base: Mesh, light_at: Option<impl F
         // Add light using the artwork itself, preserving the cave's texture and deep shadows.
         let mut glow = base.clone();
         for (ground, glow) in base.vertices.iter_mut().zip(&mut glow.vertices) {
-            let light = light_at(ground.uv);
+            let light = light_at(ground.pos);
             let opacity = f32::from(ground.color.a()) / 255.;
             let shade = egui::lerp(f32::from(HOVER_SHADOW)..=255., light).round() as u8;
             ground.color = Color32::from_gray(shade).gamma_multiply(opacity);
@@ -442,6 +519,46 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
+    fn cave_terrain_reaches_both_edges_of_an_ultrawide_view() {
+        let cave = egui::TextureId::User(4);
+        let mut ui = Interface::default();
+        ui.hive_cave_sides = Some(cave);
+        for width in [1778., 2526., 3556.] {
+            let vp = Rect::from_min_size(pos2(11., 23.), vec2(width, 1000.));
+            let mut output = egui::Context::default().run_ui(
+                RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |view| draw(view.ctx(), vp, &mut ui, &Hive::default(), 1),
+            );
+            output.textures_delta.clear();
+            let sides: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id == cave => Some(mesh),
+                    _ => None,
+                })
+                .collect();
+            if width < 2100. {
+                assert!(sides.is_empty());
+                continue;
+            }
+            assert_eq!(sides.len(), 2);
+            for (mesh, x) in sides.into_iter().zip([vp.left(), vp.right()]) {
+                for y in [vp.top(), vp.bottom()] {
+                    assert!(
+                        mesh.vertices
+                            .iter()
+                            .any(|vertex| { vertex.pos == pos2(x, y) && vertex.color.a() == 255 })
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn research_reveals_the_fermentation_floor_and_enables_the_chamber() {
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(Pos2::ZERO, vec2(1300., 800.));
@@ -479,6 +596,9 @@ mod tests {
         frame(0.1, vec![Event::PointerMoved(pos), button(true)], &hive);
         assert_eq!(frame(0.2, vec![button(false)], &hive), (false, None));
 
+        hive.dawn();
+        hive.dawn();
+        assert!(hive.apply(Order::Research(Evolution::EggStudies), false, 0.));
         assert!(hive.apply(Order::Research(Evolution::ScavengerCastes), false, 0.));
         assert!(hive.apply(Order::Research(Evolution::FermentationChamber), false, 0.));
         frame(0.3, vec![], &hive);
@@ -491,18 +611,18 @@ mod tests {
     }
 
     #[test]
-    fn nights_and_nests_advance_the_colony_through_larger_chambers() {
+    fn nights_and_legacy_nests_advance_the_colony_through_larger_chambers() {
         let hive = Hive::default();
         assert_eq!(Stage::for_colony(1, &hive), Stage::Starter);
         assert_eq!(Stage::for_colony(3, &hive), Stage::Starter);
         assert_eq!(Stage::for_colony(4, &hive), Stage::Growing);
         assert_eq!(Stage::for_colony(6, &hive), Stage::Expanded);
         assert_eq!(Stage::for_colony(9, &hive), Stage::Mature);
-        let mut expanding = Hive::default();
-        expanding.resources[1] = 100;
-        for stage in Stage::ALL.into_iter().skip(1) {
-            assert!(expanding.apply(Order::Expand, false, 0.));
-            assert_eq!(Stage::for_colony(1, &expanding), stage);
+        let mut existing = Hive::default();
+        for (nests, stage) in (3..).zip(Stage::ALL.into_iter().skip(1)) {
+            existing.nests = nests;
+            assert_eq!(Stage::for_colony(1, &existing), stage);
+            assert_eq!(existing.breeding_capacity(), 10 + (nests - 2) * 3);
         }
         for chamber in Chamber::ALL
             .into_iter()
@@ -518,7 +638,7 @@ mod tests {
 
     #[test]
     fn renderer_keeps_rooms_interactive_through_every_colony_stage() {
-        let vp = Rect::from_min_size(Pos2::ZERO, vec2(1300., 800.));
+        let vp = Rect::from_min_size(Pos2::ZERO, vec2(2040., 1275.));
         let ctx = egui::Context::default();
         let hive = Hive::default();
         let textures = HIVE_COLONY_ART.map(|asset| {
@@ -546,6 +666,7 @@ mod tests {
         let label_rect = |shapes: &[egui::epaint::ClippedShape]| {
             shapes.iter().find_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) if text.galley.text() == Chamber::Hatchery.name() => {
+                    assert_eq!(text.galley.job.sections[0].format.font_id.size, 19.5);
                     Some(text.visual_bounding_rect())
                 }
                 _ => None,

@@ -9,20 +9,23 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+use brood_abilities::{BroodAbilityState, Etch, EtchedBarrier};
+
 use crate::{
     hive::{Adaptations, Trait, animation::FLIGHT_LIFTOFF, mutation_power},
     outposts::{
         expeditions::{Expeditions, Route},
         fort::{CAMP_PROPS, GATE_POS, JEEP_SIZE},
         research::{
-            RANGEFINDERS_SIGHT_RANGE, RANGEFINDERS_WEAPON_RANGE, Research, ResearchBlocker,
-            SURVEY_OPTICS_SIGHT_RANGE, SURVEY_OPTICS_WEAPON_RANGE,
+            RANGEFINDERS_SIGHT_RANGE, Research, ResearchBlocker, SURVEY_OPTICS_SIGHT_RANGE,
         },
     },
 };
 
+mod brood_abilities;
 mod enemy_navigation;
 mod fence;
+mod field_barriers;
 mod guard;
 pub(crate) mod orders;
 mod report;
@@ -33,7 +36,9 @@ mod weapons;
 mod workforce;
 pub(crate) use fence::FENCE_PANEL_WIDTH;
 pub use fence::FencePanel;
-pub(crate) use guard::{Guard, GuardWeapon};
+use field_barriers::SEGMENTS_PER_SLOT;
+pub(crate) use field_barriers::{BarrierLine, BarrierLineStatus, BarrierSale, BarrierSegment};
+pub(crate) use guard::{Guard, GuardWeapon, WebAttack};
 use report::NightHistory;
 pub(crate) use report::{NightReport, WeaponSource};
 use searchlight::strongest_beam;
@@ -43,7 +48,7 @@ pub use wall::{
     WALL_COLLAPSE_TIME, WALL_RECOIL_TIME, WALL_SIDES, WALL_TILE_WIDTH, WallSection, WallTile,
 };
 pub(crate) use weapons::{
-    AntiAirMode, CannonRange, FiringSetting, MAX_FLAME_POWER, MAX_GUN_LEVEL,
+    AntiAirMode, Cadence, CannonRange, FiringSetting, MAX_FLAME_POWER, MAX_GUN_LEVEL,
     MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE,
 };
 pub use weapons::{DamageKind, Gun, GunSpec, Mount, Rate, Target};
@@ -64,6 +69,10 @@ pub(crate) fn world_to_meters(world_units: f32) -> f32 {
     world_units / WORLD_UNITS_PER_METER
 }
 
+pub(crate) const fn meters_to_world(meters: f32) -> f32 {
+    meters * WORLD_UNITS_PER_METER
+}
+
 pub const WALL_MOUNTS_PER_SIDE: usize = 3;
 pub const WALL_MOUNT_COUNT: usize = WALL_SIDES.len() * WALL_MOUNTS_PER_SIDE;
 const CAMP_POSITIONS: [(Vec2, Vec2); 3] = [
@@ -81,22 +90,38 @@ pub const MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + WALL_SIDES.len() * FIELD_MOUNT
 const FIELD_EMPLACEMENT_RADIUS: f32 = 26.;
 const MORTAR_SALVO_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_6;
 const MOUNT_TURN_SPEED: f32 = 8.;
+const CANNON_TURN_SPEED: f32 = 0.9;
+const DAY_SCAN_HALF_ANGLE: f32 = 0.63;
+const DAY_SCAN_TURN_SPEED: f32 = 0.45;
 const MOUNT_RECOIL_RECOVERY: f32 = 5.4;
 const MUZZLE_FLASH_LIFE: f32 = 0.13;
 pub const FENCE: f32 = 319. * FORT_SCALE;
-pub(crate) const FENCE_FUEL_PER_SECOND: u32 = 1;
-const FENCE_SHOCK_DAMAGE: f32 = 37.;
+pub(crate) const FENCE_FUEL_PER_SECOND: u32 = 2;
+pub(crate) const FENCE_SHOCK_DAMAGE: f32 = 37.;
 pub const MOAT_INNER: f32 = 425. * FORT_SCALE;
 pub const MOAT_OUTER: f32 = 477. * FORT_SCALE;
 pub(crate) const MOAT_BRIDGE_CENTER: Vec2 = Vec2::new(GATE_POS.x, -(MOAT_INNER + MOAT_OUTER) * 0.5);
 pub(crate) const MOAT_BRIDGE_SIZE: Vec2 = Vec2::new(58., MOAT_OUTER - MOAT_INNER + 27.);
 const STAKES_HEALTH: f32 = 125.;
 const METAL_BARRIER_HEALTH: f32 = 230.;
+const STONE_BARRIER_HEALTH: f32 = 325.;
 const FIELD_BARRIER_DAMAGE_MULTIPLIER: f32 = 2. / 3.;
 const WATCHTOWER_HEALTH: f32 = 55.;
+pub(crate) const MINE_DAMAGE: f32 = 2400.;
+pub(crate) const MINE_BLAST_RADIUS: f32 = 105.;
+pub(crate) const PIT_DAMAGE: f32 = 28.;
+pub(crate) const PIT_SLOW_DURATION: f32 = 4.5;
 pub(crate) const FIRE_TRAP_RADIUS: f32 = 65.;
+pub(crate) const FIRE_TRAP_DAMAGE_PER_SECOND: f32 = 19.;
+pub(crate) const FIRE_TRAP_DURATION: f32 = 6.;
+pub(crate) const SHOCK_TRAP_DAMAGE: f32 = 36.;
+pub(crate) const SHOCK_TRAP_RADIUS: f32 = 70.;
+pub(crate) const SHOCK_TRAP_SLOW_DURATION: f32 = 2.4;
 pub const HOME: Vec2 = Vec2::new(0.0, 4.0);
 pub const EMERGE_TIME: f32 = 2.10;
+const BASE_SIGHT_RADIUS: f32 = 750.;
+const OPEN_HATCH_RADIUS: f32 = BASE_SIGHT_RADIUS - 25.;
+const CLOSE_HATCH_RADIUS: f32 = OPEN_HATCH_RADIUS - 90.;
 const FLYING_SPAWN_OFFSET: f32 = 96.;
 const FIRST_EMERGENCE: f32 = 7.2;
 pub(crate) const NIGHT_DURATION: f64 = 40.;
@@ -113,6 +138,7 @@ const QUEEN_AURA_RADIUS: f32 = 235.;
 pub const HIT_TIME: f32 = 0.22;
 pub(crate) use crate::hive::animation::{ATTACK_IMPACT, SPIT_RELEASE};
 pub(crate) const DROWNING_LIFETIME: f32 = 1.65;
+pub(crate) const DAWN_CORPSE_FADE_TIME: f32 = 1.15;
 
 pub(crate) fn moat_clearance(moat: bool, pos: Vec2) -> Option<f32> {
     let edge = pos.abs().max_element();
@@ -122,10 +148,10 @@ pub(crate) fn moat_clearance(moat: bool, pos: Vec2) -> Option<f32> {
 
 fn ground_exit_clear(hidden_scenery: u64, traps: &[Trap], pos: Vec2, size: f32) -> bool {
     !scenery::overlaps(hidden_scenery, pos, size * 0.21)
-        && traps.iter().all(|trap| {
-            trap.barrier_health() <= 0.
-                || pos.distance_squared(trap.pos) > (23. + size * 0.15).powi(2)
-        })
+        && traps
+            .iter()
+            .flat_map(Trap::barrier_footprints)
+            .all(|(center, radius)| pos.distance_squared(center) > (radius + size * 0.15).powi(2))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,10 +322,12 @@ pub enum TrapKind {
     Stakes,
     Shock,
     MetalBarrier,
+    StoneBarrier,
 }
 
 impl TrapKind {
     pub(crate) const WITH_TRIGGER_OPTIONS: [Self; 3] = [Self::Mine, Self::Fire, Self::Shock];
+    pub(crate) const BARRIERS: [Self; 3] = [Self::Stakes, Self::MetalBarrier, Self::StoneBarrier];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -308,29 +336,36 @@ impl TrapKind {
             Self::Fire => "Fire trap",
             Self::Stakes => "Wooden stakes",
             Self::MetalBarrier => "Metal barrier",
+            Self::StoneBarrier => "Stone barrier",
             Self::Shock => "Shock trap",
         }
     }
 
     pub const fn cost(self) -> [u32; 3] {
         match self {
-            Self::Mine => [18, 4, 0],
-            Self::Pit => [26, 0, 0],
-            Self::Fire => [29, 0, 9],
+            Self::Mine => [46, 8, 0],
+            Self::Pit => [38, 0, 0],
+            Self::Fire => [52, 0, 12],
             Self::Stakes => [20, 0, 0],
-            Self::MetalBarrier => [38, 0, 0],
-            Self::Shock => [32, 0, 6],
+            Self::MetalBarrier => [30, 0, 0],
+            Self::StoneBarrier => [38, 0, 0],
+            Self::Shock => [54, 0, 10],
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Mine => "Detonates once and damages nearby enemies.",
-            Self::Pit => "Injures and slows enemies. Eight uses.",
-            Self::Fire => "Creates a burn area for six seconds.",
-            Self::Stakes => "Blocks most enemies until they break the stakes.",
-            Self::MetalBarrier => "Stops enemies and lasts longer than wooden stakes.",
-            Self::Shock => "Damages and slows a group of enemies. Three uses.",
+            Self::Mine => "A passing ground enemy sets off a blast that deals heavy damage nearby.",
+            Self::Pit => "Injures the enemy that steps into it and slows it for 4.5 seconds.",
+            Self::Fire => {
+                "Ignites the ground for six seconds, setting enemies that pass through on fire."
+            }
+            Self::Stakes => "Simple wooden barricade with 125 health per segment.",
+            Self::MetalBarrier => "Sturdy steel barricade with 230 health per segment.",
+            Self::StoneBarrier => "Heavy stone barricade with 325 health per segment.",
+            Self::Shock => {
+                "Releases a burst of electricity that damages and slows nearby ground enemies."
+            }
         }
     }
 
@@ -338,29 +373,53 @@ impl TrapKind {
         self.cost()[0] / 2
     }
 
+    pub(crate) const fn is_barrier(self) -> bool {
+        self.barrier_max_health().is_some()
+    }
+
+    pub(crate) const fn barrier_segment_cost(self) -> u32 {
+        match self {
+            Self::Stakes => 8,
+            Self::MetalBarrier => 12,
+            Self::StoneBarrier => 16,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn footprint(self) -> f32 {
         match self {
             Self::Mine => 18.,
             Self::Pit => 37.,
             Self::Fire => 24.,
-            Self::Stakes | Self::MetalBarrier => 34.,
+            Self::Stakes | Self::MetalBarrier | Self::StoneBarrier => 34.,
             Self::Shock => 28.,
         }
     }
 
-    const fn charges(self) -> u8 {
+    pub(crate) const fn charges(self) -> u8 {
         match self {
-            Self::Pit => 8,
-            Self::Stakes | Self::MetalBarrier => 4,
-            Self::Shock => 3,
-            Self::Fire | Self::Mine => 1,
+            Self::Mine => 1,
+            Self::Pit => 30,
+            Self::Fire => 12,
+            Self::Shock => 20,
+            Self::Stakes | Self::MetalBarrier | Self::StoneBarrier => 4,
         }
     }
 
-    fn barrier_max_health(self) -> Option<f32> {
+    pub(crate) const fn rearm_time(self) -> f32 {
+        match self {
+            Self::Pit => 5.,
+            Self::Fire => 9.,
+            Self::Shock => 4.,
+            Self::Mine | Self::Stakes | Self::MetalBarrier | Self::StoneBarrier => 0.,
+        }
+    }
+
+    pub(crate) const fn barrier_max_health(self) -> Option<f32> {
         match self {
             Self::Stakes => Some(STAKES_HEALTH),
             Self::MetalBarrier => Some(METAL_BARRIER_HEALTH),
+            Self::StoneBarrier => Some(STONE_BARRIER_HEALTH),
             _ => None,
         }
     }
@@ -428,10 +487,16 @@ pub struct Trap {
         skip_serializing_if = "Option::is_none"
     )]
     barrier_health: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) barrier_angle: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    barrier_span: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    barrier_slot: Option<u64>,
 }
 
 impl Trap {
-    fn barrier_health(&self) -> f32 {
+    pub(crate) fn barrier_health(&self) -> f32 {
         self.kind.barrier_max_health().map_or(0., |max| {
             self.barrier_health
                 .unwrap_or(f32::from(self.charges) * max / f32::from(self.kind.charges()))
@@ -443,13 +508,21 @@ impl Trap {
             .barrier_max_health()
             .map_or(1., |max| self.barrier_health() / max)
     }
+
+    pub(crate) fn restore_legacy_stone_barrier_health(&mut self) {
+        if self.kind == TrapKind::StoneBarrier
+            && let Some(health) = &mut self.barrier_health
+        {
+            *health = (*health / 175.) * STONE_BARRIER_HEALTH;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Barrier {
     Fence,
     Wall,
-    // Both field barriers use this variant to preserve existing saves.
+    // Field barriers use this variant to preserve existing saves.
     Stakes(u64),
 }
 
@@ -516,22 +589,28 @@ pub enum Kind {
     WoodAnt,
     SandSpider,
     StagBeetle,
+    #[serde(alias = "SpindleWasp")]
     FireWasp,
     VenomTick,
+    #[serde(alias = "TunnelWeaver")]
     RootGrub,
     SpringCricket,
     RedScorpion,
     RhinoBeetle,
     BroodSpider,
     PulseCicada,
+    #[serde(alias = "Glasswing")]
     DiveDragonfly,
     SlateCentipede,
+    #[serde(alias = "EtcherBeetle")]
     Bombardier,
+    #[serde(alias = "WaxHauler", alias = "DuskMoth")]
     LanternMoth,
     CrownTarantula,
     DustMite,
     NeedleThrips,
     MossWeevil,
+    Flintwing,
 }
 
 pub struct EnemySpec {
@@ -559,13 +638,13 @@ impl Kind {
 
     pub(crate) fn size_class(self, boss: bool) -> EnemySize {
         let size = self.size(boss);
-        if size < 48. {
+        if size < 24. {
             EnemySize::Tiny
-        } else if size < 90. {
+        } else if size < 45. {
             EnemySize::Small
-        } else if size < 120. {
+        } else if size < 60. {
             EnemySize::Medium
-        } else if size < 200. {
+        } else if size < 100. {
             EnemySize::Large
         } else {
             EnemySize::Huge
@@ -684,6 +763,8 @@ pub struct Enemy {
     pub id: u64,
     #[serde(default)]
     pub(crate) spawn_night: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) solo_damage: Option<f32>,
     pub pos: Vec2,
     pub facing: Vec2,
     pub life: f32,
@@ -693,6 +774,10 @@ pub struct Enemy {
     pub(crate) mutation: u8,
     #[serde(default, skip_serializing_if = "crate::hive::Adaptations::is_default")]
     pub(crate) adaptations: crate::hive::Adaptations,
+    #[serde(default, skip_serializing_if = "crate::hive::AssaultBonus::is_default")]
+    pub(crate) assault_bonus: crate::hive::AssaultBonus,
+    #[serde(default, skip_serializing_if = "BroodAbilityState::is_default")]
+    pub(crate) ability_state: BroodAbilityState,
     #[serde(default)]
     pub(crate) haste: bool,
     #[serde(default)]
@@ -701,13 +786,13 @@ pub struct Enemy {
     pub(crate) empowered: bool,
     #[serde(default)]
     pub(crate) split_released: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) solo_damage: Option<f32>,
     pub boss: bool,
     pub stride: f32,
     pub approach: Vec2,
     #[serde(skip)]
     pub(crate) detour: Option<Vec2>,
+    #[serde(skip)]
+    pub(crate) barrier_detour: Option<Vec2>,
     pub damage_flash: f32,
     pub slow: f32,
     pub burn: f32,
@@ -748,7 +833,7 @@ impl Enemy {
     pub(crate) fn aura_radius(&self) -> Option<f32> {
         match self.kind.ability() {
             Trait::Queen => Some(QUEEN_AURA_RADIUS),
-            Trait::Guard | Trait::Rally => Some(BROOD_AURA_RADIUS),
+            Trait::Rally => Some(BROOD_AURA_RADIUS),
             _ => self.boss.then_some(BROOD_AURA_RADIUS),
         }
     }
@@ -781,7 +866,7 @@ impl Enemy {
     }
 
     pub(crate) fn corpse_lifetime(&self) -> f32 {
-        2.5 + self.size() * 0.035
+        2.5 + self.size() * 0.07
     }
 
     pub(crate) fn death_water_clearance(&self, moat: bool) -> Option<f32> {
@@ -799,11 +884,12 @@ impl Enemy {
             .unwrap_or_else(|| self.kind.stats(self.boss).damage)
             * mutation_power(self.mutation)
             * self.adaptations.damage(self.kind)
+            * self.assault_bonus.damage()
             * if self.empowered { 1.25 } else { 1. }
     }
 
     fn damage_after_shield(&self, damage: f32) -> f32 {
-        if self.shielded { damage * 0.72 } else { damage }
+        damage * self.assault_bonus.damage_taken() * if self.shielded { 0.72 } else { 1. }
     }
 
     fn releases_spit(&self, time: f32, dt: f32) -> bool {
@@ -811,10 +897,14 @@ impl Enemy {
         self.kind.spits() && time < release && time + dt >= release
     }
 
-    fn spit_effect(&self, target: Vec2) -> (FxKind, Vec2, Vec2, f32, f32) {
+    fn spit_effect(&self, target: Vec2, coating_barrier: bool) -> (FxKind, Vec2, Vec2, f32, f32) {
         let travel = target - self.pos;
         let distance = travel.length();
-        let (kind, origin) = if self.kind.ability() == Trait::Mortar {
+        let (kind, origin) = if coating_barrier && self.kind.has_special_ability(Trait::Etch) {
+            (FxKind::EtchingSpit, 0.22)
+        } else if self.kind.has_special_ability(Trait::Needles) {
+            (FxKind::NeedleVolley, 0.44)
+        } else if self.kind.ability() == Trait::Mortar {
             (FxKind::AcidLob, 0.22)
         } else {
             (FxKind::Spit, 0.44)
@@ -831,6 +921,7 @@ impl Enemy {
 
     fn stand_off(&self) -> f32 {
         match self.kind.ability() {
+            _ if self.kind.has_special_ability(Trait::Needles) => 228.,
             Trait::Mortar => 168.,
             Trait::Venom => 122.,
             _ => self.contact_reach(),
@@ -883,6 +974,7 @@ impl Enemy {
         };
         self.kind.spec().speed
             * self.adaptations.speed(self.kind)
+            * self.assault_bonus.speed()
             * slow
             * water
             * pace
@@ -920,18 +1012,15 @@ impl Enemy {
     }
 
     fn barrier_contact(&self, trap: &Trap, step: Vec2) -> Option<f32> {
-        if self.oversteps_barriers() || trap.barrier_health() <= 0. {
+        if self.oversteps_barriers() {
             return None;
         }
-        let offset = trap.pos - self.pos;
-        let length = step.length_squared();
-        let closest = if length > 0. {
-            (offset.dot(step) / length).clamp(0., 1.)
-        } else {
-            0.
-        };
-        ((offset - step * closest).length_squared() <= self.barrier_clearance().powi(2))
-            .then_some(closest)
+        let clearance = self.size() * 0.15;
+        trap.barrier_footprints()
+            .filter_map(|(center, radius)| {
+                enemy_navigation::circle_contact(self.pos, step, center, radius + clearance)
+            })
+            .min_by(f32::total_cmp)
     }
 
     fn try_leap(
@@ -950,16 +1039,17 @@ impl Enemy {
             || fence.blocks_entry(self.pos, step)
             || scenery::overlaps(hidden_scenery, landing, self.size() * 0.21)
             || traps.iter().any(|trap| {
-                (trap.barrier_health() > 0.
-                    && landing.distance_squared(trap.pos) <= self.barrier_clearance().powi(2))
-                    || (trap.kind == TrapKind::MetalBarrier
-                        && self.barrier_contact(trap, step).is_some())
+                trap.barrier_footprints().any(|(center, radius)| {
+                    landing.distance_squared(center) <= (radius + self.size() * 0.15).powi(2)
+                }) || (matches!(trap.kind, TrapKind::MetalBarrier | TrapKind::StoneBarrier)
+                    && self.barrier_contact(trap, step).is_some())
             })
         {
             return false;
         }
         self.facing = step.normalize();
         self.detour = None;
+        self.barrier_detour = None;
         self.state = EnemyState::Leap(EnemyLeap {
             start: self.pos,
             landing,
@@ -987,6 +1077,7 @@ impl Enemy {
         };
         self.facing = (landing - self.pos).normalize();
         self.detour = None;
+        self.barrier_detour = None;
         self.state = EnemyState::Burrowing(EnemyBurrow {
             landing,
             progress: 0.,
@@ -994,15 +1085,21 @@ impl Enemy {
         true
     }
 
-    fn walk(&mut self, step: Vec2, dt: f32, traps: &[Trap]) {
-        let blocking = traps
+    fn blocking_barrier<'a>(&self, step: Vec2, traps: &'a [Trap]) -> Option<&'a Trap> {
+        traps
             .iter()
             .filter_map(|trap| {
                 self.barrier_contact(trap, step)
                     .map(|closest| (trap, closest))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((trap, _)) = blocking {
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(trap, _)| trap)
+    }
+
+    fn walk(&mut self, step: Vec2, dt: f32, traps: &[Trap]) {
+        if let Some(trap) = self.blocking_barrier(step, traps) {
+            self.detour = None;
+            self.barrier_detour = None;
             let facing = (trap.pos - self.pos).normalize_or_zero();
             if facing != Vec2::ZERO {
                 self.facing = facing;
@@ -1022,6 +1119,32 @@ impl Enemy {
             self.pos += step;
             let stride_length = self.kind.stride_length();
             self.stride = (self.stride + distance / stride_length).fract();
+        }
+    }
+
+    fn detour_step(
+        &mut self,
+        navigation: &mut enemy_navigation::NavigationCache,
+        traps: &[Trap],
+        hidden: u64,
+        target: Vec2,
+        step: Vec2,
+        budget: f32,
+    ) -> Vec2 {
+        if self.oversteps_barriers()
+            || (self.barrier_detour.is_none()
+                && self
+                    .blocking_barrier(step, traps)
+                    .is_none_or(|trap| trap.barrier_angle.is_none()))
+        {
+            return step;
+        }
+        if let Some(around) = navigation.around_barriers(self, traps, hidden, target, budget) {
+            self.detour = None;
+            around
+        } else {
+            self.barrier_detour = None;
+            step
         }
     }
 }
@@ -1064,13 +1187,19 @@ impl Shot {
         } else {
             1.
         };
-        Some(
-            self.damage
-                * falloff
-                * self
-                    .gun
-                    .damage_multiplier_with_penetration(enemy.kind, enemy.boss, penetration),
-        )
+        Some(self.damage_after_armor(enemy, penetration) * falloff)
+    }
+
+    fn damage_after_armor(&self, enemy: &Enemy, penetration: f32) -> f32 {
+        let multiplier = if self.guard_weapon.is_some() {
+            enemy
+                .kind
+                .damage_multiplier_with_penetration(enemy.boss, penetration)
+        } else {
+            self.gun
+                .damage_multiplier_with_penetration(enemy.kind, enemy.boss, penetration)
+        };
+        self.damage * multiplier
     }
 
     fn position(&self, t: f32) -> (Vec2, f32) {
@@ -1113,6 +1242,13 @@ pub enum FxKind {
     WallImpact { collapse: bool },
     DisturbedGround,
     AcidLob,
+    EtchingSpit,
+    NeedleVolley,
+    Corrosion,
+    ScaleCloud,
+    ShellImpact,
+    TunnelPassage { entry: Vec2 },
+    NeedleSuppression,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1162,6 +1298,7 @@ pub(crate) enum Sound {
     Door {
         opening: bool,
     },
+    Sale,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -1258,7 +1395,7 @@ pub struct Battle {
     #[serde(default)]
     pub(crate) hidden_scenery: u64,
     #[serde(skip)]
-    navigation: Option<enemy_navigation::Navigation>,
+    navigation: enemy_navigation::NavigationCache,
     #[serde(default, skip_serializing)]
     tower: bool,
     #[serde(default, skip_serializing)]
@@ -1319,8 +1456,12 @@ pub struct Battle {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gun_levels: BTreeMap<Gun, u8>,
     pub enemies: Vec<Enemy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dawn_corpse_age: Option<f32>,
     pub shots: Vec<Shot>,
     pub effects: Vec<Fx>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    etches: Vec<Etch>,
     #[serde(skip)]
     pub(crate) sounds: Vec<Sound>,
     pub light: f32,
@@ -1336,6 +1477,13 @@ pub struct Battle {
 }
 
 impl Battle {
+    pub(crate) fn restore_consolidated_brood(&mut self, version: u32) {
+        if let Some(hive) = &mut self.hive {
+            hive.restore_consolidated_unlocks(version);
+        }
+        self.night_history.merge_brood_tallies();
+    }
+
     pub(crate) fn siege(side: crate::hive::Side) -> Self {
         let mut battle = Self::new(false);
         battle.enable_siege(side);
@@ -1361,15 +1509,9 @@ impl Battle {
         self.ammo = 1_000;
         self.fuel = 200;
 
-        for mount in self
-            .mounts
-            .iter_mut()
-            .take(WALL_MOUNT_COUNT)
-            .skip(1)
-            .step_by(WALL_MOUNTS_PER_SIDE)
-        {
-            if mount.gun.is_none() {
-                *mount = Mount::new(mount.pos, mount.outward, Some(Gun::MachineGun));
+        for slot in (1..self.mounts.len().min(WALL_MOUNT_COUNT)).step_by(WALL_MOUNTS_PER_SIDE) {
+            if self.mounts[slot].gun.is_none() {
+                self.fit_weapon(slot, Gun::MachineGun);
             }
         }
 
@@ -1386,10 +1528,12 @@ impl Battle {
             if self.night < first_night {
                 break;
             }
-            if let Some(mount) = self.mounts.get_mut(slot)
-                && mount.gun != Some(gun)
+            if self
+                .mounts
+                .get(slot)
+                .is_some_and(|mount| mount.gun != Some(gun))
             {
-                *mount = Mount::new(mount.pos, mount.outward, Some(gun));
+                self.fit_weapon(slot, gun);
             }
             self.set_defender_gun_level(gun, first_night);
         }
@@ -1443,7 +1587,7 @@ impl Battle {
             fire_trap_trigger: TrapTrigger::default(),
             shock_trap_trigger: TrapTrigger::default(),
             hidden_scenery: 0,
-            navigation: None,
+            navigation: Default::default(),
             tower: false,
             tower_damage: 0.,
             searchlight: false,
@@ -1479,8 +1623,10 @@ impl Battle {
             mounts,
             gun_levels: BTreeMap::new(),
             enemies: Vec::new(),
+            dawn_corpse_age: None,
             shots: Vec::new(),
             effects: Vec::new(),
+            etches: Vec::new(),
             sounds: Vec::new(),
             light: 1.,
             total_time: 0.,
@@ -1507,10 +1653,13 @@ impl Battle {
     }
 
     pub(crate) fn expedition_return_day(&self, route: Route) -> u32 {
+        self.mission_return_day(self.expedition_days(route))
+    }
+
+    pub(crate) fn mission_return_day(&self, days: RangeInclusive<u32>) -> u32 {
         let seed = self.random.wrapping_add(u64::from(self.night));
         let mut travel_rng = fastrand::Rng::with_seed(seed);
-        self.night
-            .saturating_add(travel_rng.u32(self.expedition_days(route)))
+        self.night.saturating_add(travel_rng.u32(days))
     }
 
     pub fn start_night(&mut self) {
@@ -1537,6 +1686,10 @@ impl Battle {
         self.restore_workforce();
         self.deploy_guards();
         self.night_history.current = Some(NightReport::new(self));
+        self.enemies
+            .retain(|enemy| !matches!(enemy.state, EnemyState::Dead(_)));
+        self.dawn_corpse_age = None;
+        self.etches.clear();
         self.phase = Phase::Night;
         self.duration = NIGHT_DURATION;
         self.time = 0.;
@@ -1570,6 +1723,15 @@ impl Battle {
         }
     }
 
+    pub(crate) fn discard_retired_combat_research(&mut self) {
+        self.research_upgrades.retain(|&research| {
+            !matches!(
+                research,
+                Research::RetiredSustainedBarrage | Research::RetiredSearchlightUpgrade
+            )
+        });
+    }
+
     pub fn researched(&self, research: Research) -> bool {
         research == Research::MachineGunBlueprints
             || self
@@ -1596,13 +1758,7 @@ impl Battle {
     }
 
     pub(crate) fn gun_spec(&self, gun: Gun) -> GunSpec {
-        let mut spec = gun.spec_at_level(self.gun_level(gun));
-        if matches!(gun, Gun::Cannon | Gun::Flamethrower)
-            && self.researched(Research::SustainedBarrage)
-        {
-            spec.interval /= 1.2;
-        }
-        spec
+        gun.spec_at_level(self.gun_level(gun))
     }
 
     pub(crate) fn gun_upgrade_cost(&self, gun: Gun) -> Option<u32> {
@@ -1641,7 +1797,7 @@ impl Battle {
     }
 
     pub(crate) fn sight_area(&self) -> SightArea {
-        let mut radius = 750.;
+        let mut radius = BASE_SIGHT_RADIUS;
         if self.researched(Research::SurveyOptics) {
             radius += RANGEFINDERS_SIGHT_RANGE + SURVEY_OPTICS_SIGHT_RANGE;
         } else if self.researched(Research::Rangefinders) {
@@ -1730,6 +1886,7 @@ impl Battle {
             .filter(|e| {
                 !matches!(e.state, EnemyState::Dead(_))
                     || (e.kind == Kind::BroodSpider && !e.split_released)
+                    || e.passenger_count() > 0
             })
             .count()
     }
@@ -1810,10 +1967,36 @@ impl Battle {
             return false;
         }
         self.scrap -= gun.spec().build;
-        let mount = &mut self.mounts[slot];
-        *mount = Mount::new(mount.pos, mount.outward, Some(gun));
+        self.fit_weapon(slot, gun);
         self.sounds.push(Sound::Construction(Construction::Weapon));
         true
+    }
+
+    fn fit_weapon(&mut self, slot: usize, gun: Gun) {
+        let settings = self
+            .mounts
+            .iter()
+            .find(|mount| mount.gun == Some(gun))
+            .copied();
+        let mount = &mut self.mounts[slot];
+        *mount = Mount::new(mount.pos, mount.outward, Some(gun));
+        if let Some(source) = settings {
+            mount.copy_firing_settings(source);
+        }
+    }
+
+    pub(crate) fn restore_shared_firing_settings(&mut self) {
+        for gun in Gun::ALL {
+            let mut mounts = self
+                .mounts
+                .iter_mut()
+                .filter(|mount| mount.gun == Some(gun));
+            if let Some(first) = mounts.next().copied() {
+                for mount in mounts {
+                    mount.copy_firing_settings(first);
+                }
+            }
+        }
     }
 
     pub(crate) fn sell_gun(&mut self, slot: usize) {
@@ -1822,7 +2005,7 @@ impl Battle {
             && let Some(gun) = mount.gun
         {
             *mount = Mount::new(mount.pos, mount.outward, None);
-            self.scrap = self.scrap.saturating_add(gun.sell_value());
+            self.refund_sale(gun.sell_value());
         }
     }
 
@@ -1944,15 +2127,6 @@ impl Battle {
             .filter(|tower| self.wall_section(tower.tile).integrity > 0.)
     }
 
-    pub(crate) fn watchtower_position(&self, tile: WallTile) -> Vec2 {
-        if self.searchlights[tile.index()].is_some() {
-            // Leave room for both structures when a tower shares a searchlight slot.
-            tile.center() - tile.outward() * 34.
-        } else {
-            WallEquipment::Watchtower.position(tile)
-        }
-    }
-
     pub(crate) fn sell_watchtower(&mut self, tile: WallTile) -> bool {
         if self.phase != Phase::Day
             || self.wall_section(tile).integrity <= 0.
@@ -1960,16 +2134,8 @@ impl Battle {
         {
             return false;
         }
-        self.scrap = self.scrap.saturating_add(Watchtower::SELL_VALUE);
+        self.refund_sale(Watchtower::SELL_VALUE);
         true
-    }
-
-    pub(crate) fn wall_build_position(&self, tile: WallTile) -> Vec2 {
-        if self.searchlight(tile).is_some() {
-            self.watchtower_position(tile)
-        } else {
-            tile.center()
-        }
     }
 
     fn watchtower_bonuses(&self) -> (f32, f32) {
@@ -2013,7 +2179,7 @@ impl Battle {
         } else {
             0
         };
-        let pos = self.watchtower_position(tile);
+        let pos = WallEquipment::Watchtower.position(tile);
         let (life, size) = if destroyed { (0.8, 84.) } else { (0.4, 38.) };
         self.effect(FxKind::Dirt, pos, tile.outward(), life, size);
         casualties
@@ -2029,11 +2195,14 @@ impl Battle {
         if self.phase != Phase::Day {
             return Some(Daylight);
         }
-        if equipment == WallEquipment::Searchlight && !self.researched(Research::SearchlightDesign)
-        {
-            return Some(EngineeringBlocker::Research(Research::SearchlightDesign));
+        let project = match equipment {
+            WallEquipment::Watchtower => Research::GuardTowers,
+            WallEquipment::Searchlight => Research::SearchlightDesign,
+        };
+        if !self.researched(project) {
+            return Some(EngineeringBlocker::Research(project));
         }
-        if !self.wall_equipment_slot_open(equipment, tile) {
+        if !self.wall_equipment_slot_open(tile) {
             return Some(NoWallSlot);
         }
         if equipment == WallEquipment::Watchtower {
@@ -2046,28 +2215,11 @@ impl Battle {
         (self.scrap < equipment.cost()).then_some(Resources)
     }
 
-    pub(crate) fn wall_equipment_slot_open(
-        &self,
-        equipment: WallEquipment,
-        tile: WallTile,
-    ) -> bool {
-        if !WallEquipment::tiles().any(|slot| tile == slot)
-            || self.wall_section(tile).integrity <= 0.
-            || self.watchtowers[tile.index()].is_some()
-        {
-            return false;
-        }
-        if self.searchlights[tile.index()].is_none() {
-            return true;
-        }
-        // A side with two searchlights can still take one watchtower.
-        equipment == WallEquipment::Watchtower
-            && WallEquipment::tiles()
-                .filter(|slot| slot.side() == tile.side())
-                .all(|slot| {
-                    self.searchlights[slot.index()].is_some()
-                        && self.watchtowers[slot.index()].is_none()
-                })
+    pub(crate) fn wall_equipment_slot_open(&self, tile: WallTile) -> bool {
+        WallEquipment::tiles().any(|slot| tile == slot)
+            && self.wall_section(tile).integrity > 0.
+            && self.watchtower(tile).is_none()
+            && self.searchlight(tile).is_none()
     }
 
     pub fn can_place_wall_equipment(&self, equipment: WallEquipment, tile: WallTile) -> bool {
@@ -2093,11 +2245,33 @@ impl Battle {
     }
 
     pub(crate) fn trap_limit(&self) -> usize {
-        if self.researched(Research::TrapCapacity) {
-            36
+        if self.researched(Research::ExpandedTrapCapacity) {
+            70
+        } else if self.researched(Research::TrapCapacity) {
+            50
         } else {
-            24
+            20
         }
+    }
+
+    pub(crate) fn trap_capacity_used(&self) -> usize {
+        let mut slots = std::collections::HashSet::new();
+        let mut older_segments = 0usize;
+        let mut traps = 0;
+        for trap in &self.traps {
+            if let Some(slot) = trap.barrier_slot {
+                slots.insert(slot);
+            } else if trap.barrier_angle.is_some() {
+                older_segments += 1;
+            } else {
+                traps += 1;
+            }
+        }
+        traps + slots.len() + older_segments.div_ceil(SEGMENTS_PER_SLOT)
+    }
+
+    fn trap_capacity_remaining(&self) -> usize {
+        self.trap_limit().saturating_sub(self.trap_capacity_used())
     }
 
     pub(crate) fn trap_trigger(&self, kind: TrapKind) -> Option<TrapTrigger> {
@@ -2109,14 +2283,34 @@ impl Battle {
         }
     }
 
-    pub(crate) fn trap_choices(&self) -> [TrapKind; 5] {
-        [
-            TrapKind::Mine,
-            self.trap_for_construction(TrapKind::Stakes),
-            TrapKind::Pit,
-            TrapKind::Fire,
-            TrapKind::Shock,
-        ]
+    pub(crate) const FIELD_TRAPS: [TrapKind; 4] = [
+        TrapKind::Mine,
+        TrapKind::Pit,
+        TrapKind::Fire,
+        TrapKind::Shock,
+    ];
+
+    fn trap_research_blocker(&self, kind: TrapKind) -> Option<EngineeringBlocker> {
+        let project = match kind {
+            TrapKind::MetalBarrier => Research::MetalBarriers,
+            TrapKind::StoneBarrier => Research::StoneBarriers,
+            _ => return None,
+        };
+        (!self.researched(project)).then_some(EngineeringBlocker::Research(project))
+    }
+
+    pub(crate) fn barrier_build_blocker(&self, kind: TrapKind) -> Option<EngineeringBlocker> {
+        if self.phase != Phase::Day {
+            Some(EngineeringBlocker::Daylight)
+        } else if let Some(blocker) = self.trap_research_blocker(kind) {
+            Some(blocker)
+        } else if self.trap_capacity_remaining() == 0 {
+            Some(EngineeringBlocker::AtLimit)
+        } else if self.scrap < kind.barrier_segment_cost() {
+            Some(EngineeringBlocker::Resources)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn trap_for_construction(&self, kind: TrapKind) -> TrapKind {
@@ -2132,10 +2326,10 @@ impl Battle {
             return Err(EngineeringBlocker::Daylight);
         }
         let kind = self.trap_for_construction(kind);
-        if kind == TrapKind::MetalBarrier && !self.researched(Research::MetalBarriers) {
-            return Err(EngineeringBlocker::Research(Research::MetalBarriers));
+        if let Some(blocker) = self.trap_research_blocker(kind) {
+            return Err(blocker);
         }
-        let slots = self.trap_limit().saturating_sub(self.traps.len());
+        let slots = self.trap_capacity_remaining();
         if slots == 0 {
             return Err(EngineeringBlocker::AtLimit);
         }
@@ -2160,9 +2354,23 @@ impl Battle {
 
     pub fn can_place_trap(&self, kind: TrapKind, pos: Vec2) -> bool {
         let radius = self.trap_for_construction(kind).footprint();
-        let edge = pos.abs().max_element();
         self.can_build_trap(kind)
-            && edge > FORT + radius + 12.
+            && self.trap_ground_clear(pos, radius)
+            && self.traps.iter().all(|other| {
+                other.barrier_segment().map_or_else(
+                    || other.pos.distance_squared(pos) >= Self::trap_spacing(radius, other).powi(2),
+                    |segment| !segment.overlaps_trap(pos, radius),
+                )
+            })
+    }
+
+    fn trap_spacing(radius: f32, other: &Trap) -> f32 {
+        (radius + other.kind.footprint() + 6.).max(48.)
+    }
+
+    fn trap_ground_clear(&self, pos: Vec2, radius: f32) -> bool {
+        let edge = pos.abs().max_element();
+        edge > FORT + radius + 12.
             && edge + radius <= FIELD - 35.
             && pos.length() + radius <= self.sight_range()
             && !(self.fence.built && (edge - FENCE).abs() < radius + 10.)
@@ -2173,10 +2381,6 @@ impl Battle {
             && self.mounts[CAMP_MOUNT_COUNT..]
                 .iter()
                 .all(|mount| pos.distance(mount.pos) >= FIELD_EMPLACEMENT_RADIUS + radius)
-            && self.traps.iter().all(|other| {
-                let spacing = (radius + other.kind.footprint() + 6.).max(48.);
-                other.pos.distance_squared(pos) >= spacing * spacing
-            })
     }
 
     fn trap_overlaps_gate_approach(&self, pos: Vec2, radius: f32) -> bool {
@@ -2240,6 +2444,17 @@ impl Battle {
         }
     }
 
+    pub(crate) fn restore_single_use_mines(&mut self) {
+        for trap in self
+            .traps
+            .iter_mut()
+            .filter(|trap| trap.kind == TrapKind::Mine)
+        {
+            trap.charges = trap.kind.charges();
+            trap.cooldown = 0.;
+        }
+    }
+
     pub fn place_trap(&mut self, kind: TrapKind, pos: Vec2) -> bool {
         let kind = self.trap_for_construction(kind);
         if !self.can_place_trap(kind, pos) {
@@ -2249,6 +2464,16 @@ impl Battle {
         self.scrap -= scrap;
         self.ammo -= ammo;
         self.fuel -= fuel;
+        self.push_trap(kind, pos, None);
+        self.sounds
+            .push(Sound::Construction(Construction::Trap(kind)));
+        true
+    }
+
+    fn push_trap(&mut self, kind: TrapKind, pos: Vec2, barrier_angle: Option<f32>) -> &mut Trap {
+        if kind.is_barrier() {
+            self.navigation.barriers = None;
+        }
         let id = self.id();
         self.traps.push(Trap {
             id,
@@ -2257,10 +2482,11 @@ impl Battle {
             charges: kind.charges(),
             cooldown: 0.,
             barrier_health: kind.barrier_max_health(),
+            barrier_angle,
+            barrier_span: None,
+            barrier_slot: None,
         });
-        self.sounds
-            .push(Sound::Construction(Construction::Trap(kind)));
-        true
+        self.traps.last_mut().unwrap()
     }
 
     pub(crate) fn trap(&self, id: u64) -> Option<&Trap> {
@@ -2275,8 +2501,16 @@ impl Battle {
             return false;
         };
         let trap = self.traps.remove(index);
-        self.scrap = self.scrap.saturating_add(trap.kind.sell_value());
+        if trap.kind.is_barrier() {
+            self.navigation.barriers = None;
+        }
+        self.refund_sale(trap.sell_value());
         true
+    }
+
+    fn refund_sale(&mut self, amount: u32) {
+        self.scrap = self.scrap.saturating_add(amount);
+        self.sounds.push(Sound::Sale);
     }
 
     pub(crate) fn replace_wooden_stakes(&mut self) {
@@ -2286,7 +2520,7 @@ impl Battle {
         for trap in self
             .traps
             .iter_mut()
-            .filter(|trap| trap.kind == TrapKind::Stakes)
+            .filter(|trap| trap.kind == TrapKind::Stakes && trap.barrier_angle.is_none())
         {
             let condition = trap.condition();
             trap.kind = TrapKind::MetalBarrier;
@@ -2332,6 +2566,9 @@ impl Battle {
         if self.local_side == Side::Hive {
             if let Some(hive) = &mut self.hive {
                 hive.apply_cheat(shift);
+                if shift {
+                    hive.grant_brood(10);
+                }
             }
             return;
         }
@@ -2403,7 +2640,7 @@ impl Battle {
         let expected = 2
             + self.next_day().div_ceil(2).min(6)
             + u32::from(self.researched(Research::CommunityOutreach)) * 2
-            + u32::from(self.researched(Research::RadioNetwork)) * 3;
+            + u32::from(self.researched(Research::RadioNetwork)) * 2;
         (expected - 1)..=(expected + 1)
     }
 
@@ -2435,7 +2672,11 @@ impl Battle {
             self.tick_searchlights(dt);
             self.tick_guards(dt);
         } else {
+            if !self.enemies.is_empty() {
+                *self.dawn_corpse_age.get_or_insert(0.) += dt;
+            }
             self.tick_day_patrol(dt);
+            self.scan_horizon(dt);
         }
         self.move_enemies(dt);
         self.tick_fence(step);
@@ -2449,6 +2690,7 @@ impl Battle {
         self.defenses(dt);
         self.fire(dt);
         self.projectiles(dt);
+        self.release_webbed_guards();
         let hive_finished = self
             .hive
             .as_ref()
@@ -2456,14 +2698,17 @@ impl Battle {
         if self.time >= self.duration && hive_finished && self.hostiles() == 0 {
             self.night_history.finish();
             let opponent = self.solo_opponent();
+            let next_day = self.next_day();
             if let Some(hive) = &mut self.hive {
                 if opponent == Some(Side::Hive) {
                     hive.end_wave();
                 } else {
                     hive.dawn();
+                    let mut rng =
+                        fastrand::Rng::with_seed(self.random.rotate_left(32) ^ u64::from(next_day));
+                    hive.resolve_scavenging(next_day, || rng.f32());
                 }
             }
-            let next_day = self.next_day();
             self.arrivals = if opponent == Some(Side::Outpost) {
                 2
             } else {
@@ -2481,6 +2726,7 @@ impl Battle {
                 arrivals_rng.u32(self.base_dawn_arrivals_range()) + arrivals_rng.u32(recruits)
             };
             self.phase = Phase::Day;
+            self.dawn_corpse_age = Some(0.);
             self.begin_day_patrol();
             self.shots.clear();
             self.extinguish_searchlights();
@@ -2497,6 +2743,10 @@ impl Battle {
     fn spawn_hive_wave(&mut self) {
         use crate::hive::{Hive, Side};
 
+        if !self.hive.as_ref().unwrap().assault_schedule.is_empty() {
+            self.spawn_planned_hatches();
+            return;
+        }
         let automated = self.solo_opponent() == Some(Side::Hive);
         let hive = self.hive.as_mut().unwrap();
         let Some(hatch) = hive.wave.get(hive.spawned).copied() else {
@@ -2511,7 +2761,7 @@ impl Battle {
         let solo_tier = hive
             .solo_wave_tier
             .unwrap_or_else(|| self.night.clamp(1, Kind::MAX_LEVEL - 2));
-        // Bring a few solo attackers into sight early in the night and between distant waves.
+        // Bring a few solo attackers closer to the defenses between regular waves.
         let close_hatch = automated && slot.is_multiple_of(6);
         let intervals = if automated {
             // Place the last attacker near the end of the night.
@@ -2520,15 +2770,27 @@ impl Battle {
             hive.wave.len()
         };
         let interval = (self.duration - 4.) / intervals as f64;
-        hive.next_hatch = Hive::FIRST_HATCH + hive.spawned as f64 * interval;
+        if automated {
+            hive.next_hatch += interval;
+        } else {
+            hive.next_hatch = Hive::FIRST_HATCH + hive.spawned as f64 * interval;
+        }
+        let mut count = hive.hatch_size(hatch.kind);
 
-        let side = hatch.approach.bearing();
-        let spread = if automated { 1.2 } else { 0.48 };
-        let bearing = side.rotate(Vec2::from_angle((self.rand() - 0.5) * spread));
         let kind = hatch.kind;
         let level = kind.difficulty_level();
         let boss = kind == Kind::CrownTarantula || (automated && level == solo_tier + 2);
-        let mut count = kind.hatch_count();
+        // Give the starting defenses time to engage the first night's boss head-on.
+        let opening_boss = automated && self.night == 1 && boss;
+        let side = hatch.approach.bearing();
+        let spread = if opening_boss {
+            0.32
+        } else if automated {
+            1.2
+        } else {
+            0.48
+        };
+        let bearing = side.rotate(Vec2::from_angle((self.rand() - 0.5) * spread));
         let later_wave = automated && self.night >= 4;
         if later_wave && count > 1 {
             let spread = count / 4;
@@ -2539,12 +2801,61 @@ impl Battle {
             self.spawn_hive_group(kind, count, side, bearing, inner_hatch);
             return;
         }
-        if (inner_hatch || kind.burrows() || (close_hatch && !boss))
+        // Mix field hatches in between the close hatches and perimeter formations.
+        if automated
+            && slot % 3 == 1
+            && !boss
+            && kind != Kind::RhinoBeetle
+            && self.try_spawn_in_clearing(kind, side)
+        {
+            return;
+        }
+        if (inner_hatch
+            || (kind.burrows() && !opening_boss)
+            || (close_hatch && !boss && kind != Kind::RhinoBeetle))
             && self.try_spawn_from_approach(kind, boss, side, bearing, inner_hatch)
         {
             return;
         }
-        self.spawn_from(kind, boss, bearing);
+        if automated && kind == Kind::RhinoBeetle {
+            self.spawn_escorted_bastion(boss, bearing);
+        } else {
+            self.spawn_from(kind, boss, bearing);
+        }
+    }
+
+    fn spawn_planned_hatches(&mut self) {
+        loop {
+            let hive = self.hive.as_mut().unwrap();
+            let slot = hive.spawned;
+            if self.time < hive.next_hatch {
+                return;
+            }
+            let Some((&hatch, &planned)) = hive.wave.get(slot).zip(hive.assault_schedule.get(slot))
+            else {
+                return;
+            };
+            let bonus = hive.planned_hatch_bonus(slot, hatch, planned.bonus);
+            hive.spawned += 1;
+            if let Some(next) = hive.assault_schedule.get(hive.spawned) {
+                hive.next_hatch = next.time;
+            }
+
+            let first_enemy = self.enemies.len();
+            let kind = hatch.kind;
+            let boss = kind == Kind::CrownTarantula;
+            let side = hatch.approach.bearing();
+            let angle = planned.angle + (self.rand() - 0.5) * 0.08;
+            let bearing = side.rotate(Vec2::from_angle(angle));
+            if !kind.burrows() || !self.try_spawn_from_approach(kind, boss, side, bearing, false) {
+                let radius = self.hatch_radius(kind) - planned.depth;
+                self.spawn_from_radius(kind, boss, bearing, radius);
+            }
+            for enemy in &mut self.enemies[first_enemy..] {
+                enemy.assault_bonus = bonus;
+                enemy.ability_state.group = Some((planned.phase, hatch.approach));
+            }
+        }
     }
 
     fn spawn_wave(&mut self) {
@@ -2659,10 +2970,31 @@ impl Battle {
         let pair_chance = 0.28 + 0.08 * self.night.saturating_sub(2).min(4) as f32;
         let pair = self.night > 1 && self.rand() < pair_chance;
         let angle = self.spawn_angle();
-        for index in 0..roster.len().min(1 + usize::from(pair)) {
-            let kind = roster.swap_remove((self.rand() * roster.len() as f32) as usize);
-            let bearing = Vec2::from_angle(angle + std::f32::consts::PI * index as f32);
-            self.spawn_from(kind, true, bearing);
+        let bearing = Vec2::from_angle(angle);
+        let hatches: Vec<_> = (0..roster.len().min(1 + usize::from(pair)))
+            .map(|_| {
+                let kind = roster.swap_remove((self.rand() * roster.len() as f32) as usize);
+                (kind, self.hatch_radius(kind))
+            })
+            .collect();
+        if let &[(first, radius), (second, _)] = hatches.as_slice() {
+            let size = first.size(true).max(second.size(true));
+            let pair_pos = self
+                .outer_hatch_sites(bearing, radius, size)
+                .find(|&pos| self.hatch_is_clear(-pos, size));
+            if let Some(pos) = pair_pos {
+                self.spawn_enemy(first, true, pos, EnemyState::Emerging(0.));
+                self.spawn_enemy(second, true, -pos, EnemyState::Emerging(0.));
+                return;
+            }
+        }
+        for ((kind, radius), direction) in hatches.into_iter().zip([bearing, -bearing]) {
+            let pos = self
+                .outer_hatch_sites(direction, radius, kind.size(true))
+                .next();
+            if let Some(pos) = pos {
+                self.spawn_enemy(kind, true, pos, EnemyState::Emerging(0.));
+            }
         }
     }
 
@@ -2676,9 +3008,21 @@ impl Battle {
     }
 
     fn spawn_from(&mut self, kind: Kind, boss: bool, bearing: Vec2) {
-        let edge = kind.emergence_edge(FIELD - self.rand() * 24.);
-        let pos = bearing * (edge / bearing.abs().max_element());
-        self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
+        let radius = self.hatch_radius(kind);
+        self.spawn_from_radius(kind, boss, bearing, radius);
+    }
+
+    fn spawn_from_radius(&mut self, kind: Kind, boss: bool, bearing: Vec2, radius: f32) {
+        let pos = self
+            .outer_hatch_sites(bearing, radius, kind.size(boss))
+            .next();
+        if let Some(pos) = pos {
+            self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
+        }
+    }
+
+    fn hatch_radius(&mut self, kind: Kind) -> f32 {
+        kind.emergence_edge(OPEN_HATCH_RADIUS - 35. - self.rand() * 24.)
     }
 
     fn spawn_hive_group(
@@ -2698,9 +3042,15 @@ impl Battle {
             1
         };
         let heading = bearing.dot(side.perp()).atan2(bearing.dot(side));
-        let spacing = kind.spec().size * 0.8;
+        // Spread close hatches out to reduce losses to area fire at the defenses.
+        let spacing = kind.spec().size
+            * if inner_hatch {
+                0.8 / crate::hive::BROOD_SIZE_SCALE
+            } else {
+                0.8
+            };
         let inner = self.inner_hatch_edges();
-        let perimeter = kind.emergence_edge(FIELD - 24.);
+        let perimeter = kind.emergence_edge(OPEN_HATCH_RADIUS - 45.);
         let radius = if inner_hatch { *inner.end() } else { perimeter };
         for cluster in 0..clusters {
             let members = count / clusters + usize::from(cluster < count % clusters);
@@ -2727,14 +3077,151 @@ impl Battle {
                 let bearing = side.rotate(Vec2::from_angle(angle));
                 let local = bearing / bearing.abs().max_element();
                 let close = local * (radius - depth).max(*inner.start());
-                let pos = if inner_hatch
-                    && ground_exit_clear(self.hidden_scenery, &self.traps, close, kind.size(false))
-                {
-                    close
+                let size = kind.size(false);
+                let pos = if inner_hatch && self.hatch_is_clear(close, size) {
+                    Some(close)
                 } else {
-                    local * (perimeter - depth)
+                    self.outer_hatch_sites(bearing, perimeter - depth, size)
+                        .next()
                 };
+                if let Some(pos) = pos {
+                    self.spawn_enemy(kind, false, pos, EnemyState::Emerging(0.));
+                }
+            }
+        }
+    }
+
+    fn outer_hatch_sites(
+        &self,
+        bearing: Vec2,
+        radius: f32,
+        size: f32,
+    ) -> impl Iterator<Item = Vec2> + '_ {
+        let limit = OPEN_HATCH_RADIUS - size * 0.23;
+        let bank = if self.moat { MOAT_OUTER } else { FENCE } + 22.;
+        let angles = [
+            0., -0.10, 0.10, -0.20, 0.20, -0.34, 0.34, -0.54, 0.54, -0.76, 0.76,
+        ];
+        // Try the requested bearing first. A blocked bank can push the hatch onto
+        // a nearby shoulder of the same approach.
+        angles
+            .into_iter()
+            .flat_map(move |angle| {
+                let direction = bearing.rotate(Vec2::from_angle(angle));
+                [radius.clamp(bank, limit), limit, limit - 32., limit - 64.]
+                    .into_iter()
+                    .map(move |distance| direction * distance)
+            })
+            .filter(move |&pos| pos.abs().max_element() >= bank && self.hatch_is_clear(pos, size))
+    }
+
+    fn hatch_is_clear(&self, pos: Vec2, size: f32) -> bool {
+        let opening = pos + pos.normalize_or_zero() * size * 0.23;
+        opening.length_squared() <= (OPEN_HATCH_RADIUS + 0.01).powi(2)
+            && self.hatch_ground_is_clear(pos, opening, size)
+    }
+
+    fn hatch_ground_is_clear(&self, pos: Vec2, opening: Vec2, size: f32) -> bool {
+        let dry = !self.moat
+            || opening.abs().max_element() < MOAT_INNER
+            || pos.abs().max_element() > MOAT_OUTER;
+        dry && [pos, opening]
+            .into_iter()
+            .all(|point| ground_exit_clear(self.hidden_scenery, &self.traps, point, size))
+    }
+
+    fn try_spawn_in_clearing(&mut self, kind: Kind, side: Vec2) -> bool {
+        let size = kind.size(false);
+        for _ in 0..16 {
+            // Sample by area across this side's whole sector, including the corners.
+            let depth = FIELD * self.rand().sqrt();
+            let across = depth * (self.rand() * 2. - 1.);
+            let pos = side * depth + side.perp() * across;
+            if self.clearing_hatch_is_clear(pos, size)
+                && (kind.flies()
+                    || self
+                        .navigation
+                        .can_approach_fort(pos, size * 0.21, self.hidden_scenery))
+            {
                 self.spawn_enemy(kind, false, pos, EnemyState::Emerging(0.));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn clearing_hatch_is_clear(&self, pos: Vec2, size: f32) -> bool {
+        let opening = pos + pos.normalize_or_zero() * size * 0.23;
+        let clearance = size * 0.21;
+        pos.abs().max_element() >= *self.inner_hatch_edges().start()
+            && scenery::clearing_distance(opening) <= FIELD
+            && self.hatch_ground_is_clear(pos, opening, size)
+            && [pos, opening].into_iter().all(|point| {
+                self.traps
+                    .iter()
+                    .filter(|trap| !trap.kind.is_barrier())
+                    .all(|trap| {
+                        point.distance_squared(trap.pos)
+                            > (trap.kind.footprint() + clearance).powi(2)
+                    })
+                    && self
+                        .mounts
+                        .iter()
+                        .filter(|mount| mount.in_field() && mount.gun.is_some())
+                        .all(|mount| {
+                            point.distance_squared(mount.pos)
+                                > (FIELD_EMPLACEMENT_RADIUS + clearance).powi(2)
+                        })
+            })
+    }
+
+    pub(crate) fn restore_hatch_sites(&mut self) {
+        let automated = self.solo_opponent() == Some(crate::hive::Side::Hive);
+        for index in 0..self.enemies.len() {
+            let enemy = &self.enemies[index];
+            if !matches!(enemy.state, EnemyState::Emerging(_))
+                || self.hatch_is_clear(enemy.pos, enemy.size())
+                || (automated && self.clearing_hatch_is_clear(enemy.pos, enemy.size()))
+            {
+                continue;
+            }
+            let pos = self
+                .outer_hatch_sites(
+                    enemy.pos.normalize_or(Vec2::Y),
+                    enemy.pos.length(),
+                    enemy.size(),
+                )
+                .next();
+            if let Some(pos) = pos {
+                let enemy = &mut self.enemies[index];
+                enemy.pos = pos;
+                enemy.facing = -pos.normalize();
+                enemy.approach = WallTile::at_position(pos).outward();
+            }
+        }
+    }
+
+    pub(crate) fn restore_legacy_brood_scale(&mut self) {
+        for fx in &mut self.effects {
+            if matches!(fx.kind, FxKind::DisturbedGround) {
+                fx.size *= crate::hive::BROOD_SIZE_SCALE;
+            }
+        }
+        for enemy in &mut self.enemies {
+            let edge = match enemy.state {
+                EnemyState::Attack {
+                    barrier: Barrier::Wall,
+                    ..
+                } => FORT,
+                EnemyState::Attack {
+                    barrier: Barrier::Fence,
+                    ..
+                } => FENCE,
+                _ => continue,
+            };
+            // Melee attackers saved at their old reach need to walk up to the structure again.
+            if enemy.pos.abs().max_element() > edge + enemy.stand_off() + 0.1 {
+                enemy.state = EnemyState::Advance;
             }
         }
     }
@@ -2797,9 +3284,14 @@ impl Battle {
     ) -> bool {
         let edge = kind.emergence_edge(edges.start() + self.rand() * (edges.end() - edges.start()));
         let size = kind.size(boss);
+        let limit = if kind.flies() {
+            OPEN_HATCH_RADIUS - size * 0.23
+        } else {
+            CLOSE_HATCH_RADIUS
+        };
         for bearing in bearings {
-            let pos = bearing * (edge / bearing.abs().max_element());
-            if ground_exit_clear(self.hidden_scenery, &self.traps, pos, size) {
+            let pos = (bearing * (edge / bearing.abs().max_element())).clamp_length_max(limit);
+            if pos.abs().max_element() >= *edges.start() && self.hatch_is_clear(pos, size) {
                 self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
                 return true;
             }
@@ -2808,7 +3300,7 @@ impl Battle {
     }
 
     fn spawn_enemy(&mut self, kind: Kind, boss: bool, pos: Vec2, state: EnemyState) {
-        use crate::hive::{Side, solo};
+        use crate::hive::Side;
 
         self.night_history.enemy_spawned(kind);
         let id = self.id();
@@ -2816,12 +3308,11 @@ impl Battle {
         let hive = self.hive.as_ref().filter(|_| !automated);
         let mutation = hive.map_or(1, |hive| hive.mutation_level(kind));
         let adaptations = hive.map_or_else(Default::default, |hive| hive.adaptations());
-        let (health, solo_damage) = if automated {
-            let (health, damage) = solo::brood_health_and_damage(kind, boss, self.night);
-            (health, Some(damage))
-        } else {
-            (kind.starting_health(boss, mutation, adaptations), None)
-        };
+        let solo_stats = automated.then(|| kind.solo_stats(boss, self.night));
+        let health = solo_stats.map_or_else(
+            || kind.starting_health(boss, mutation, adaptations),
+            |stats| stats.health,
+        );
         let stride = if matches!(state, EnemyState::Emerging(_)) {
             0.
         } else {
@@ -2830,20 +3321,23 @@ impl Battle {
         let enemy = Enemy {
             id,
             spawn_night: self.night,
+            solo_damage: solo_stats.map(|stats| stats.damage),
             pos,
             facing: -pos.normalize_or(Vec2::Y),
             approach: WallTile::at_position(pos).outward(),
             detour: None,
+            barrier_detour: None,
             life: health,
             max_life: health,
             kind,
             mutation,
             adaptations,
+            assault_bonus: Default::default(),
+            ability_state: Default::default(),
             haste: false,
             shielded: false,
             empowered: false,
             split_released: false,
-            solo_damage,
             boss,
             stride,
             damage_flash: 0.,
@@ -2865,18 +3359,37 @@ impl Battle {
     fn move_enemies(&mut self, dt: f32) {
         if self
             .navigation
+            .ground
             .as_ref()
             .is_some_and(|nav| nav.hidden != self.hidden_scenery)
         {
-            self.navigation = None;
+            self.navigation.ground = None;
             for enemy in &mut self.enemies {
                 enemy.detour = None;
             }
         }
+        if self
+            .navigation
+            .barriers
+            .as_ref()
+            .is_some_and(|nav| nav.hidden != self.hidden_scenery)
+        {
+            self.navigation.barriers = None;
+            for enemy in &mut self.enemies {
+                enemy.barrier_detour = None;
+            }
+        }
+        let detour_barriers = self.traps.iter().any(|trap| trap.barrier_angle.is_some())
+            && self
+                .hive
+                .as_ref()
+                .is_none_or(|hive| hive.barrier_tactic == crate::hive::BarrierTactic::Detour);
+        let mut barrier_destroyed = false;
         let mut wall_hits = Vec::new();
         let mut tower_positions = [None; WallTile::COUNT];
         for tower in self.active_watchtowers() {
-            tower_positions[tower.tile.index()] = Some(self.watchtower_position(tower.tile));
+            let tile = tower.tile;
+            tower_positions[tile.index()] = Some(WallEquipment::Watchtower.position(tile));
         }
         let mut fence_hits = Vec::new();
         let fence_standing = self.fence.has_standing_panels();
@@ -2895,6 +3408,13 @@ impl Battle {
         });
         let mut effects = Vec::new();
         let mut splits = Vec::new();
+        let mut passages = Vec::new();
+        let escorts = self.escorts();
+        let mut guarding = vec![false; self.enemies.len()];
+        for escort in escorts.iter().flatten() {
+            guarding[escort.leader] = true;
+        }
+        brood_abilities::expire_etches(&mut self.etches, self.total_time);
         let flying = self.enemies.iter().any(|enemy| enemy.kind.flies());
         let rally = self.solo_opponent() != Some(crate::hive::Side::Hive)
             && self
@@ -2915,14 +3435,18 @@ impl Battle {
                 ))
             })
             .collect();
-        for enemy in &mut self.enemies {
+        for (index, enemy) in self.enemies.iter_mut().enumerate() {
+            let escort = escorts[index];
+            if enemy.kind == Kind::RhinoBeetle {
+                enemy.update_shell(guarding[index], dt);
+            }
             enemy.haste = rally;
             enemy.shielded = false;
             enemy.empowered = false;
             for &(id, center, ability, boss, radius) in &auras {
                 if id != enemy.id && enemy.pos.distance_squared(center) <= radius * radius {
                     enemy.haste |= boss || matches!(ability, Trait::Rally | Trait::Queen);
-                    enemy.shielded |= matches!(ability, Trait::Guard | Trait::Queen);
+                    enemy.shielded |= ability == Trait::Queen;
                     enemy.empowered |= ability == Trait::Queen;
                 }
             }
@@ -2931,8 +3455,9 @@ impl Battle {
             if enemy.burn > 0. && enemy.available() {
                 let burn_time = dt.min(enemy.burn);
                 enemy.burn = (enemy.burn - dt).max(0.);
-                let damage =
-                    19. * burn_time * enemy.kind.damage_multiplier(DamageKind::Fire, enemy.boss);
+                let damage = FIRE_TRAP_DAMAGE_PER_SECOND
+                    * burn_time
+                    * enemy.kind.damage_multiplier(DamageKind::Fire, enemy.boss);
                 if self
                     .night_history
                     .hit_enemy(enemy, damage, WeaponSource::Trap(TrapKind::Fire))
@@ -2944,7 +3469,17 @@ impl Battle {
             }
             let previous_stride = enemy.stride;
             if enemy.kind.flies() && enemy.available() {
-                if enemy.fly_to_garrison(&mut self.guards, dt, &mut self.night_history) {
+                if enemy.kind.has_special_ability(Trait::Dust) {
+                    enemy.dim_searchlight(&mut self.searchlights, dt, &mut effects);
+                }
+                if !enemy.deploy_passenger(dt)
+                    && enemy.fly_to_garrison(
+                        &mut self.guards,
+                        dt,
+                        &mut self.night_history,
+                        &mut effects,
+                    )
+                {
                     self.phase = Phase::Lost;
                 }
                 if enemy.stride < previous_stride {
@@ -3086,6 +3621,12 @@ impl Battle {
                         if let Some(edges) = exits
                             && enemy.try_burrow(edges, self.hidden_scenery, &self.traps)
                         {
+                            if enemy.kind.has_special_ability(Trait::Passage)
+                                && !enemy.ability_state.used
+                                && let EnemyState::Burrowing(burrow) = enemy.state
+                            {
+                                passages.push((index, burrow));
+                            }
                             self.sounds.push(Sound::BroodEmerge {
                                 pos: enemy.burrow_entry(),
                                 size: enemy.size(),
@@ -3143,10 +3684,20 @@ impl Battle {
                         }
                     } else {
                         let speed = speed.min((radial - edge - 0.1) / dt);
-                        let target = enemy.advance_target(contact, radial, self.total_time);
+                        let (target, speed) = if let Some(escort) = escort {
+                            let catch_up = (enemy.pos.distance(escort.target) - 16.).max(0.) * 2.;
+                            let target = escort.target
+                                * (contact / escort.target.abs().max_element()).max(1.);
+                            (target, speed.min(escort.pace + catch_up))
+                        } else {
+                            (
+                                enemy.advance_target(contact, radial, self.total_time),
+                                speed,
+                            )
+                        };
                         let clearance = enemy.size() * 0.21;
-                        let step = enemy_navigation::Navigation::advance_step(
-                            &mut self.navigation,
+                        let mut step = enemy_navigation::Navigation::advance_step(
+                            &mut self.navigation.ground,
                             self.hidden_scenery,
                             &mut enemy.detour,
                             enemy.pos,
@@ -3154,11 +3705,22 @@ impl Battle {
                             speed * dt,
                             clearance,
                         );
+                        if detour_barriers {
+                            step = enemy.detour_step(
+                                &mut self.navigation,
+                                &self.traps,
+                                self.hidden_scenery,
+                                target,
+                                step,
+                                speed * dt,
+                            );
+                        }
                         if outside_fence
                             && !enemy.oversteps_barriers()
                             && self.fence.blocks_entry(enemy.pos, step)
                         {
                             enemy.detour = None;
+                            enemy.barrier_detour = None;
                         } else {
                             enemy.walk(step, dt, &self.traps);
                         }
@@ -3170,13 +3732,23 @@ impl Battle {
                     } else {
                         tile.approach() + enemy.breach_offset(tile)
                     };
-                    let step = scenery::walk_step(
+                    let mut step = scenery::walk_step(
                         self.hidden_scenery,
                         enemy.pos,
                         target,
                         speed * dt,
                         enemy.size() * 0.21,
                     );
+                    if detour_barriers {
+                        step = enemy.detour_step(
+                            &mut self.navigation,
+                            &self.traps,
+                            self.hidden_scenery,
+                            target,
+                            step,
+                            speed * dt,
+                        );
+                    }
                     enemy.walk(step, dt, &self.traps);
                     if enemy.pos.distance_squared(target) < 0.0001
                         && matches!(enemy.state, EnemyState::Breach { .. })
@@ -3205,7 +3777,7 @@ impl Battle {
                             &mut self.night_history,
                         )
                     {
-                        effects.push(enemy.spit_effect(target));
+                        effects.push(enemy.spit_effect(target, false));
                     }
                 }
                 EnemyState::Attack {
@@ -3257,6 +3829,8 @@ impl Battle {
                         continue;
                     }
                     let strike = spec.interval * ATTACK_IMPACT;
+                    let coating_barrier =
+                        barrier != Barrier::Wall || tower_positions[tile.index()].is_none();
                     if enemy.kind.spits() {
                         let target = match barrier {
                             Barrier::Fence => FencePanel::contact(enemy.pos),
@@ -3268,12 +3842,31 @@ impl Battle {
                         };
                         enemy.facing = (target - enemy.pos).normalize_or(enemy.facing);
                         if enemy.releases_spit(time, dt) {
-                            effects.push(enemy.spit_effect(target));
+                            effects.push(enemy.spit_effect(target, coating_barrier));
                         }
                     }
                     time += dt;
                     if time >= strike && !landed {
-                        let hit = enemy.strike_damage();
+                        let surface = match barrier {
+                            Barrier::Fence => EtchedBarrier::Fence(fence_panel.unwrap()),
+                            Barrier::Wall => EtchedBarrier::Wall(tile),
+                            Barrier::Stakes(id) => EtchedBarrier::Field(id),
+                        };
+                        // An occupied watchtower takes the strike before the wall.
+                        let (multiplier, etched) = if coating_barrier {
+                            surface.coating(&mut self.etches, enemy, self.total_time)
+                        } else {
+                            (1., false)
+                        };
+                        if etched {
+                            let target = match barrier {
+                                Barrier::Fence => FencePanel::contact(enemy.pos),
+                                Barrier::Wall => tile.contact(enemy.pos),
+                                Barrier::Stakes(_) => field_barrier.as_ref().unwrap().pos,
+                            };
+                            effects.push((FxKind::Corrosion, target, enemy.facing, 4., 46.));
+                        }
+                        let hit = enemy.strike_damage() * multiplier;
                         match barrier {
                             Barrier::Fence => {
                                 fence_hits.push((self.night, enemy.kind, fence_panel.unwrap(), hit))
@@ -3293,6 +3886,7 @@ impl Battle {
                                         before - remaining,
                                     );
                                     if remaining == 0. {
+                                        barrier_destroyed = true;
                                         effects.push((FxKind::Dirt, trap.pos, Vec2::Y, 0.6, 62.));
                                         enemy.state = EnemyState::Advance;
                                         continue;
@@ -3318,7 +3912,12 @@ impl Battle {
                         && time + dt >= HATCHMOTHER_RELEASE
                     {
                         enemy.split_released = true;
-                        splits.push((enemy.pos, enemy.facing, enemy.size()));
+                        splits.push((
+                            enemy.pos,
+                            enemy.facing,
+                            enemy.size(),
+                            enemy.ability_state.group,
+                        ));
                     }
                     enemy.state = EnemyState::Dead(time + dt);
                 }
@@ -3332,10 +3931,15 @@ impl Battle {
             self.guards.retain(Guard::alive);
             self.record_guard_casualties(before);
         }
+        self.release_webbed_guards();
+        for (index, burrow) in passages {
+            self.admit_tunnel_followers(index, burrow);
+        }
+        self.release_passengers();
         for (kind, pos, facing, life, size) in effects {
             self.effect(kind, pos, facing, life, size);
         }
-        for (pos, facing, size) in splits {
+        for (pos, facing, size, group) in splits {
             let inside_wall = pos.abs().max_element() < FORT;
             let center = pos - facing * size * 0.10;
             for child in 0..HATCHMOTHER_YOUNG {
@@ -3355,7 +3959,9 @@ impl Battle {
                     EnemyState::Advance
                 };
                 self.spawn_enemy(Kind::DustMite, false, start, state);
-                self.enemies.last_mut().unwrap().facing = heading;
+                let gnawer = self.enemies.last_mut().unwrap();
+                gnawer.facing = heading;
+                gnawer.ability_state.group = group;
             }
         }
         // Strikes aimed at a tower in this step are spent on it, including the killing blow.
@@ -3405,10 +4011,19 @@ impl Battle {
         }
         self.traps
             .retain(|trap| trap.kind.barrier_max_health().is_none() || trap.barrier_health() > 0.);
+        if barrier_destroyed {
+            self.navigation.barriers = None;
+            for enemy in &mut self.enemies {
+                enemy.barrier_detour = None;
+            }
+        }
         self.enemies.retain(|enemy| {
             let EnemyState::Dead(time) = enemy.state else {
                 return true;
             };
+            if let Some(age) = self.dawn_corpse_age {
+                return age < DAWN_CORPSE_FADE_TIME;
+            }
             let lifetime = if enemy.death_water_clearance(self.moat).is_some() {
                 DROWNING_LIFETIME
             } else {
@@ -3487,6 +4102,10 @@ impl Battle {
             let trigger = self.trap_trigger(kind);
             let trap = &mut self.traps[i];
             trap.cooldown = (trap.cooldown - dt).max(0.);
+            if trap.cooldown > 0. {
+                i += 1;
+                continue;
+            }
             let pos = trap.pos;
             let minimum_size = match trigger {
                 Some(TrapTrigger::Never) => {
@@ -3502,12 +4121,12 @@ impl Battle {
                     && enemy.pos.distance_squared(pos) < 35. * 35.
                     && minimum_size.is_none_or(|size| enemy.kind.size_class(enemy.boss) >= size)
             });
-            let (Some(target), true) = (triggered, trap.cooldown == 0.) else {
+            let Some(target) = triggered else {
                 i += 1;
                 continue;
             };
             trap.charges -= 1;
-            trap.cooldown = 1.45;
+            trap.cooldown = kind.rearm_time();
             if trap.charges == 0 {
                 self.traps.swap_remove(i);
             } else {
@@ -3519,10 +4138,11 @@ impl Battle {
                         let distance = enemy.pos.distance(pos);
                         if enemy.available()
                             && !enemy.kind.flies()
-                            && distance <= 105.
+                            && distance <= MINE_BLAST_RADIUS
                             && self.night_history.hit_enemy(
                                 enemy,
-                                (150. - distance * 0.7)
+                                MINE_DAMAGE
+                                    * (1. - 0.5 * distance / MINE_BLAST_RADIUS)
                                     * mine_bonus
                                     * enemy
                                         .kind
@@ -3537,15 +4157,15 @@ impl Battle {
                     self.effect(FxKind::MineBlast, pos, Vec2::Y, 0.68, 175.);
                     self.sounds.push(Sound::Blast { pos });
                 }
-                TrapKind::Stakes | TrapKind::MetalBarrier => {
+                TrapKind::Stakes | TrapKind::MetalBarrier | TrapKind::StoneBarrier => {
                     unreachable!("Field barriers take damage during enemy attacks")
                 }
                 TrapKind::Pit => {
                     let enemy = &mut self.enemies[target];
-                    enemy.slow = enemy.slow.max(4.5);
+                    enemy.slow = enemy.slow.max(PIT_SLOW_DURATION);
                     if self
                         .night_history
-                        .hit_enemy(enemy, 28., WeaponSource::Trap(kind))
+                        .hit_enemy(enemy, PIT_DAMAGE, WeaponSource::Trap(kind))
                     {
                         self.kills += 1;
                         self.night_kills += 1;
@@ -3553,19 +4173,20 @@ impl Battle {
                     self.effect(FxKind::Dirt, pos, Vec2::Y, 0.6, 48.);
                 }
                 TrapKind::Fire => {
-                    self.effect(FxKind::TrapFire, pos, Vec2::Y, 6., 138.);
+                    self.effect(FxKind::TrapFire, pos, Vec2::Y, FIRE_TRAP_DURATION, 138.);
                 }
                 TrapKind::Shock => {
                     for enemy in &mut self.enemies {
                         if enemy.available()
                             && !enemy.kind.flies()
-                            && enemy.pos.distance_squared(pos) < 70. * 70.
+                            && enemy.pos.distance_squared(pos) < SHOCK_TRAP_RADIUS.powi(2)
                         {
-                            enemy.slow = enemy.slow.max(2.4);
-                            if self
-                                .night_history
-                                .hit_enemy(enemy, 36., WeaponSource::Trap(kind))
-                            {
+                            enemy.slow = enemy.slow.max(SHOCK_TRAP_SLOW_DURATION);
+                            if self.night_history.hit_enemy(
+                                enemy,
+                                SHOCK_TRAP_DAMAGE,
+                                WeaponSource::Trap(kind),
+                            ) {
                                 self.kills += 1;
                                 self.night_kills += 1;
                             }
@@ -3592,19 +4213,27 @@ impl Battle {
     }
 
     pub(crate) fn weapon_range_bonus(&self) -> f32 {
-        let tower = if self.active_watchtowers().next().is_some() {
+        if self.active_watchtowers().next().is_some() {
             self.watchtower_bonuses().1
         } else {
             0.
-        };
-        let research = if self.researched(Research::SurveyOptics) {
-            RANGEFINDERS_WEAPON_RANGE + SURVEY_OPTICS_WEAPON_RANGE
-        } else if self.researched(Research::Rangefinders) {
-            RANGEFINDERS_WEAPON_RANGE
-        } else {
-            0.
-        };
-        tower + research
+        }
+    }
+
+    fn scan_horizon(&mut self, dt: f32) {
+        for index in 0..self.mounts.len() {
+            let mount = &self.mounts[index];
+            if mount.gun.is_none() || !self.mount_supported(mount) {
+                continue;
+            }
+            // Stagger the sweeps so neighboring weapons watch different parts of the horizon.
+            let sweep_rate = 0.4 + (index % 5) as f32 * 0.035;
+            let phase = self.total_time * sweep_rate + index as f32 * 2.4;
+            let aim = mount
+                .outward
+                .rotate(Vec2::from_angle(DAY_SCAN_HALF_ANGLE * phase.sin()));
+            self.mounts[index].turn_toward(aim, dt * DAY_SCAN_TURN_SPEED);
+        }
     }
 
     fn fire(&mut self, dt: f32) {
@@ -3641,7 +4270,7 @@ impl Battle {
         };
         let ready = mount.cooldown <= 0. && stock >= price;
         let salvo = gun.fires_salvos();
-        let needs_full_alignment = salvo || gun == Gun::Turret;
+        let needs_full_alignment = salvo || matches!(gun, Gun::Cannon | Gun::Turret);
         let limit = if salvo {
             if !ready {
                 return;
@@ -3692,17 +4321,13 @@ impl Battle {
         let Some(aim) = launch.try_normalize() else {
             return;
         };
-        let turn = mount.aim.angle_to(aim);
-        let max_turn = dt * MOUNT_TURN_SPEED;
-        let aligned = if turn.abs() <= max_turn {
-            mount.aim = aim;
-            true
+        let turn_speed = if gun == Gun::Cannon {
+            CANNON_TURN_SPEED
         } else {
-            mount.aim = mount
-                .aim
-                .rotate(Vec2::from_angle(turn.clamp(-max_turn, max_turn)));
-            !needs_full_alignment && mount.aim.dot(aim) > 0.97
+            MOUNT_TURN_SPEED
         };
+        let aligned = mount.turn_toward(aim, dt * turn_speed)
+            || (!needs_full_alignment && mount.aim.dot(aim) > 0.97);
         if !ready || !aligned {
             return;
         }
@@ -3750,7 +4375,7 @@ impl Battle {
         let targets =
             std::iter::once(primary).chain(ranked.into_iter().skip(1).map(|(index, _)| index));
         let first_shot = self.shots.len();
-        let damage = spec.damage * self.weapon_damage_bonus(gun.damage_kind());
+        let damage = mount.weapon_damage(&spec) * self.weapon_damage_bonus(gun.damage_kind());
         let mut fired = 0;
         for index in targets {
             let enemy = &self.enemies[index];
@@ -3956,6 +4581,12 @@ impl Battle {
                 i += 1;
             }
         }
+        if impacts.is_empty() {
+            return;
+        }
+        let escorts = self.escorts();
+        let mut hits = vec![None; self.enemies.len()];
+        let mut intercepted = Vec::new();
         for shot in impacts {
             let source = shot
                 .guard_weapon
@@ -3963,20 +4594,47 @@ impl Battle {
                     WeaponSource::infantry(weapon, shot.guard_marine)
                 });
             let penetration = shot.penetration.unwrap_or_else(|| {
-                if shot.gun == Gun::Artillery {
+                if shot.guard_weapon.is_some() {
+                    DamageKind::Explosive.penetration()
+                } else if shot.gun == Gun::Artillery {
                     0.84 // Artillery rounds fired before penetration was stored with each shot.
                 } else {
                     shot.gun.penetration()
                 }
             });
-            for enemy in &mut self.enemies {
-                if !enemy.available() || (enemy.kind.flies() && !shot.gun.can_hit_air()) {
+            hits.fill(None);
+            intercepted.clear();
+            for (index, enemy) in self.enemies.iter().enumerate() {
+                if !enemy.available()
+                    || (enemy.kind.flies()
+                        && shot.guard_weapon.is_none()
+                        && !shot.gun.can_hit_air())
+                {
                     continue;
                 }
                 let Some(damage) = shot.impact_damage(enemy, enemy.pos, penetration) else {
                     continue;
                 };
-                if self.night_history.hit_enemy(enemy, damage, source) {
+                if let Some(escort) = escorts[index]
+                    && self.enemies[escort.leader].intercepts(enemy, &shot)
+                {
+                    intercepted.push(escort.leader);
+                } else {
+                    hits[index] = Some(damage);
+                }
+            }
+            intercepted.sort_unstable();
+            intercepted.dedup();
+            for index in intercepted.iter().copied() {
+                let bastion = &self.enemies[index];
+                hits[index].get_or_insert_with(|| shot.damage_after_armor(bastion, penetration));
+                let front = bastion.pos + bastion.facing * 19.;
+                self.effect(FxKind::ShellImpact, front, bastion.facing, 0.3, 80.);
+            }
+            for (enemy, &damage) in self.enemies.iter_mut().zip(&hits) {
+                if let Some(damage) = damage
+                    && self.night_history.hit_enemy(enemy, damage, source)
+                {
                     self.kills += 1;
                     self.night_kills += 1;
                 }
@@ -4037,7 +4695,8 @@ impl Battle {
             .filter(|(_, enemy)| enemy.available())
             .filter_map(|(index, enemy)| {
                 let offset = enemy.pos - start;
-                let half_chord = (enemy.size() * 0.28).powi(2) - offset.perp_dot(direction).powi(2);
+                let half_chord =
+                    enemy.direct_hit_width(start).powi(2) - offset.perp_dot(direction).powi(2);
                 if half_chord < 0. {
                     return None;
                 }
@@ -4143,6 +4802,11 @@ fn target_candidates(
     let enemies = &battle.enemies;
     let sight = battle.sight_area();
     let cluster_radius_squared = if splash > 0. { splash } else { 70. }.powi(2);
+    let anti_air = mount.gun == Some(Gun::HeavyMachineGun);
+    let can_hit_air = mount.gun.is_none_or(Gun::can_hit_air);
+    let can_target = move |airborne: bool| {
+        (!airborne || can_hit_air) && (!anti_air || mount.anti_air_mode.allows(airborne))
+    };
     enemies
         .iter()
         .enumerate()
@@ -4150,15 +4814,13 @@ fn target_candidates(
             let offset = enemy.pos - mount.pos;
             let distance = offset.length_squared();
             let airborne = enemy.kind.flies();
-            let anti_air = mount.gun == Some(Gun::HeavyMachineGun);
             let range = if anti_air && !airborne {
                 range * 0.65
             } else {
                 range
             };
             if !enemy.available()
-                || (airborne && mount.gun.is_some_and(|gun| !gun.can_hit_air()))
-                || (anti_air && !mount.anti_air_mode.allows(airborne))
+                || !can_target(airborne)
                 || distance > range.powi(2)
                 || (!airborne && fort_entry(fort, mount.pos, enemy.pos).is_some())
                 || !battle.can_see_with_sight(enemy.pos, sight)
@@ -4167,6 +4829,7 @@ fn target_candidates(
             }
             let score = match priority {
                 Target::Closest => 0.,
+                Target::Weakest => enemy.life,
                 Target::Strongest => -enemy.max_life,
                 Target::HeaviestArmor => -enemy.kind.armor(enemy.boss),
                 Target::Density => {
@@ -4174,6 +4837,7 @@ fn target_candidates(
                         .iter()
                         .filter(|other| {
                             other.available()
+                                && can_target(other.kind.flies())
                                 && other.pos.distance_squared(enemy.pos) < cluster_radius_squared
                                 && battle.can_see_with_sight(other.pos, sight)
                         })

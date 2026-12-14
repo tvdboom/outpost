@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::combat::world_to_meters;
+use crate::combat::{meters_to_world, world_to_meters};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::enum_variant_names)] // Variant names are part of the save format.
@@ -21,7 +21,8 @@ pub enum Research {
     ExplosiveOrdnance,
     BlastEngineering,
     AreaDenial,
-    SustainedBarrage,
+    #[serde(rename = "SustainedBarrage")]
+    RetiredSustainedBarrage,
     AmmunitionWorks,
     CartridgePress,
     IndustrialSalvage,
@@ -29,7 +30,8 @@ pub enum Research {
     Jeep,
     RouteMapping,
     SearchlightDesign,
-    EfficientBallasts,
+    #[serde(rename = "EfficientBallasts")]
+    RetiredSearchlightUpgrade,
     CannonBlueprints,
     FlamethrowerBlueprints,
     HeavyMachineGunBlueprints,
@@ -59,10 +61,13 @@ pub enum Research {
     Marines,
     // Preserve the variant name used by older saves.
     MachineGunBlueprints,
+    GuardTowers,
+    ExpandedTrapCapacity,
+    StoneBarriers,
 }
 
 impl Research {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 53] = [
         Self::Rangefinders,
         Self::FuelRecovery,
         Self::SalvageSorting,
@@ -77,14 +82,14 @@ impl Research {
         Self::ExplosiveOrdnance,
         Self::BlastEngineering,
         Self::AreaDenial,
-        Self::SustainedBarrage,
+        Self::RetiredSustainedBarrage,
         Self::AmmunitionWorks,
         Self::CartridgePress,
         Self::IndustrialSalvage,
         Self::Jeep,
         Self::RouteMapping,
         Self::SearchlightDesign,
-        Self::EfficientBallasts,
+        Self::RetiredSearchlightUpgrade,
         Self::CannonBlueprints,
         Self::FlamethrowerBlueprints,
         Self::HeavyMachineGunBlueprints,
@@ -112,6 +117,10 @@ impl Research {
         Self::MetalBarriers,
         Self::TrapCapacity,
         Self::Marines,
+        Self::MachineGunBlueprints,
+        Self::GuardTowers,
+        Self::ExpandedTrapCapacity,
+        Self::StoneBarriers,
     ];
 
     pub(crate) const fn available_in_workshop(self) -> bool {
@@ -119,6 +128,8 @@ impl Research {
         !matches!(
             self,
             Self::MachineGunBlueprints
+                | Self::RetiredSustainedBarrage
+                | Self::RetiredSearchlightUpgrade
                 | Self::CartridgePress
                 | Self::MunitionsWorkshop
                 | Self::AmmunitionAssembly
@@ -144,7 +155,8 @@ impl Research {
             Self::Rangefinders
             | Self::Jeep
             | Self::CommunityOutreach
-            | Self::SearchlightDesign
+            | Self::RetiredSustainedBarrage
+            | Self::RetiredSearchlightUpgrade
             | Self::MachineGunBlueprints
             | Self::CannonBlueprints
             | Self::WorkshopMethods
@@ -158,6 +170,7 @@ impl Research {
             Self::Bazookas => Some(Self::ExplosiveOrdnance),
             Self::Marines => Some(Self::Bazookas),
             Self::SurveyOptics => Some(Self::Rangefinders),
+            Self::FieldEmplacements => Some(Self::SurveyOptics),
             Self::ClosedLoopStills => Some(Self::FuelRecovery),
             Self::ReclamationBench => Some(Self::SalvageSorting),
             Self::RadioNetwork => Some(Self::CommunityOutreach),
@@ -167,10 +180,8 @@ impl Research {
             Self::ExplosiveOrdnance => Some(Self::CannonBlueprints),
             Self::BlastEngineering => Some(Self::ExplosiveOrdnance),
             Self::AreaDenial => Some(Self::Rangefinders),
-            Self::SustainedBarrage => Some(Self::AreaDenial),
             Self::CartridgePress => Some(Self::AmmunitionWorks),
             Self::IndustrialSalvage => Some(Self::ReclamationBench),
-            Self::EfficientBallasts => Some(Self::SearchlightDesign),
             Self::FlamethrowerBlueprints => Some(Self::AreaDenial),
             Self::MortarBlueprints => Some(Self::BlastEngineering),
             Self::ArtilleryBlueprints => Some(Self::HardenedCores),
@@ -188,24 +199,24 @@ impl Research {
             Self::Barracks => Some(Self::ExtraBunks),
             Self::ShelterAnnex => Some(Self::Barracks),
             Self::CampExpansion => Some(Self::ShelterAnnex),
-            Self::FieldEmplacements => Some(Self::FlamethrowerBlueprints),
-            Self::TrapCapacity | Self::MetalBarriers => Some(Self::SalvageSorting),
+            Self::SearchlightDesign | Self::TrapCapacity | Self::MetalBarriers => {
+                Some(Self::SalvageSorting)
+            }
+            Self::GuardTowers => Some(Self::SearchlightDesign),
+            Self::ExpandedTrapCapacity => Some(Self::TrapCapacity),
+            Self::StoneBarriers => Some(Self::MetalBarriers),
         }
     }
 
     pub fn spec(self) -> ResearchSpec {
-        fn range_effect(weapon: f32, sight: f32) -> String {
-            format!(
-                "Weapon range +{:.1} m\nSight range +{:.1} m",
-                world_to_meters(weapon),
-                world_to_meters(sight),
-            )
+        fn sight_range_effect(sight: f32) -> String {
+            format!("Sight range +{:.0} m.", world_to_meters(sight))
         }
 
         static RANGEFINDERS_EFFECT: LazyLock<String> =
-            LazyLock::new(|| range_effect(RANGEFINDERS_WEAPON_RANGE, RANGEFINDERS_SIGHT_RANGE));
+            LazyLock::new(|| sight_range_effect(RANGEFINDERS_SIGHT_RANGE));
         static SURVEY_OPTICS_EFFECT: LazyLock<String> =
-            LazyLock::new(|| range_effect(SURVEY_OPTICS_WEAPON_RANGE, SURVEY_OPTICS_SIGHT_RANGE));
+            LazyLock::new(|| sight_range_effect(SURVEY_OPTICS_SIGHT_RANGE));
 
         let (name, effect, points, scrap, image) = match self {
             Self::Rangefinders => (
@@ -217,14 +228,14 @@ impl Research {
             ),
             Self::FuelRecovery => (
                 "Fuel recovery",
-                "+10 fuel per Scout",
+                "+10 fuel per scout.",
                 4,
                 33,
                 "art/research/fuel-recovery.jpg",
             ),
             Self::SalvageSorting => (
                 "Salvage sorting",
-                "Adds 2 scrap per Engineer",
+                "+2 scrap per engineer.",
                 5,
                 39,
                 "art/research/salvage-sorting.jpg",
@@ -236,323 +247,287 @@ impl Research {
                 74,
                 "art/research/survey-optics.jpg",
             ),
-            Self::ClosedLoopStills => (
-                "Closed-loop stills",
-                "+12 fuel per Scout",
-                7,
-                59,
-                "art/research/closed-loop-stills.jpg",
-            ),
-            Self::ReclamationBench => (
-                "Reclamation bench",
-                "+14 scrap per Engineer",
-                8,
-                68,
-                "art/research/reclamation-bench.jpg",
-            ),
+            Self::ClosedLoopStills => ("Closed-loop stills", "+12 fuel per scout.", 7, 59, ""),
+            Self::ReclamationBench => ("Reclamation bench", "+14 scrap per engineer.", 8, 68, ""),
             Self::CommunityOutreach => (
                 "Community outreach",
-                "+2 survivors",
+                "+2 survivors per day.",
                 12,
                 72,
                 "art/research/community-outreach.jpg",
             ),
             Self::RadioNetwork => (
                 "Radio network",
-                "+3 survivors/day",
+                "+2 survivors per day.",
                 22,
                 115,
                 "art/research/radio-network.jpg",
             ),
             Self::BroadcastAntenna => (
                 "Broadcast antenna",
-                "Builds a fuel-powered recruitment mast",
+                "Builds a fuel-powered recruitment mast.",
                 36,
                 170,
                 "art/research/broadcast-antenna.png",
             ),
             Self::Bazookas => (
                 "Bazookas",
-                "1 bazooka per 4 soldiers",
+                "1 bazooka per 4 soldiers.",
                 12,
                 105,
                 "art/research/bazookas.jpg",
             ),
             Self::Marines => (
                 "Marines",
-                "Upgrades all soldiers\n+50% health and damage",
+                "Upgrades all soldiers.\n+50% health and damage.",
                 18,
                 145,
                 "art/research/marines.jpg",
             ),
             Self::PrecisionBallistics => (
                 "Precision ballistics",
-                "Bullets and armor-piercing rounds deal +15% damage",
+                "Bullets and armor-piercing rounds deal +15% damage.",
                 9,
                 64,
                 "art/research/precision-ballistics.jpg",
             ),
             Self::HardenedCores => (
                 "Hardened cores",
-                "Raises bullet and armor-piercing damage bonus to 30%",
+                "Raises bullet and armor-piercing damage bonus to 30%.",
                 15,
                 112,
                 "art/research/hardened-cores.jpg",
             ),
             Self::ExplosiveOrdnance => (
                 "Explosive ordnance",
-                "Explosive weapons and mines deal +15% damage",
+                "Explosive weapons and mines deal +15% damage.",
                 10,
                 70,
                 "art/research/explosive-ordnance.jpg",
             ),
             Self::BlastEngineering => (
                 "Blast engineering",
-                "Explosive shell blast radius +20%",
+                "Explosive shell blast radius +20%.",
                 17,
                 122,
                 "art/research/blast-engineering.jpg",
             ),
             Self::AreaDenial => (
                 "Area denial",
-                "Flame and cannon damage +15%",
+                "Flame and cannon damage +15%.",
                 10,
                 68,
                 "art/research/area-denial.jpg",
             ),
-            Self::SustainedBarrage => (
-                "Sustained barrage",
-                "Flame and cannon fire 20% more often",
-                17,
-                115,
-                "art/research/sustained-barrage.jpg",
-            ),
             Self::AmmunitionWorks => (
                 "Ammunition works",
-                "Adds 6 ammo per Armorer",
+                "Adds 6 ammo per armorer.",
                 5,
                 45,
                 "art/research/ammunition-works.jpg",
             ),
-            Self::CartridgePress => (
-                "Cartridge press",
-                "+35 ammo per Armorer",
-                10,
-                73,
-                "art/research/cartridge-press.jpg",
-            ),
-            Self::IndustrialSalvage => (
-                "Industrial salvage",
-                "+16 scrap per Engineer",
-                15,
-                96,
-                "art/research/industrial-salvage.jpg",
-            ),
+            Self::CartridgePress => ("Cartridge press", "+35 ammo per armorer.", 10, 73, ""),
+            Self::IndustrialSalvage => {
+                ("Industrial salvage", "+16 scrap per engineer.", 15, 96, "")
+            }
             Self::Jeep => (
                 "Jeep",
-                "Expeditions take 1 day less (minimum 1 day)",
+                "Expeditions take 1 day less (minimum 1 day).",
                 3,
                 24,
                 "art/research/field-logistics.jpg",
             ),
             Self::RouteMapping => (
                 "Route mapping",
-                "Expeditions use 25% less fuel",
+                "Expeditions use 25% less fuel.",
                 14,
                 95,
                 "art/research/route-mapping.jpg",
             ),
             Self::SearchlightDesign => (
                 "Searchlight design",
-                "Unlocks wall-mounted searchlights",
+                "Unlocks wall-mounted searchlights.",
                 6,
                 40,
                 "art/research/searchlight-design.jpg",
             ),
-            Self::EfficientBallasts => (
-                "Efficient ballasts",
-                "Lights run 6 sec per fuel instead of 4",
-                12,
-                86,
-                "art/research/efficient-ballasts.jpg",
-            ),
-            Self::MachineGunBlueprints => {
-                ("Machine gun", "Unlocks machine gun construction", 0, 14, "")
+            Self::RetiredSustainedBarrage | Self::RetiredSearchlightUpgrade => {
+                ("Retired research", "", 0, 0, "")
             }
+            Self::MachineGunBlueprints => (
+                "Machine gun",
+                "Unlocks machine gun construction.",
+                0,
+                14,
+                "",
+            ),
             Self::CannonBlueprints => (
                 "Cannon",
-                "Unlocks cannon construction",
+                "Unlocks cannon construction.",
                 3,
                 22,
                 "art/research/cannon.jpg",
             ),
             Self::FlamethrowerBlueprints => (
                 "Flamethrower",
-                "Unlocks flamethrower construction",
+                "Unlocks flamethrower construction.",
                 7,
                 38,
                 "art/research/flamethrower.jpg",
             ),
             Self::HeavyMachineGunBlueprints => (
-                "Anti-air",
-                "Unlocks anti-air construction",
+                "Anti-air gun",
+                "Unlocks anti-air gun construction.",
                 6,
                 34,
                 "art/research/heavy-machine-gun.jpg",
             ),
             Self::MortarBlueprints => (
                 "Mortar",
-                "Unlocks mortar construction",
+                "Unlocks mortar construction.",
                 8,
                 42,
                 "art/research/mortar.jpg",
             ),
             Self::ArtilleryBlueprints => (
                 "Artillery",
-                "Unlocks artillery construction",
+                "Unlocks artillery construction.",
                 10,
                 52,
                 "art/research/artillery.jpg",
             ),
             Self::MissileBlueprints => (
                 "Missile launcher",
-                "Unlocks missile launcher construction",
+                "Unlocks missile launcher construction.",
                 16,
                 80,
                 "art/research/missile-launcher.jpg",
             ),
             Self::TurretBlueprints => (
                 "Turret",
-                "Unlocks turret construction",
+                "Unlocks turret construction.",
                 18,
                 88,
                 "art/research/turret.jpg",
             ),
-            Self::MunitionsWorkshop => (
-                "Munitions workshop",
-                "+47 ammo per Armorer",
-                16,
-                104,
-                "art/research/munitions-workshop.jpg",
-            ),
-            Self::AmmunitionAssembly => (
-                "Ammunition assembly",
-                "+59 ammo per Armorer",
-                25,
-                169,
-                "art/research/ammunition-assembly.jpg",
-            ),
-            Self::FuelBlending => (
-                "Fuel blending",
-                "+16 fuel per Scout",
-                12,
-                92,
-                "art/research/fuel-blending.jpg",
-            ),
-            Self::FuelRefinery => (
-                "Fuel refinery",
-                "+20 fuel per Scout",
-                22,
-                151,
-                "art/research/fuel-refinery.jpg",
-            ),
-            Self::SalvageDepot => (
-                "Salvage depot",
-                "+21 scrap per Engineer",
-                19,
-                120,
-                "art/research/salvage-depot.jpg",
-            ),
+            Self::MunitionsWorkshop => ("Munitions workshop", "+47 ammo per armorer.", 16, 104, ""),
+            Self::AmmunitionAssembly => {
+                ("Ammunition assembly", "+59 ammo per armorer.", 25, 169, "")
+            }
+            Self::FuelBlending => ("Fuel blending", "+16 fuel per scout.", 12, 92, ""),
+            Self::FuelRefinery => ("Fuel refinery", "+20 fuel per scout.", 22, 151, ""),
+            Self::SalvageDepot => ("Salvage depot", "+21 scrap per engineer.", 19, 120, ""),
             Self::MaterialsReprocessing => (
                 "Materials reprocessing",
-                "+26 scrap per Engineer",
+                "+26 scrap per engineer.",
                 26,
                 175,
-                "art/research/materials-reprocessing.jpg",
+                "",
             ),
             Self::WorkshopMethods => (
                 "Workshop methods",
-                "+3 research points per Researcher",
+                "+3 research points per researcher.",
                 5,
                 39,
                 "art/research/workshop-methods.jpg",
             ),
             Self::LabEquipment => (
                 "Lab equipment",
-                "+4 research points per Researcher",
+                "+4 research points per researcher.",
                 13,
                 83,
-                "art/research/lab-equipment.jpg",
+                "",
             ),
             Self::ResearchLab => (
                 "Research lab",
-                "+5 research points per Researcher",
+                "+5 research points per researcher.",
                 24,
                 145,
-                "art/research/research-lab.jpg",
+                "",
             ),
             Self::FieldRecovery => (
                 "Field recovery",
-                "Adds 10% of the base expedition discovery chance",
+                "Expeditions are 10% more likely to discover new technology.",
                 7,
                 48,
                 "art/research/field-recovery.jpg",
             ),
             Self::ElectronicsRecovery => (
                 "Electronics recovery",
-                "Adds 10% of the base expedition discovery chance",
+                "Adds 10% of the base expedition discovery chance.",
                 16,
                 97,
-                "art/research/electronics-recovery.jpg",
+                "",
             ),
             Self::ExtraBunks => (
                 "Extra bunks",
-                "Camp capacity increases to 48 survivors",
+                "Camp capacity increases to 48 survivors.",
                 6,
                 50,
-                "art/research/extra-bunks.jpg",
+                "",
             ),
             Self::Barracks => (
                 "Barracks",
-                "Camp capacity increases to 72 survivors",
+                "Camp capacity increases to 72 survivors.",
                 12,
                 85,
-                "art/research/barracks.jpg",
+                "",
             ),
             Self::ShelterAnnex => (
                 "Shelter annex",
-                "Camp capacity increases to 104 survivors",
+                "Camp capacity increases to 104 survivors.",
                 21,
                 136,
-                "art/research/shelter-annex.jpg",
+                "",
             ),
             Self::CampExpansion => (
                 "Camp expansion",
-                "Camp capacity increases to 144 survivors",
+                "Camp capacity increases to 144 survivors.",
                 32,
                 205,
-                "art/research/camp-expansion.jpg",
+                "",
             ),
             Self::FieldEmplacements => (
                 "Field emplacements",
-                "Unlocks construction at field mounts",
+                "Unlocks construction at field mounts.",
                 5,
                 40,
                 "art/research/field-emplacements.jpg",
             ),
             Self::MetalBarriers => (
                 "Metal barriers",
-                "Replaces all wooden stakes with metal barriers",
+                "Unlocks metal barrier lines and upgrades existing standalone stakes.",
                 8,
                 45,
                 "art/research/metal-barriers.png",
             ),
             Self::TrapCapacity => (
                 "Trap capacity",
-                "Raises the trap limit from 24 to 36",
+                "Raises the trap limit from 20 to 50.",
                 8,
                 45,
                 "art/research/trap-capacity.jpg",
+            ),
+            Self::GuardTowers => (
+                "Guard towers",
+                "Unlocks guard tower construction.",
+                10,
+                60,
+                "art/tower.png",
+            ),
+            Self::ExpandedTrapCapacity => (
+                "Expanded trap capacity",
+                "Raises the trap limit from 50 to 70.",
+                12,
+                70,
+                "art/supply-stack.png",
+            ),
+            Self::StoneBarriers => (
+                "Stone barriers",
+                "Unlocks stone barrier lines.",
+                12,
+                70,
+                "art/stone-barrier.png",
             ),
         };
         ResearchSpec {
@@ -565,10 +540,8 @@ impl Research {
     }
 }
 
-pub(crate) const RANGEFINDERS_WEAPON_RANGE: f32 = 50.;
-pub(crate) const RANGEFINDERS_SIGHT_RANGE: f32 = 190.;
-pub(crate) const SURVEY_OPTICS_WEAPON_RANGE: f32 = 35.;
-pub(crate) const SURVEY_OPTICS_SIGHT_RANGE: f32 = 150.;
+pub(crate) const RANGEFINDERS_SIGHT_RANGE: f32 = meters_to_world(20.);
+pub(crate) const SURVEY_OPTICS_SIGHT_RANGE: f32 = meters_to_world(15.);
 
 pub struct ResearchSpec {
     pub name: &'static str,

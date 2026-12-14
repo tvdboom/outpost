@@ -270,7 +270,7 @@ fn watchtower_alpha(point: Vec2, axes: Vec2, ambient: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::WallEquipment;
+    use crate::{combat::WallEquipment, outposts::research::Research};
 
     fn alpha_at(mask: &Image, extent: f32, point: Vec2) -> u8 {
         let texel = (Vec2::new(point.x, -point.y) + Vec2::splat(extent))
@@ -286,6 +286,7 @@ mod tests {
         let mut images = world.resource_mut::<Assets<Image>>();
         for direction in [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y] {
             let mut battle = Battle::new(true);
+            battle.mark_researched(Research::GuardTowers);
             let tile = WallEquipment::tiles()
                 .find(|tile| tile.outward() == direction)
                 .unwrap();
@@ -315,11 +316,11 @@ mod tests {
         let mut fog = Fog::from_world(&mut world);
         let mut images = world.resource_mut::<Assets<Image>>();
         let mut battle = Battle::new(true);
-        use crate::{combat::EnemyState, outposts::research::Research};
+        use crate::combat::EnemyState;
         let tile = WallEquipment::tiles().next().unwrap();
         battle.research_points = 10;
         battle.scrap = 300;
-        battle.complete_research(Research::SearchlightDesign);
+        battle.mark_researched(Research::SearchlightDesign);
         assert!(battle.place_wall_equipment(WallEquipment::Searchlight, tile));
         let light = battle.searchlights().next().unwrap();
         let target = light.position() + tile.outward() * (light.range() * 0.99);

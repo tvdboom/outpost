@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{Battle, Guard, TOWER_CAPACITY, WallTile, Yard};
+use crate::combat::WallEquipment;
 
 const STAIR_FOOT: f32 = -36.;
 const STAIR_LANDING: f32 = -11.;
@@ -30,11 +31,8 @@ impl TowerAccess {
     }
 
     fn entrance(self, yard: &Yard) -> Option<Vec2> {
-        // A tower sharing a searchlight slot may have building clearance at the
-        // foot. Use the first reachable tread along the center of the stairs.
-        (0..=(STAIR_LANDING - STAIR_FOOT) as u32)
-            .map(|step| self.at_depth(STAIR_FOOT + step as f32))
-            .find(|&pos| yard.open(pos))
+        let foot = self.at_depth(STAIR_FOOT);
+        yard.open(foot).then_some(foot)
     }
 
     pub(super) fn seat(self, index: usize) -> Vec2 {
@@ -177,7 +175,7 @@ impl Battle {
     pub(super) fn tower_access(&self, tile: WallTile) -> TowerAccess {
         TowerAccess {
             tile,
-            center: self.watchtower_position(tile),
+            center: WallEquipment::Watchtower.position(tile),
         }
     }
 
@@ -212,51 +210,39 @@ impl Battle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::{Research, WallEquipment};
+    use crate::outposts::research::Research;
 
     #[test]
     fn tower_crews_walk_to_the_stairs_and_climb_from_the_yard() {
         let tower = WallEquipment::Watchtower;
-        let light = WallEquipment::Searchlight;
         for tile in WallEquipment::tiles() {
-            for shared in [false, true] {
-                let mut battle = Battle::new(true);
-                battle.scrap = 1_000;
-                if shared {
-                    battle.research_upgrades.push(Research::SearchlightDesign);
-                    for slot in WallEquipment::tiles().filter(|slot| slot.side() == tile.side()) {
-                        assert!(battle.place_wall_equipment(light, slot));
-                    }
-                }
-                assert!(battle.place_wall_equipment(tower, tile));
-                battle.start_night();
-                let access = battle.tower_access(tile);
-                let entrance = access.entrance(&battle.guard_yard()).unwrap();
-                let mut climbing = [false; 2];
-                for _ in 0..240 {
-                    let before = battle.guards.clone();
-                    battle.tick_guards(0.05);
-                    for (seat, climbed) in climbing.iter_mut().enumerate() {
-                        let guard = battle.guards[seat + 2];
-                        if let Some(height) = battle.guard_tower_height(guard) {
-                            if before[seat + 2].tower.is_none() {
-                                assert_eq!(guard.pos, entrance);
-                            } else if height < 1. {
-                                assert_eq!(
-                                    guard.pos.dot(tile.tangent()),
-                                    entrance.dot(tile.tangent())
-                                );
-                                assert_eq!(guard.facing, tile.outward());
-                                assert!(guard.walk_phase().is_some());
-                                *climbed = true;
-                            }
+            let mut battle = Battle::new(true);
+            battle.mark_researched(Research::GuardTowers);
+            assert!(battle.place_wall_equipment(tower, tile));
+            battle.start_night();
+            let access = battle.tower_access(tile);
+            let entrance = access.entrance(&battle.guard_yard()).unwrap();
+            let mut climbing = [false; 2];
+            for _ in 0..240 {
+                let before = battle.guards.clone();
+                battle.tick_guards(0.05);
+                for (seat, climbed) in climbing.iter_mut().enumerate() {
+                    let guard = battle.guards[seat + 2];
+                    if let Some(height) = battle.guard_tower_height(guard) {
+                        if before[seat + 2].tower.is_none() {
+                            assert_eq!(guard.pos, entrance);
+                        } else if height < 1. {
+                            assert_eq!(guard.pos.dot(tile.tangent()), entrance.dot(tile.tangent()));
+                            assert_eq!(guard.facing, tile.outward());
+                            assert!(guard.walk_phase().is_some());
+                            *climbed = true;
                         }
                     }
                 }
-                assert_eq!(climbing, [true; 2], "{tile:?}, shared {shared}");
-                assert!(battle.guard_on_watchtower(2), "{tile:?}, shared {shared}");
-                assert!(battle.guard_on_watchtower(3), "{tile:?}, shared {shared}");
             }
+            assert_eq!(climbing, [true; 2], "{tile:?}");
+            assert!(battle.guard_on_watchtower(2), "{tile:?}");
+            assert!(battle.guard_on_watchtower(3), "{tile:?}");
         }
     }
 
@@ -264,6 +250,7 @@ mod tests {
     fn saving_during_a_climb_preserves_the_tower_and_animation_progress() {
         let mut battle = Battle::new(true);
         let tower = WallEquipment::Watchtower;
+        battle.mark_researched(Research::GuardTowers);
         assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
         battle.start_night();
         for _ in 0..240 {

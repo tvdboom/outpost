@@ -1,4 +1,32 @@
-export function pickSaveFile() {
+let saveHandle;
+
+export function resetSaveFile() {
+  saveHandle = undefined;
+}
+
+export async function pickSaveFile() {
+  if ("showOpenFilePicker" in window && window.top === window) {
+    let handle;
+    try {
+      [handle] = await window.showOpenFilePicker({
+        id: "outpost-saves",
+        types: [{
+          description: "Outpost save files",
+          accept: { "application/octet-stream": [".outpost", ".ron"] },
+        }],
+      });
+    } catch (error) {
+      if (error.name === "AbortError") return null;
+      if (error.name !== "SecurityError") throw error;
+    }
+    if (handle) {
+      const file = await handle.getFile();
+      const bytes = await file.arrayBuffer();
+      saveHandle = handle;
+      return [file.name, bytes];
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -7,7 +35,9 @@ export function pickSaveFile() {
     input.addEventListener("change", async () => {
       input.remove();
       try {
-        resolve(input.files[0] ? await input.files[0].arrayBuffer() : null);
+        const file = input.files[0];
+        if (file) resetSaveFile();
+        resolve(file ? [file.name, await file.arrayBuffer()] : null);
       } catch (error) {
         reject(error);
       }
@@ -27,12 +57,35 @@ export function pickSaveFile() {
   });
 }
 
-export async function saveGameFile(name, bytes) {
+async function writeSaveFile(handle, file) {
+  const stream = await handle.createWritable();
+  try {
+    await stream.write(file);
+    await stream.close();
+  } catch (error) {
+    await stream.abort().catch(() => {});
+    throw error;
+  }
+}
+
+export async function saveGameFile(name, bytes, reuse) {
   const file = new Blob([bytes], { type: "application/octet-stream" });
+  if (reuse && saveHandle?.name === name) {
+    try {
+      await writeSaveFile(saveHandle, file);
+      return [name, false];
+    } catch (error) {
+      if (error.name === "AbortError") return null;
+      if (!["NotAllowedError", "NotFoundError", "SecurityError"].includes(error.name)) {
+        throw error;
+      }
+    }
+  }
   if ("showSaveFilePicker" in window && window.top === window) {
     let handle;
     try {
       handle = await window.showSaveFilePicker({
+        id: "outpost-saves",
         suggestedName: name,
         types: [{
           description: "Outpost save files",
@@ -40,19 +93,13 @@ export async function saveGameFile(name, bytes) {
         }],
       });
     } catch (error) {
-      if (error.name === "AbortError") return;
+      if (error.name === "AbortError") return null;
       if (error.name !== "SecurityError") throw error;
     }
     if (handle) {
-      const stream = await handle.createWritable();
-      try {
-        await stream.write(file);
-        await stream.close();
-      } catch (error) {
-        await stream.abort().catch(() => {});
-        throw error;
-      }
-      return;
+      await writeSaveFile(handle, file);
+      saveHandle = handle;
+      return [handle.name, false];
     }
   }
 
@@ -64,4 +111,5 @@ export async function saveGameFile(name, bytes) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return [name, true];
 }

@@ -20,9 +20,21 @@ const RISK: Color32 = Color32::from_rgb(240, 129, 121);
 pub(super) const FOOT_DEPARTURE_CALLOUT_SECS: f32 = 4.55;
 
 pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface, height: f32) {
-    let compact = height < 425.;
     let body_top = view.cursor().top();
     let row = inspector_header_row(view);
+    if battle.expeditions.has_active() {
+        view.new_child(
+            egui::UiBuilder::new()
+                .max_rect(row)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        )
+        .label(
+            RichText::new("Expedition in progress")
+                .color(ACCENT)
+                .size(15.)
+                .strong(),
+        );
+    }
     inspector_balances(
         view,
         view.make_persistent_id("expedition-crew"),
@@ -36,43 +48,55 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface,
         )],
     );
 
-    let columns = view.available_width() >= 630.;
-    let card_height = if columns {
-        (height - (view.cursor().top() - body_top) - 6.).max(0.)
-    } else {
-        0.
-    };
+    let remaining_height = height - (view.cursor().top() - body_top);
     let mut launch = None;
-    let mut draw_card = |card: &mut egui::Ui, route: Route| {
-        if route_card(
-            card,
-            battle,
-            route,
-            ui.expedition_textures[route as usize],
-            compact,
-            card_height,
-        ) {
-            launch = Some(route);
-        }
-    };
-    if columns {
-        view.spacing_mut().item_spacing.x = 12.;
-        view.columns(Route::ALL.len(), |columns| {
-            for (column, route) in columns.iter_mut().zip(Route::ALL) {
-                draw_card(column, route);
+    mission_cards(
+        view,
+        Route::ALL,
+        height,
+        remaining_height,
+        |card, route, compact, card_height| {
+            if route_card(
+                card,
+                battle,
+                route,
+                ui.expedition_textures[route as usize],
+                compact,
+                card_height,
+            ) {
+                launch = Some(route);
             }
-        });
-    } else {
-        for route in Route::ALL {
-            draw_card(view, route);
-        }
-    }
+        },
+    );
 
     if let Some(route) = launch
         && battle.issue_fort(FortOrder::Launch(route))
     {
         ui.selected = None;
         ui.hovered = None;
+    }
+}
+
+pub(in crate::ui) fn mission_cards<R: Copy, const N: usize>(
+    view: &mut egui::Ui,
+    routes: [R; N],
+    panel_height: f32,
+    remaining_height: f32,
+    mut draw_card: impl FnMut(&mut egui::Ui, R, bool, f32),
+) {
+    let compact = panel_height < 425.;
+    if view.available_width() >= 630. {
+        let card_height = (remaining_height - 6.).max(0.);
+        view.spacing_mut().item_spacing.x = 12.;
+        view.columns(N, |columns| {
+            for (column, route) in columns.iter_mut().zip(routes) {
+                draw_card(column, route, compact, card_height);
+            }
+        });
+    } else {
+        for route in routes {
+            draw_card(view, route, compact, 0.);
+        }
     }
 }
 
@@ -96,6 +120,117 @@ fn route_card(
     let missing = format!("{:.1}", 100. * route.missing_chance());
     let missing = missing.trim_end_matches(".0");
     let casualties = 100. * Route::CASUALTY_CHANCE;
+    mission_card(view, art, compact, card_height, |view| {
+        view.label(
+            RichText::new(spec.name)
+                .color(INK)
+                .size(if compact { 18. } else { 21. })
+                .strong(),
+        );
+        let timing = if let Some(departure) = active {
+            return_eta(departure.return_window(route, battle.night))
+        } else {
+            let (short, long) = battle.expedition_days(route).into_inner();
+            if short == long {
+                format!("{short} day")
+            } else {
+                format!("{short}–{long} days")
+            }
+        };
+        view.label(RichText::new(timing).size(14.).color(ACCENT));
+        if !compact {
+            view.separator();
+        }
+        view.label(RichText::new("Commit and risk").color(INK).strong());
+        view.horizontal_wrapped(|view| {
+            for (icon, cost, available, name) in [
+                (Glyph::Soldier, spec.crew, crew, "soldiers"),
+                (Glyph::Ammo, spec.ammo, battle.ammo, "ammo"),
+                (Glyph::Fuel, fuel, battle.fuel, "fuel"),
+            ] {
+                let detail = if active.is_none() && cost > available {
+                    format!("{cost} {name} required, {available} available")
+                } else {
+                    format!("{cost} {name} required")
+                };
+                readout(view, icon, cost.to_string(), detail);
+            }
+        });
+        view.horizontal_wrapped(|view| {
+            readout(
+                view,
+                Glyph::Skull,
+                format!("{missing}%"),
+                format!("{missing}% chance the entire crew goes missing"),
+            );
+            readout(
+                view,
+                Glyph::Health,
+                format!("{casualties:.0}%"),
+                format!("{casualties:.0}% chance of casualties on return"),
+            );
+        });
+        if !compact {
+            view.separator();
+        }
+        view.label(RichText::new("Recover on return").color(INK).strong());
+        view.horizontal_wrapped(|view| {
+            view.spacing_mut().item_spacing.x = 9.;
+            for (icon, low, high, name) in [
+                (Glyph::Ammo, ammo_low, ammo_high, "ammo"),
+                (Glyph::Fuel, fuel_low, fuel_high, "fuel"),
+                (Glyph::Scrap, scrap_low, scrap_high, "scrap"),
+            ] {
+                let range = format!("{low}–{high}");
+                let detail = format!("{range} {name} on return");
+                readout(view, icon, range, detail);
+            }
+        });
+        let tech_percent = format!("{:.0}%", tech_chance * 100.);
+        let tech_detail = if tech_chance > 0. {
+            format!("{tech_percent} chance to discover one technology if the crew returns")
+        } else if battle.has_undiscovered_technologies() {
+            "Remaining technologies still have unmet prerequisites".to_owned()
+        } else {
+            "All technologies discovered".to_owned()
+        };
+        let (recruit_min, recruit_max) = route.recruit_range().into_inner();
+        let recruit_chance = format!("{:.0}%", spec.recruit_chance * 100.);
+        let recruit_detail = format!(
+            "{recruit_chance} chance to bring back {recruit_min}–{recruit_max} survivors if the crew returns"
+        );
+        view.horizontal_wrapped(|view| {
+            readout(view, Glyph::Research, tech_percent, tech_detail);
+            readout(
+                view,
+                Glyph::Survivors,
+                format!("{recruit_min}–{recruit_max} ({recruit_chance})"),
+                recruit_detail,
+            );
+        });
+        MissionAction {
+            name: spec.name,
+            enabled: can_launch,
+            blocker: battle.expeditions.has_active().then_some(
+                "An expedition is already in progress. Only one can be active at a time.",
+            ),
+        }
+    })
+}
+
+pub(in crate::ui) struct MissionAction<'a> {
+    pub name: &'a str,
+    pub enabled: bool,
+    pub blocker: Option<&'a str>,
+}
+
+pub(in crate::ui) fn mission_card<'a>(
+    view: &mut egui::Ui,
+    art: Option<TextureId>,
+    compact: bool,
+    card_height: f32,
+    details: impl FnOnce(&mut egui::Ui) -> MissionAction<'a>,
+) -> bool {
     let width = (view.available_width() - 22.).max(1.);
     let padding = if compact { 7 } else { 10 };
     let inner_height = card_height - 2. * (f32::from(padding) + 1.);
@@ -109,7 +244,7 @@ fn route_card(
         (175_f32, 310.)
     };
     let cover_height = if card_height > 0. {
-        // Keep room for the stats and Send button when the garage is short.
+        // Keep room for the stats and Send button in short panels.
         cover_limit.min((card_height - details_height).max(32.))
     } else {
         cover_limit
@@ -126,120 +261,50 @@ fn route_card(
             view.style_mut().override_font_id = Some(FontId::proportional(13.));
             view.spacing_mut().item_spacing.y = if compact { 2. } else { 6. };
             let top = view.cursor().top();
-            let size = egui::vec2(width, cover_height);
-            if let Some(art) = art {
-                let crop = 0.5 - cover_height / width;
-                let uv = egui::Rect::from_min_max(egui::pos2(0., crop), egui::pos2(1., 1. - crop));
-                view.add(egui::Image::new((art, size)).uv(uv).corner_radius(4));
-            } else {
-                view.allocate_space(size);
-            }
+            mission_cover(view, art, width, cover_height);
             view.add_space(3.);
-            view.label(
-                RichText::new(spec.name)
-                    .color(INK)
-                    .size(if compact { 18. } else { 21. })
-                    .strong(),
-            );
-            let timing = if let Some(departure) = active {
-                return_eta(departure.return_window(route, battle.night))
-            } else {
-                let (short, long) = battle.expedition_days(route).into_inner();
-                if short == long {
-                    format!("{short} day")
-                } else {
-                    format!("{short}–{long} days")
-                }
-            };
-            view.label(RichText::new(timing).size(14.).color(ACCENT));
-            if !compact {
-                view.separator();
-            }
-            view.label(RichText::new("Commit and risk").color(INK).strong());
-            view.horizontal_wrapped(|view| {
-                for (icon, cost, available, name) in [
-                    (Glyph::Soldier, spec.crew, crew, "soldiers"),
-                    (Glyph::Ammo, spec.ammo, battle.ammo, "ammo"),
-                    (Glyph::Fuel, fuel, battle.fuel, "fuel"),
-                ] {
-                    let detail = if active.is_none() && cost > available {
-                        format!("{cost} {name} required, {available} available")
-                    } else {
-                        format!("{cost} {name} required")
-                    };
-                    readout(view, icon, cost.to_string(), detail);
-                }
-            });
-            view.horizontal_wrapped(|view| {
-                readout(
-                    view,
-                    Glyph::Skull,
-                    format!("{missing}%"),
-                    format!("{missing}% chance the entire crew goes missing"),
-                );
-                readout(
-                    view,
-                    Glyph::Health,
-                    format!("{casualties:.0}%"),
-                    format!("{casualties:.0}% chance of casualties on return"),
-                );
-            });
-            if !compact {
-                view.separator();
-            }
-            view.label(RichText::new("Recover on return").color(INK).strong());
-            view.horizontal_wrapped(|view| {
-                view.spacing_mut().item_spacing.x = 9.;
-                for (icon, low, high, name) in [
-                    (Glyph::Ammo, ammo_low, ammo_high, "ammo"),
-                    (Glyph::Fuel, fuel_low, fuel_high, "fuel"),
-                    (Glyph::Scrap, scrap_low, scrap_high, "scrap"),
-                ] {
-                    let range = format!("{low}–{high}");
-                    let detail = format!("{range} {name} on return");
-                    readout(view, icon, range, detail);
-                }
-            });
-            let tech_percent = format!("{:.0}%", tech_chance * 100.);
-            let tech_detail = if tech_chance > 0. {
-                format!("{tech_percent} chance to discover one technology if the crew returns")
-            } else {
-                "No undiscovered technology with prerequisites met".to_owned()
-            };
-            let (recruit_min, recruit_max) = route.recruit_range().into_inner();
-            let recruit_chance = format!("{:.0}%", spec.recruit_chance * 100.);
-            view.horizontal_wrapped(|view| {
-                readout(view, Glyph::Research, tech_percent, tech_detail);
-                readout(
-                    view,
-                    Glyph::Survivors,
-                    format!("{recruit_min}–{recruit_max} ({recruit_chance})"),
-                    format!(
-                        "{recruit_chance} chance to bring back {recruit_min}–{recruit_max} survivors if the crew returns"
-                    ),
-                );
-            });
+            let action = details(view);
             let remaining = inner_height - (view.cursor().top() - top) - button_height;
             view.add_space(remaining.max(if compact { 2. } else { 5. }));
-            let title = format!("Send {}", spec.name);
-            let (rect, response, color) =
-                action_surface(view, can_launch, true, width, button_height);
-            let painter = view.painter();
-            let font = FontId::proportional(16.);
-            let label = painter.layout_no_wrap("Send".to_owned(), font, color);
-            let left = rect.center() - egui::vec2((22. + label.size().x) / 2., 0.);
-            glyph(painter, left + egui::vec2(8., 0.), Glyph::Send, color, 0.9);
-            let label_pos = left + egui::vec2(22., -label.size().y / 2.);
-            painter.galley(label_pos, label, color);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, can_launch, &title)
-            });
-            can_launch && response.clicked()
+            mission_send(view, action, width, button_height)
         })
         .inner
 }
 
-fn readout(view: &mut egui::Ui, icon: Glyph, value: String, description: String) {
+fn mission_cover(view: &mut egui::Ui, art: Option<TextureId>, width: f32, height: f32) {
+    let size = egui::vec2(width, height);
+    if let Some(art) = art {
+        let crop = (0.5 - height / width).max(0.);
+        let uv = egui::Rect::from_min_max(egui::pos2(0., crop), egui::pos2(1., 1. - crop));
+        view.add(egui::Image::new((art, size)).uv(uv).corner_radius(4));
+    } else {
+        view.allocate_space(size);
+    }
+}
+
+fn mission_send(view: &mut egui::Ui, action: MissionAction<'_>, width: f32, height: f32) -> bool {
+    let MissionAction {
+        name,
+        enabled,
+        blocker,
+    } = action;
+    let (rect, mut response, color) = action_surface(view, enabled, true, width, height);
+    let painter = view.painter();
+    let label = painter.layout_no_wrap("Send".to_owned(), FontId::proportional(16.), color);
+    let left = rect.center() - egui::vec2((22. + label.size().x) / 2., 0.);
+    glyph(painter, left + egui::vec2(8., 0.), Glyph::Send, color, 0.9);
+    painter.galley(left + egui::vec2(22., -label.size().y / 2.), label, color);
+    let mut title = format!("Send {name}");
+    if let Some(reason) = blocker {
+        title.push_str(". ");
+        title.push_str(reason);
+        response = response.on_hover_text(reason);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &title));
+    enabled && response.clicked()
+}
+
+pub(in crate::ui) fn readout(view: &mut egui::Ui, icon: Glyph, value: String, description: String) {
     colored_readout(view, icon, value, description, 14., INK);
 }
 
@@ -378,9 +443,9 @@ fn route_cards_fill_the_garage_with_aligned_send_buttons() {
             "40%",
             "60%",
             "80%",
-            "324–1188",
-            "324–756",
-            "216–648",
+            "252–924",
+            "252–588",
+            "168–504",
             "1–2 (35%)",
             "3–6 (60%)",
             "9–18 (90%)",
@@ -396,11 +461,61 @@ fn route_cards_fill_the_garage_with_aligned_send_buttons() {
 }
 
 #[test]
-fn dispatched_recon_shows_its_return_window_in_the_garage_and_notice() {
+fn expedition_tech_tooltip_shows_when_all_technologies_are_discovered() {
     use crate::outposts::{fort::Site, research::Research};
 
     let ctx = egui::Context::default();
+    ctx.global_style_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360., 850.));
+    let mut battle = Battle::new(true);
+    for project in Research::ALL {
+        if project.available_in_workshop() {
+            battle.mark_researched(project);
+        }
+    }
+    let mut ui = Interface::default();
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |_| super::inspector(&ctx, screen, &mut battle, &mut ui, Site::Garage),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    frame(Vec::new());
+    let positions: Vec<_> = frame(Vec::new())
+        .shapes
+        .into_iter()
+        .filter_map(|clipped| match clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "0%" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions.len(), Route::ALL.len());
+    frame(vec![egui::Event::PointerMoved(positions[0])]);
+    assert!(frame(Vec::new()).shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "All technologies discovered")
+    }));
+}
+
+#[test]
+fn dispatched_recon_shows_its_return_window_and_blocks_send_in_the_garage() {
+    use crate::outposts::{fort::Site, research::Research};
+
+    let ctx = egui::Context::default();
+    ctx.global_style_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
     let mut battle = Battle::new(true);
     battle.night = 3;
     battle.population = 30;
@@ -421,11 +536,17 @@ fn dispatched_recon_shows_its_return_window_in_the_garage_and_notice() {
         .unwrap()
         .return_window(route, battle.night);
     let mut ui = Interface::default();
-    for in_garage in [true, false] {
-        let mut frame = || {
-            ctx.run_ui(
+    for (size, in_garage) in [
+        ([1360., 850.], false),
+        ([1360., 850.], true),
+        ([390., 844.], true),
+    ] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
+                    events,
                     ..Default::default()
                 },
                 |_| {
@@ -435,26 +556,57 @@ fn dispatched_recon_shows_its_return_window_in_the_garage_and_notice() {
                         callout(&ctx, route, window);
                     }
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
-        frame().textures_delta.clear();
-        let output = frame();
-        let has_label = |label| {
+        frame(Vec::new());
+        let output = frame(Vec::new());
+        let has_label = |output: &egui::FullOutput, label| {
             output.shapes.iter().any(|clipped| {
                 matches!(
                     &clipped.shape,
                     egui::Shape::Text(text) if text.galley.text() == label
+                        && clipped.clip_rect.contains_rect(text.visual_bounding_rect())
                 )
             })
         };
-        assert!(has_label("Returns day 5–6"));
         if in_garage {
-            assert!(has_label("88%"));
+            assert!(has_label(&output, "Expedition in progress"));
+        }
+        if size[0] > 720. {
+            assert!(has_label(&output, "Returns day 5–6"));
+        }
+        if in_garage && size[0] > 720. {
+            assert!(has_label(&output, "88%"));
+            let send_buttons: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Send" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(send_buttons.len(), Route::ALL.len());
+            for position in send_buttons {
+                frame(vec![egui::Event::PointerMoved(position)]);
+                let hovered = frame(Vec::new());
+                assert!(
+                    has_label(
+                        &hovered,
+                        "An expedition is already in progress. Only one can be active at a time."
+                    ),
+                    "Missing expedition tooltip at {position:?}"
+                );
+                frame(vec![egui::Event::PointerGone]);
+            }
         }
     }
 }
 
-fn return_eta((earliest, latest): (u32, u32)) -> String {
+pub(in crate::ui) fn return_eta((earliest, latest): (u32, u32)) -> String {
     if earliest == latest {
         format!("Returns day {earliest}")
     } else {
@@ -514,6 +666,7 @@ pub(super) fn return_toasts(
                 let spec = result.route.spec();
                 let art = ui.expedition_textures[result.route as usize];
                 let [ammo, fuel, scrap] = result.resources;
+                let ammo_spent = result.ammo_spent;
                 let cover_width = if art.is_some() {
                     let limit = if compact { 86_f32 } else { 112. };
                     limit.min(width * 0.33).round() as i8
@@ -563,8 +716,8 @@ pub(super) fn return_toasts(
                         readout(
                             costs,
                             Glyph::Ammo,
-                            format!("−{}", spec.ammo),
-                            format!("−{} ammo", spec.ammo),
+                            format!("−{ammo_spent}"),
+                            format!("−{ammo_spent} ammo"),
                             RISK,
                         );
                         if let Some(fuel) = result.fuel_spent {
@@ -678,6 +831,7 @@ fn expedition_toast_shows_rewards_and_costs_at_the_top_right() {
             jeep: false,
             crew: 2,
             lost: 0,
+            ammo_spent: 18,
             fuel_spent: Some(28),
             resources: [72, 54, 42],
             technology: None,
@@ -700,21 +854,23 @@ fn expedition_toast_shows_rewards_and_costs_at_the_top_right() {
         output
     };
     frame(&mut ui, screen, Vec::new());
-    for (route, lost, fuel_spent, costs, technology) in [
-        (Route::Scout, 0, Some(28), &["−18", "−28"][..], None),
+    for (route, lost, ammo_spent, fuel_spent, costs, technology) in [
+        (Route::Scout, 0, 18, Some(28), &["−18", "−28"][..], None),
         (
             Route::Convoy,
             1,
+            34,
             Some(45),
             &["−34", "−45", "−1"][..],
             Some(Research::CommunityOutreach),
         ),
-        (Route::Scout, 0, None, &["−18", "—"][..], None),
+        (Route::Scout, 0, 18, None, &["−18", "—"][..], None),
     ] {
         let result = &mut ui.expedition_toasts[0].result;
         result.route = route;
         result.crew = route.spec().crew;
         result.lost = lost;
+        result.ammo_spent = ammo_spent;
         result.fuel_spent = fuel_spent;
         result.technology = technology;
         let output = frame(&mut ui, screen, Vec::new());

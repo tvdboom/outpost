@@ -2,14 +2,16 @@ use bevy_egui::egui::{self, Align2, Color32, Id, Pos2, Rect, RichText, Vec2, vec
 
 use crate::{
     combat::{Battle, Kind, Phase, orders::PlayerOrder},
-    hive::{Approach, Evolution, Hatch, Hive, Order, Side, WorkerRole, mutation_power},
+    hive::{
+        Approach, AssaultPhase, BarrierTactic, Evolution, Hatch, Hive, Order, Side, WorkerRole,
+    },
     ui::{
         day::{FULL_PORTRAIT, WorkforceRows},
-        hud::{BUILDING_PANEL_WIDTH, Glyph, inspector_heading, inspector_panel},
-        interface::{
-            ACCENT, INK, Interface, MUTED, action, brood_portrait_uv, cover, scrollbar_cursor,
-            window_frame,
+        hud::{
+            BUILDING_PANEL_WIDTH, Glyph, day_panel_transform, dismiss_overview_on_outside_click,
+            glyph_widget, inspector_heading, inspector_panel, report, status, weapons,
         },
+        interface::{ACCENT, INK, Interface, MUTED, action, cover, scrollbar_cursor, window_frame},
         menu::{back_button_metrics, menu_action},
         mobile,
     },
@@ -17,7 +19,16 @@ use crate::{
 
 use super::hive_evolution;
 
+mod assault;
 mod colony;
+mod hatchery;
+mod scavenging;
+
+fn brood_by_level() -> impl Iterator<Item = Kind> {
+    let mut roster = Kind::HIVE;
+    roster.sort_by_key(|kind| kind.difficulty_level());
+    roster.into_iter()
+}
 
 #[derive(Default, PartialEq, Eq)]
 pub(crate) enum Front {
@@ -31,7 +42,7 @@ pub(crate) enum Front {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum Chamber {
     #[default]
-    Workers,
+    Scavenger,
     Hatchery,
     Evolution,
     Tunnels,
@@ -41,7 +52,7 @@ pub(crate) enum Chamber {
 
 impl Chamber {
     const ALL: [Self; 6] = [
-        Self::Workers,
+        Self::Scavenger,
         Self::Hatchery,
         Self::Evolution,
         Self::Tunnels,
@@ -51,7 +62,7 @@ impl Chamber {
 
     fn name(self) -> &'static str {
         [
-            "Foraging chamber",
+            "Scavenger tunnels",
             "Hatchery",
             "Evolution chamber",
             "Assault tunnels",
@@ -62,7 +73,7 @@ impl Chamber {
 
     fn icon(self) -> Glyph {
         match self {
-            Self::Workers => Glyph::Biomass,
+            Self::Scavenger => Glyph::Ant,
             Self::Hatchery | Self::Queen => Glyph::Nest,
             Self::Evolution => Glyph::Essence,
             Self::Tunnels => Glyph::Crosshair,
@@ -324,37 +335,71 @@ pub(crate) fn lobby(ctx: &egui::Context, vp: Rect, ui: &mut Interface) -> Option
 }
 
 pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interface) {
+    if ui.hive_dawn_fading_out() {
+        return;
+    }
     let active = !ui.gameplay_blocked();
     let compact = mobile::compact(vp);
-    let chamber_open = battle.phase == Phase::Day && active && ui.hive_chamber.is_some();
-    if battle.phase == Phase::Day {
-        if let Some(hive) = &battle.hive {
-            colony::draw(ctx, vp, ui, hive, battle.night);
-        }
-        if active && let Some(chamber) = ui.hive_chamber {
+    let day = battle.phase == Phase::Day;
+    if !day {
+        ui.night_report_open = false;
+    }
+    let overview_open = active && ui.overview_open();
+    let chamber_open = day && active && ui.hive_chamber.is_some();
+    let inspector_open = compact && (overview_open || chamber_open);
+    if day && let Some(hive) = &battle.hive {
+        colony::draw(ctx, vp, ui, hive, battle.night);
+    }
+    let mut overview = None;
+    if active {
+        if ui.enemy_overview_open {
+            overview = Some(weapons::overview(ctx, vp, ui, battle.phase));
+        } else if ui.night_report_open {
+            overview = Some(report::draw(ctx, vp, battle, ui));
+        } else if day && let Some(chamber) = ui.hive_chamber {
+            // Selecting a popup item can close the popup while the panel is being drawn.
+            let click_pos = ctx.input(|input| {
+                input
+                    .pointer
+                    .interact_pos()
+                    .filter(|_| input.pointer.any_click())
+            });
+            let clicked_popup = click_pos
+                .and_then(|pos| ctx.layer_id_at(pos))
+                .is_some_and(|layer| egui::Popup::is_id_open(ctx, layer.id));
             let response = chamber_panel(ctx, vp, battle, ui, chamber);
-            if chamber_open && response.clicked_elsewhere() {
+            let transform = ctx
+                .layer_transform_to_global(response.layer_id)
+                .unwrap_or_default();
+            if chamber_open
+                && !clicked_popup
+                && click_pos.is_some_and(|pos| !(transform * response.interact_rect).contains(pos))
+            {
                 ui.hive_chamber = None;
             }
-        }
-    } else if battle.phase == Phase::Night && active {
-        if ui.enemy_overview_open {
-            crate::ui::hud::draw_brood_overview(ctx, vp, ui);
-        } else {
+        } else if battle.phase == Phase::Night {
             night_orders(ctx, battle);
-            if !ctx.is_pointer_over_egui() {
-                crate::ui::hud::draw_enemy_details(ctx, battle, ui);
-            }
+            crate::ui::hud::draw_enemy_details(ctx, battle, ui);
         }
     }
-    if !compact || !chamber_open {
-        crate::ui::hud::status::draw(ctx, vp, battle, ui);
+    if !inspector_open && let Some(action) = status::draw(ctx, vp, battle, ui) {
+        action.apply(ctx, ui);
+    } else if let Some(panel) = overview {
+        dismiss_overview_on_outside_click(&panel, ui);
     }
-    if battle.phase == Phase::Day && active && (!compact || !chamber_open) {
+    if day && active && !inspector_open {
         let advance = crate::ui::hud::night_button(ctx, battle);
         if advance && !chamber_open {
             ui.begin_night(battle);
         }
+    }
+    if day
+        && active
+        && !chamber_open
+        && !overview_open
+        && let Some(hive) = &battle.hive
+    {
+        scavenging::return_notice(ctx, hive, battle.night);
     }
 }
 
@@ -370,6 +415,7 @@ fn chamber_panel(
     let response = inspector_panel(
         ctx,
         vp,
+        day_panel_transform(vp, battle.phase, ui.touch_input),
         Id::new("hive-chamber-panel"),
         BUILDING_PANEL_WIDTH,
         13,
@@ -385,8 +431,20 @@ fn chamber_panel(
                 ui.hive_chamber = None;
             }
             view.spacing_mut().item_spacing = vec2(14., 7.);
+            if chamber == Chamber::Scavenger {
+                order = scavenging::draw(view, hive, ui);
+                return;
+            }
             if chamber == Chamber::Evolution {
                 order = hive_evolution::draw(view, hive, &ui.evolution_textures);
+                return;
+            }
+            if chamber == Chamber::Hatchery {
+                order = hatchery::draw(view, hive, ui.brood_texture, mobile::compact(vp));
+                return;
+            }
+            if chamber == Chamber::Tunnels {
+                order = assault::draw(view, hive, ui);
                 return;
             }
             let output = egui::ScrollArea::vertical()
@@ -395,90 +453,98 @@ fn chamber_panel(
                 .auto_shrink([false, false])
                 .show(view, |view| {
                     order = match chamber {
-                        Chamber::Workers => foraging_controls(view, hive, ui),
-                        Chamber::Hatchery | Chamber::Queen => {
-                            hatchery_controls(view, battle, hive, ui)
-                        }
-                        Chamber::Evolution => unreachable!(),
+                        Chamber::Queen => workforce_controls(view, hive, ui),
                         Chamber::Fermentation => fermentation_controls(view, hive, ui),
-                        Chamber::Tunnels => {
-                            tunnel_controls(view, hive);
-                            None
-                        }
+                        _ => unreachable!(),
                     };
                 });
             scrollbar_cursor(view, output);
         },
     );
-    if let Some(order) = order {
-        battle.issue(PlayerOrder::Hive(order));
+    if let Some(order) = order
+        && battle.issue(PlayerOrder::Hive(order))
+        && matches!(order, Order::Scavenge(_))
+    {
+        ui.scavenge_sent_at = Some((battle.night, ctx.input(|input| input.time) as f32));
+        ui.hive_chamber = None;
     }
     response
 }
 
-fn foraging_controls(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<Order> {
-    let mut order = None;
-    view.horizontal(|view| {
-        view.label(format!("{} nests", hive.nests));
-        if action(
-            view,
-            "Grow nest · 22 Resin",
-            hive.nests < 7 && hive.resources[1] >= 22,
-            false,
-            180.,
-            36.,
-            16.,
-        ) {
-            order = Some(Order::Expand);
-        }
-    });
+fn workforce_controls(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<Order> {
     let rows = WorkforceRows::new(view, WorkerRole::ALL.len(), view.available_height());
-    let [biomass, resin, essence] = hive.income();
-    for role in WorkerRole::ALL {
-        let (name, icon, income, resource) = match role {
-            WorkerRole::Biomass => ("Biomass", Glyph::Biomass, biomass, "Biomass"),
-            WorkerRole::Resin => ("Resin", Glyph::Resin, resin, "Resin"),
-            WorkerRole::Essence => ("Essence", Glyph::Essence, essence, "Essence"),
-            WorkerRole::Evolution => (
-                "Evolution",
-                Glyph::Research,
-                hive.research_income(),
-                "Evolution points",
-            ),
-        };
-        let chamber = role as usize;
-        let portrait = ui.hive_worker_portraits[chamber].map(|texture| (texture, FULL_PORTRAIT));
-        let count = hive.assigned(role);
-        let free = hive.free_workers();
-        let assign_hint = if free > 0 {
-            "Assign one worker"
-        } else {
-            "Release a worker from another role to reassign it"
-        };
-        rows.row(
-            view,
-            name,
-            portrait,
-            false,
-            [(
-                icon,
-                format!("+{income}"),
-                format!("+{income} {resource} at dawn"),
-            )],
-            |view| {
-                if let Some(workers) = rows.assign(
-                    view,
-                    name,
-                    count,
-                    count + free,
-                    assign_hint,
-                    "Release one worker",
-                ) {
-                    order = Some(Order::Assign { chamber, workers });
-                }
-            },
-        );
+    let mut order = None;
+    for role in WorkerRole::SPECIALISTS
+        .into_iter()
+        .chain([WorkerRole::Queen])
+    {
+        order = worker_row(view, &rows, hive, ui, role).or(order);
     }
+    order
+}
+
+fn worker_row(
+    view: &mut egui::Ui,
+    rows: &WorkforceRows,
+    hive: &Hive,
+    ui: &Interface,
+    role: WorkerRole,
+) -> Option<Order> {
+    let queen = matches!(role, WorkerRole::Queen);
+    let count = hive.assigned(role);
+    let income = hive.worker_production(role);
+    let (name, icon, resource) = match role {
+        WorkerRole::Biomass => ("Forage Biomass", Glyph::Biomass, "Biomass"),
+        WorkerRole::Resin => ("Forage Resin", Glyph::Resin, "Resin"),
+        WorkerRole::Essence => ("Forage Essence", Glyph::Essence, "Essence"),
+        WorkerRole::Queen => (
+            "Attend the queen",
+            Glyph::Nest,
+            if income == 1 { "worker" } else { "workers" },
+        ),
+        WorkerRole::Evolution => ("Sample the pools", Glyph::Research, "Evolution Points"),
+    };
+    let portrait = ui.hive_worker_portraits[role as usize].map(|texture| (texture, FULL_PORTRAIT));
+    let mut order = None;
+    rows.row(
+        view,
+        name,
+        portrait,
+        queen,
+        [(
+            icon,
+            format!("+{income}"),
+            format!("+{income} {resource} next day"),
+        )],
+        |view| {
+            if queen {
+                rows.fixed_count(
+                    view,
+                    count,
+                    "Workers without a specialist assignment attend the queen.",
+                );
+            } else {
+                let limit = hive.worker_limit(role);
+                order = rows
+                    .assign(
+                        view,
+                        name,
+                        count,
+                        limit,
+                        if count < limit {
+                            "Assign one available worker to this role"
+                        } else {
+                            "Release a worker from another role to reassign it"
+                        },
+                        "Release one worker from this role",
+                    )
+                    .map(|workers| Order::Assign {
+                        chamber: role as usize,
+                        workers,
+                    });
+            }
+        },
+    );
     order
 }
 
@@ -515,180 +581,6 @@ fn fermentation_controls(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Op
     order
 }
 
-fn hatchery_controls(
-    view: &mut egui::Ui,
-    battle: &Battle,
-    hive: &Hive,
-    ui: &mut Interface,
-) -> Option<Order> {
-    let mut order = None;
-    let (wave, biomass) = hive.forecast();
-    let planned = hive.planned_brood();
-    let hatching: usize = wave.iter().map(|hatch| hatch.kind.hatch_count()).sum();
-    view.strong(format!("Night {}  ·  {hatching} hatching", battle.night));
-    view.label(format!(
-        "{planned} / {} daily brood slots  ·  {biomass} Biomass at dusk",
-        hive.capacity()
-    ));
-    view.small("Set daily hatches and their approaches. A group uses one slot and may split into smaller clusters.");
-    if wave.len() < planned {
-        view.colored_label(
-            Color32::LIGHT_RED,
-            format!(
-                "Biomass shortfall  ·  {} fewer hatches tonight",
-                planned - wave.len()
-            ),
-        );
-    }
-    approach_options(view, &mut ui.hive_approach);
-    let approach = ui.hive_approach;
-    let button_size = if mobile::compact(view.ctx().content_rect()) {
-        Vec2::splat(mobile::TAP_HEIGHT)
-    } else {
-        vec2(28., 26.)
-    };
-    let adaptations = hive.adaptations();
-    let mut roster = Kind::HIVE;
-    roster.sort_by_key(|kind| kind.difficulty_level());
-    for kind in roster {
-        let index = kind.brood_index();
-        let brood = kind.brood();
-        let level = hive.mutation_level(kind);
-        let daily = hive.planned_kind(kind);
-        let per_hatch = kind.hatch_count();
-        let tonight = wave.iter().filter(|hatch| hatch.kind == kind).count() * per_hatch;
-        let assigned = hive.planned_at(kind, approach);
-        view.separator();
-        view.push_id(index, |view| {
-            view.horizontal_top(|view| {
-                if let Some(texture) = ui.brood_texture {
-                    view.add(
-                        egui::Image::new((texture, vec2(54., 54.))).uv(brood_portrait_uv(index)),
-                    );
-                }
-                view.vertical(|view| {
-                    view.strong(format!("{}  ·  Level {level}", brood.name));
-                    view.small(brood.ability.name());
-                    if per_hatch > 1 {
-                        view.small(format!("{per_hatch} per hatch"));
-                    }
-                    if let Some(project) = hive.unlock_requirement(kind) {
-                        view.colored_label(MUTED, format!("Requires {}", project.spec().name));
-                        return;
-                    }
-                    let boss = kind == Kind::CrownTarantula;
-                    let health = kind.starting_health(boss, level, adaptations);
-                    let damage = kind.stats(boss).damage * adaptations.damage(kind);
-                    let current = mutation_power(level);
-                    view.small(format!(
-                        "{:.1} HP  ·  {:.1} damage per hit  ·  {:.1} m/s",
-                        health,
-                        damage * current,
-                        crate::combat::world_to_meters(brood.speed * adaptations.speed(kind)),
-                    ));
-                    view.small(format!(
-                        "{daily} daily hatches  ·  {tonight} tonight  ·  {} Biomass per hatch",
-                        hive.hatch_cost(kind)
-                    ));
-                    view.horizontal_wrapped(|view| {
-                        let hatch = Hatch { kind, approach };
-                        let direction = Approach::NAMES[approach as usize];
-                        if view
-                            .add_enabled(assigned > 0, egui::Button::new("−").min_size(button_size))
-                            .on_hover_text(format!(
-                                "Remove a hatch of {} via {direction} each day",
-                                brood.name
-                            ))
-                            .clicked()
-                        {
-                            order = Some(Order::RemoveBrood(hatch));
-                        }
-                        view.label(format!("{direction}  {assigned}"));
-                        if view
-                            .add_enabled(
-                                hive.can_add_brood(kind),
-                                egui::Button::new("+").min_size(button_size),
-                            )
-                            .on_hover_text(format!(
-                                "Add a hatch of {} via {direction} each day",
-                                brood.name
-                            ))
-                            .clicked()
-                        {
-                            order = Some(Order::AddBrood(hatch));
-                        }
-                        if level < 5 {
-                            let next = mutation_power(level + 1);
-                            let label = format!(
-                                "Upgrade to {} · {} Essence",
-                                level + 1,
-                                hive.mutation_price(kind)
-                            );
-                            if view
-                                .add_enabled(
-                                    hive.can_evolve(kind),
-                                    egui::Button::new(label).min_size(button_size),
-                                )
-                                .on_hover_text(format!(
-                                    "Health {:.1} → {:.1}  ·  Damage per hit {:.1} → {:.1}",
-                                    health * current,
-                                    health * next,
-                                    damage * current,
-                                    damage * next
-                                ))
-                                .clicked()
-                            {
-                                order = Some(Order::Evolve(kind));
-                            }
-                        }
-                    });
-                });
-            });
-        });
-    }
-    order
-}
-
-fn tunnel_controls(view: &mut egui::Ui, hive: &Hive) {
-    let (wave, _) = hive.forecast();
-    if wave.is_empty() {
-        view.colored_label(
-            MUTED,
-            "No brood will emerge tonight. Set daily assignments in the Hatchery.",
-        );
-    }
-    for approach in Approach::ALL {
-        let mut brood = Kind::HIVE
-            .into_iter()
-            .filter_map(|kind| {
-                let count = wave
-                    .iter()
-                    .filter(|hatch| hatch.kind == kind && hatch.approach == approach)
-                    .count()
-                    * kind.hatch_count();
-                (count > 0).then(|| format!("{count} × {}", kind.spec().name))
-            })
-            .peekable();
-        if brood.peek().is_some() {
-            view.strong(Approach::NAMES[approach as usize]);
-            view.label(brood.collect::<Vec<_>>().join("  ·  "));
-        }
-    }
-    view.separator();
-    view.small(
-        "At night, redirect the next hatch, call it in early, or rally the swarm for five seconds.",
-    );
-}
-
-fn approach_options(view: &mut egui::Ui, approach: &mut Approach) {
-    view.horizontal_wrapped(|view| {
-        view.label("Assign approach");
-        for side in Approach::ALL {
-            view.selectable_value(approach, side, Approach::NAMES[side as usize]);
-        }
-    });
-}
-
 fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
     let hive = battle.hive.as_ref().unwrap();
     let mut order = None;
@@ -712,16 +604,19 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
                         .color(INK),
                 );
                 view.separator();
-                let count = |hatch: &Hatch| hatch.kind.hatch_count();
+                let count = |hatch: &Hatch| hive.hatch_size(hatch.kind);
                 let emerged: usize = hive.wave.iter().take(hive.spawned).map(count).sum();
                 let total: usize = hive.wave.iter().map(count).sum();
                 view.label(format!("{emerged} / {total} emerged"));
+                if !hive.assault_schedule.is_empty() {
+                    night_waves(view, hive, battle.time);
+                }
                 let next_brood = hive.wave.get(hive.spawned);
                 if let Some(hatch) = next_brood {
                     view.label(
                         RichText::new(format!(
                             "Next  {} × {}  ·  {}  ·  {:.0}s",
-                            hatch.kind.hatch_count(),
+                            count(hatch),
                             hatch.kind.spec().name,
                             Approach::NAMES[hatch.approach as usize],
                             (hive.next_hatch - battle.time).max(0.).ceil()
@@ -746,8 +641,12 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
                 view.horizontal(|view| {
                     if action(
                         view,
-                        "Surge",
-                        hive.charges > 0 && next_brood.is_some() && hive.next_hatch > battle.time,
+                        if hive.next_hatch_opens_wave() {
+                            "Release wave"
+                        } else {
+                            "Surge"
+                        },
+                        hive.can_surge(battle.time),
                         false,
                         84.,
                         29.,
@@ -757,7 +656,7 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
                     }
                     if action(
                         view,
-                        "Rally",
+                        "Rally swarm",
                         hive.charges > 0 && hive.rally_until <= battle.time,
                         false,
                         84.,
@@ -767,6 +666,21 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
                         order = Some(Order::Rally);
                     }
                 });
+                view.separator();
+                view.label(RichText::new("Field barriers").color(MUTED));
+                view.horizontal(|view| {
+                    for (tactic, label, help) in [
+                        (BarrierTactic::Detour, "Detour", "Take short routes around barriers. Attack if the way around is too long."),
+                        (BarrierTactic::Break, "Break", "Attack barriers that block the brood's path."),
+                    ] {
+                        if view.selectable_label(hive.barrier_tactic == tactic, label)
+                            .on_hover_text(help)
+                            .clicked()
+                        {
+                            order = Some(Order::BarrierTactic(tactic));
+                        }
+                    }
+                });
             });
         });
     if let Some(order) = order {
@@ -774,7 +688,45 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
     }
 }
 
-pub(crate) fn victory(ctx: &egui::Context, battle: &Battle) -> bool {
+fn night_waves(view: &mut egui::Ui, hive: &Hive, time: f64) {
+    let mut total = [0; AssaultPhase::ALL.len()];
+    let mut emerged = total;
+    for (index, hatch) in hive.assault_schedule.iter().enumerate() {
+        total[hatch.phase as usize] += 1;
+        emerged[hatch.phase as usize] += usize::from(index < hive.spawned);
+    }
+    for phase in AssaultPhase::ALL {
+        let index = phase as usize;
+        let (start, end) = phase.window();
+        let active = (f64::from(start)..f64::from(end)).contains(&time);
+        let color = if active { ACCENT } else { MUTED };
+        let response = view
+            .horizontal(|view| {
+                glyph_widget(view, Glyph::AssaultPhase(phase), color, 15.);
+                view.colored_label(color, phase.name());
+                view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+                    view.colored_label(color, format!("{}/{}", emerged[index], total[index]));
+                });
+            })
+            .response;
+        if total[index] > 0 {
+            let settings = hive.wave_settings(phase);
+            response.on_hover_text(format!(
+                "{} · Wave ability {}",
+                settings.formation.name(),
+                settings.ability.name(),
+            ));
+        }
+    }
+    view.separator();
+}
+
+pub(crate) fn victory(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &mut Interface) -> bool {
+    if ui.night_report_open {
+        let panel = report::draw(ctx, vp, battle, ui);
+        dismiss_overview_on_outside_click(&panel, ui);
+        return false;
+    }
     egui::Area::new(Id::new("siege-result"))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .order(egui::Order::Foreground)
@@ -789,6 +741,9 @@ pub(crate) fn victory(ctx: &egui::Context, battle: &Battle) -> bool {
                         view.label(format!("Enemies killed  {kills}"));
                         view.label(format!("Night reached  {}", battle.night));
                         view.add_space(8.);
+                        if action(view, "Night Report", true, false, 200., 40., 17.) {
+                            status::OverviewAction::NightReport.apply(ctx, ui);
+                        }
                         action(view, "Main Menu", true, true, 200., 40., 17.)
                     })
                     .inner
@@ -804,14 +759,113 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
-    fn foraging_panel_shows_four_portraits_and_can_reassign_workers_to_evolution() {
+    fn sending_a_scavenger_mission_starts_the_crew_walk_and_shows_eta_on_the_route() {
         for size in [vec2(1325., 808.), vec2(390., 740.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
             let mut ui = Interface::default();
-            let portraits = WorkerRole::ALL.map(|role| egui::TextureId::User(50 + role as u64));
-            ui.hive_worker_portraits = portraits.map(Some);
+            ui.hive_chamber = Some(Chamber::Scavenger);
+            assert!(battle.issue(PlayerOrder::Hive(Order::Assign {
+                chamber: WorkerRole::Essence as usize,
+                workers: 0,
+            })));
+            let frame = |battle: &mut Battle, ui: &mut Interface, events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        events,
+                        ..Default::default()
+                    },
+                    |view| play(view.ctx(), vp, battle, ui),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            frame(&mut battle, &mut ui, vec![]);
+            let output = frame(&mut battle, &mut ui, vec![]);
+            let send = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let bounds = text.visual_bounding_rect();
+                    (text.galley.text() == "Send" && shape.clip_rect.contains_rect(bounds))
+                        .then_some(bounds.center())
+                })
+                .min_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)))
+                .expect("the closest route's Send button is visible");
+            let click = |pressed| Event::PointerButton {
+                pos: send,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(
+                &mut battle,
+                &mut ui,
+                vec![Event::PointerMoved(send), click(true)],
+            );
+            frame(&mut battle, &mut ui, vec![click(false)]);
+            assert_eq!(ui.hive_chamber, None);
+            assert_eq!(ui.scavenge_sent_at.map(|(day, _)| day), Some(1));
+            let active = battle.hive.as_ref().unwrap().scavenging.unwrap();
+            assert_eq!(active.route, crate::hive::ScavengeRoute::RootHollows);
+            assert_eq!(active.crew, 2);
+
+            let has_label = |output: &egui::FullOutput, label| {
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                })
+            };
+            let dispatched = format!("{} dispatched", active.route.name());
+            frame(&mut battle, &mut ui, vec![]);
+            let output = frame(&mut battle, &mut ui, vec![]);
+            assert!(!has_label(&output, dispatched.as_str()));
+
+            ui.hive_chamber = Some(Chamber::Scavenger);
+            frame(&mut battle, &mut ui, vec![]);
+            let output = frame(&mut battle, &mut ui, vec![]);
+            assert!(!has_label(&output, "Mission in progress"));
+            assert!(has_label(&output, "Returns day 2–3"));
+        }
+    }
+
+    #[test]
+    fn assault_panel_edits_deployment_and_unlocks_tactics_on_desktop_and_phone() {
+        for size in [vec2(1325., 808.), vec2(390., 740.)] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, size);
+            let mut battle = Battle::siege(Side::Hive);
+            let mut ui = Interface::default();
+            ui.hive_chamber = Some(Chamber::Tunnels);
+            let hive = battle.hive.as_mut().unwrap();
+            let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
+            assert!(hive.apply(Order::AddBrood(hatch, 6), false, 0.));
+            for from in [AssaultPhase::Opening, AssaultPhase::Reserve] {
+                assert!(hive.apply(
+                    Order::MoveBrood {
+                        kind: Kind::WoodAnt,
+                        from,
+                        to: AssaultPhase::Main,
+                        count: 1,
+                    },
+                    false,
+                    0.
+                ));
+            }
+            hive.begin_night();
+            hive.spawned = hive.wave.len();
+            hive.dawn();
+            assert!(hive.apply(Order::ResetAssault, false, 0.));
+            for _ in 0..6 {
+                hive.dawn();
+            }
+            hive.restore_tactic_unlocks();
+            hive.resources[2] = 28;
+            let breeding_capacity = hive.breeding_capacity().to_string();
             let mut frame = |events| {
                 let mut output = ctx.run_ui(
                     RawInput {
@@ -819,19 +873,270 @@ mod tests {
                         events,
                         ..Default::default()
                     },
+                    |view| play(view.ctx(), vp, &mut battle, &mut ui),
+                );
+                output.textures_delta.clear();
+                assert_eq!(ui.hive_chamber, Some(Chamber::Tunnels), "at {size:?}");
+                let counts = battle
+                    .hive
+                    .as_ref()
+                    .unwrap()
+                    .deployment()
+                    .map(|wave| wave.len());
+                (output, counts)
+            };
+            let positions = |output: &egui::FullOutput, label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .rev()
+                    .filter_map(|clipped| {
+                        if let egui::Shape::Text(text) = &clipped.shape
+                            && text.galley.text() == label
+                        {
+                            let rect = text.visual_bounding_rect();
+                            if clipped.clip_rect.intersect(vp).contains_rect(rect) {
+                                return Some(rect.center());
+                            }
+                        }
+                        None
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let position = |output: &egui::FullOutput, label: &str| {
+                positions(output, label)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| panic!("{label} is clipped at {size:?}"))
+            };
+            let pointer = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            let click = |frame: &mut dyn FnMut(Vec<Event>) -> (egui::FullOutput, [usize; 3]),
+                         pos| {
+                frame(vec![Event::PointerMoved(pos), pointer(pos, true)]);
+                frame(vec![pointer(pos, false)]);
+                frame(vec![])
+            };
+
+            frame(vec![]);
+            let (output, counts) = frame(vec![]);
+            assert_eq!(counts, [2, 3, 1]);
+            for label in [
+                "Opening",
+                "Main attack",
+                "Reserve",
+                "Army deployment",
+                Kind::WoodAnt.brood().name,
+            ] {
+                position(&output, label);
+            }
+            assert!(positions(&output, Kind::SandSpider.brood().name).is_empty());
+            let tabs = position(&output, "Tactics");
+            let reset = position(&output, "Reset");
+            let capacity = positions(&output, &breeding_capacity)
+                .into_iter()
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap();
+            assert!(capacity.x > tabs.x);
+            assert!(reset.x > capacity.x);
+            assert!((reset.y - tabs.y).abs() < 3.);
+            assert!((capacity.y - tabs.y).abs() < 3.);
+            assert!(positions(&output, "Release at").is_empty());
+            let main = positions(&output, "3")
+                .into_iter()
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .unwrap();
+            click(&mut frame, main);
+            frame(vec![Event::Text("1".to_owned())]);
+            frame(vec![Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            let (output, counts) = frame(vec![]);
+            assert_eq!(counts, [2, 1, 3]);
+            let opening = position(&output, "2");
+            let rail = output
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    let egui::Shape::Rect(shape) = &clipped.shape else {
+                        return None;
+                    };
+                    let rail = shape.rect;
+                    (rail.height() == 5.
+                        && rail.width() >= 44.
+                        && (rail.center().x - opening.x).abs() < 3.
+                        && (0. ..40.).contains(&(opening.y - rail.center().y)))
+                    .then_some(rail)
+                })
+                .expect("opening slider rail");
+            let (output, counts) = click(&mut frame, rail.right_center() - vec2(2., 0.));
+            assert_eq!(counts, [3, 0, 3]);
+            let (output, counts) = click(&mut frame, position(&output, "Reset"));
+            assert_eq!(counts, [2, 3, 1]);
+            let (output, _) = click(&mut frame, position(&output, "Tactics"));
+            assert!(positions(&output, "Opening").is_empty());
+            let (output, _) = click(&mut frame, position(&output, "Discover tactic · 6 Essence"));
+            position(&output, "Latest discovery");
+            let (output, _) = click(&mut frame, position(&output, "Deployment"));
+            let (output, _) = click(&mut frame, position(&output, "West"));
+            let (output, _) = click(&mut frame, position(&output, "South"));
+            let (output, _) = click(&mut frame, position(&output, "Skirmish line"));
+            let (output, _) = click(&mut frame, position(&output, "Concentrated assault"));
+            position(&output, "Concentrated assault");
+            let (output, _) = click(&mut frame, position(&output, "None"));
+            let (output, _) = click(&mut frame, position(&output, "Rally"));
+            position(&output, "Rally");
+            let hive = battle.hive.as_ref().unwrap();
+            assert_eq!(
+                hive.wave_settings(AssaultPhase::Opening).ability,
+                crate::hive::WaveAbility::Rally
+            );
+            assert!(
+                hive.wave_settings(AssaultPhase::Opening)
+                    .uses_approach(Approach::North)
+            );
+            assert!(
+                hive.wave_settings(AssaultPhase::Opening)
+                    .uses_approach(Approach::East)
+            );
+            assert!(
+                !hive
+                    .wave_settings(AssaultPhase::Opening)
+                    .uses_approach(Approach::West)
+            );
+            assert!(
+                !hive
+                    .wave_settings(AssaultPhase::Opening)
+                    .uses_approach(Approach::South)
+            );
+            assert_eq!(
+                hive.wave_settings(AssaultPhase::Opening).formation,
+                crate::hive::Formation::Concentrated
+            );
+            assert_eq!(hive.essence(), 6);
+        }
+    }
+
+    #[test]
+    fn army_deployment_scrolls_by_level_while_reserve_orders_stay_visible() {
+        let ctx = egui::Context::default();
+        let vp = Rect::from_min_size(Pos2::ZERO, vec2(1325., 808.));
+        let mut battle = Battle::siege(Side::Hive);
+        battle.hive.as_mut().unwrap().grant_brood(1);
+        let mut ui = Interface::default();
+        ui.hive_chamber = Some(Chamber::Tunnels);
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(vp),
+                    events,
+                    ..Default::default()
+                },
+                |view| {
+                    chamber_panel(view.ctx(), vp, &mut battle, &mut ui, Chamber::Tunnels);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let label_pos = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && text.galley.text() == label
+                {
+                    let rect = text.visual_bounding_rect();
+                    return clipped
+                        .clip_rect
+                        .intersect(vp)
+                        .contains_rect(rect)
+                        .then_some(rect.center());
+                }
+                None
+            })
+        };
+
+        frame(vec![]);
+        let reserve = label_pos(&frame(vec![]), "Reserve").unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos: reserve,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(reserve), click(true)]);
+        frame(vec![click(false)]);
+        let output = frame(vec![]);
+        let ant = label_pos(&output, Kind::WoodAnt.brood().name).unwrap();
+        let mite = label_pos(&output, Kind::DustMite.brood().name).unwrap();
+        let beetle = label_pos(&output, Kind::StagBeetle.brood().name).unwrap();
+        assert!(ant.y < mite.y && mite.y < beetle.y);
+        assert!(label_pos(&output, Kind::CrownTarantula.brood().name).is_none());
+        let army = label_pos(&output, "Army deployment").unwrap();
+        let orders = label_pos(&output, "Reserve orders").unwrap();
+        assert!(orders.x > army.x);
+
+        frame(vec![Event::PointerMoved(mite)]);
+        for phase in [
+            egui::TouchPhase::Start,
+            egui::TouchPhase::Move,
+            egui::TouchPhase::End,
+        ] {
+            frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -2400.),
+                phase,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        let output = frame(vec![]);
+        assert!(label_pos(&output, Kind::WoodAnt.brood().name).is_none());
+        assert!(label_pos(&output, Kind::CrownTarantula.brood().name).is_some());
+        assert_eq!(label_pos(&output, "Reserve orders"), Some(orders));
+        assert_eq!(label_pos(&output, "Army deployment"), Some(army));
+    }
+
+    #[test]
+    fn queen_panel_shows_worker_roles_and_next_day_income() {
+        for size in [vec2(1325., 808.), vec2(390., 740.)] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| {
+                style.interaction.tooltip_delay = 0.;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            let vp = Rect::from_min_size(Pos2::ZERO, size);
+            let mut battle = Battle::siege(Side::Hive);
+            let mut ui = Interface::default();
+            let portraits = WorkerRole::ALL.map(|role| egui::TextureId::User(50 + role as u64));
+            ui.hive_worker_portraits = portraits.map(Some);
+            let mut frame = |chamber, events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        events,
+                        ..Default::default()
+                    },
                     |view| {
-                        chamber_panel(view.ctx(), vp, &mut battle, &mut ui, Chamber::Workers);
+                        chamber_panel(view.ctx(), vp, &mut battle, &mut ui, chamber);
                     },
                 );
                 output.textures_delta.clear();
                 let hive = battle.hive.as_ref().unwrap();
                 (
                     output.shapes,
-                    hive.assigned(WorkerRole::Evolution),
-                    hive.research_income(),
+                    hive.assigned(WorkerRole::Essence),
+                    hive.income()[2],
+                    hive.assigned(WorkerRole::Queen),
                 )
             };
-            let button = |label: &str, role: WorkerRole, shapes: &[egui::epaint::ClippedShape]| {
+            let button = |label: &str, row: usize, shapes: &[egui::epaint::ClippedShape]| {
                 let buttons: Vec<_> = shapes
                     .iter()
                     .filter_map(|clipped| match &clipped.shape {
@@ -843,44 +1148,153 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                assert_eq!(buttons.len(), 4, "{label} at {size:?}");
-                buttons[role as usize]
+                assert_eq!(
+                    buttons.len(),
+                    WorkerRole::SPECIALISTS.len(),
+                    "{label} at {size:?}"
+                );
+                buttons[row]
             };
-            let click = |pos, pressed| Event::PointerButton {
+            let click = |pos, pressed, modifiers| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: Modifiers::NONE,
+                modifiers,
             };
+            frame(Chamber::Scavenger, vec![]);
+            let (shapes, ..) = frame(Chamber::Scavenger, vec![]);
+            let labels: Vec<_> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&Chamber::Scavenger.name()));
+            assert!(labels.contains(&crate::hive::ScavengeRoute::RootHollows.name()));
+            if size.x > 800. {
+                for route in crate::hive::ScavengeRoute::ALL {
+                    assert!(labels.contains(&route.name()));
+                }
+            }
+
+            let mut frame = |events| frame(Chamber::Queen, events);
             frame(vec![]);
-            let (shapes, workers, income) = frame(vec![]);
-            assert_eq!((workers, income), (2, 4));
+            let (shapes, workers, income, attendants) = frame(vec![]);
+            assert_eq!((workers, income, attendants), (1, 2, 1));
+            let labels: Vec<_> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            let titles = [
+                Chamber::Queen.name(),
+                "Forage Biomass",
+                "Forage Resin",
+                "Forage Essence",
+                "Sample the pools",
+                "Attend the queen",
+            ];
+            assert!(
+                labels
+                    .iter()
+                    .copied()
+                    .filter(|label| titles.contains(label))
+                    .eq(titles),
+                "Unexpected role order at {size:?}"
+            );
+            assert!(
+                !labels.iter().any(|label| {
+                    label.contains("unassigned") || label.starts_with("Grow nest")
+                })
+            );
             for portrait in portraits {
                 assert!(shapes.iter().any(|clipped| {
                     matches!(&clipped.shape, egui::Shape::Rect(rect)
                         if rect.fill_texture_id() == portrait && clipped.clip_rect.contains_rect(rect.rect))
                 }), "Missing portrait {portrait:?} at {size:?}");
             }
-            let release = button("−", WorkerRole::Biomass, &shapes);
-            frame(vec![Event::PointerMoved(release), click(release, true)]);
-            frame(vec![click(release, false)]);
-            let (shapes, _, _) = frame(vec![]);
-            let assign = button("+", WorkerRole::Evolution, &shapes);
-            frame(vec![Event::PointerMoved(assign), click(assign, true)]);
-            let (_, workers, income) = frame(vec![click(assign, false)]);
-            assert_eq!((workers, income), (3, 6), "{size:?}");
+            for (value, index, tooltip) in [
+                ("+30", 0, "+30 Biomass next day"),
+                ("+12", 0, "+12 Resin next day"),
+                ("+1", 0, "+1 worker next day"),
+                ("+2", 0, "+2 Essence next day"),
+                ("+2", 1, "+2 Evolution Points next day"),
+            ] {
+                let position = shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == value => {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .nth(index)
+                    .unwrap();
+                frame(vec![Event::PointerMoved(position)]);
+                let (hovered, ..) = frame(vec![]);
+                assert!(
+                    hovered.iter().any(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == tooltip)
+                    }),
+                    "Missing {tooltip:?} at {size:?}"
+                );
+                frame(vec![Event::PointerGone]);
+                frame(vec![]);
+            }
+            let assign = button("+", 2, &shapes);
+            frame(vec![
+                Event::PointerMoved(assign),
+                click(assign, true, Modifiers::NONE),
+            ]);
+            let (_, workers, income, attendants) =
+                frame(vec![click(assign, false, Modifiers::NONE)]);
+            assert_eq!((workers, income, attendants), (2, 4, 0), "{size:?}");
+
+            let release = button("−", 0, &shapes);
+            frame(vec![
+                Event::PointerMoved(release),
+                click(release, true, Modifiers::NONE),
+            ]);
+            let (_, _, _, attendants) = frame(vec![click(release, false, Modifiers::NONE)]);
+            assert_eq!(attendants, 1, "{size:?}");
+            let (shapes, ..) = frame(vec![]);
+            assert!(shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "+20")
+            }));
+
+            frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+            let mut shift_click = |pos| {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    click(pos, true, Modifiers::SHIFT),
+                ]);
+                frame(vec![click(pos, false, Modifiers::SHIFT)])
+            };
+            shift_click(release);
+            shift_click(button("−", 1, &shapes));
+            let (_, workers, _, attendants) = shift_click(assign);
+            assert_eq!((workers, attendants), (7, 0), "{size:?}");
+            let release_essence = button("−", 2, &shapes);
+            let (_, workers, _, attendants) = shift_click(release_essence);
+            assert_eq!((workers, attendants), (2, 5), "{size:?}");
+            let (_, workers, _, attendants) = shift_click(release_essence);
+            assert_eq!((workers, attendants), (0, 7), "{size:?}");
         }
     }
 
     #[test]
-    fn evolution_card_researches_a_project_at_desktop_and_phone_sizes() {
-        for size in [vec2(1325., 808.), vec2(390., 740.)] {
+    fn evolution_chamber_scrolls_sideways_and_researches_at_desktop_and_phone_sizes() {
+        for size in [vec2(1325., 808.), vec2(390., 740.), vec2(320., 280.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
+            battle.hive.as_mut().unwrap().resources[2] = 31;
             let mut ui = Interface::default();
             ui.hive_chamber = Some(Chamber::Evolution);
-            let project = Evolution::ScavengerCastes;
+            let project = Evolution::EggStudies;
             let art = egui::TextureId::User(50);
             ui.evolution_textures[project as usize] =
                 Some(egui::load::SizedTexture::new(art, [320., 320.]));
@@ -899,7 +1313,8 @@ mod tests {
                 (
                     output,
                     hive.researched(project),
-                    (hive.resources, hive.research_points),
+                    hive.resources,
+                    hive.evolution_points(),
                 )
             };
             let position = |output: &egui::FullOutput, label: &str| {
@@ -924,12 +1339,71 @@ mod tests {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
+            let wheel = |delta| {
+                [egui::TouchPhase::Start, egui::TouchPhase::Move]
+                    .into_iter()
+                    .map(|phase| Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0., delta),
+                        phase,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .collect()
+            };
+            let check_panel_width = || {
+                let panel = ctx
+                    .memory(|memory| memory.area_rect(Id::new("hive-chamber-panel")))
+                    .unwrap();
+                let expected = if mobile::compact(vp) {
+                    vp.width() - 24.
+                } else {
+                    BUILDING_PANEL_WIDTH
+                };
+                assert!((panel.width() - expected).abs() <= 2., "{panel:?}");
+            };
             frame(vec![]);
-            let (output, _, _) = frame(vec![]);
-            let tab = position(&output, "Colony");
+            let (output, _, _, _) = frame(vec![]);
+            check_panel_width();
+            let first_card = position(&output, "Swarm Brood");
+            let readouts = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(move |clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let rect = text.visual_bounding_rect();
+                            (rect.bottom() < first_card.y).then_some(rect.center())
+                        }
+                        _ => None,
+                    })
+            };
+            assert!(readouts("31").any(|essence| {
+                readouts("8")
+                    .any(|points| points.x < essence.x && (points.y - essence.y).abs() < 1.)
+            }));
+            for label in ["Colony", "Swarm Brood", "Winged Brood", "Chitin Brood"] {
+                position(&output, label);
+            }
+            frame(vec![Event::PointerMoved(first_card)]);
+            frame(wheel(-1600.));
+            let (scrolled, _, _, _) = frame(vec![]);
+            let last_card = position(&scrolled, "Relentless Swarm");
+            assert!((first_card.y - last_card.y).abs() < 3.);
+            frame(wheel(1600.));
+            let (output, _, _, _) = frame(vec![]);
+            assert_eq!(position(&output, "Swarm Brood"), first_card);
+            assert!(!output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(text) if matches!(
+                    text.galley.text(),
+                    "Swarm" | "Air" | "Armor" | "Evolution workers" | "Sample the pools" | "−" | "+"
+                )
+            )));
+            let tab = position(&output, "Utility");
             frame(vec![Event::PointerMoved(tab), button(tab, true)]);
             frame(vec![button(tab, false)]);
-            let (output, researched, (balances, points)) = frame(vec![]);
+            let (output, researched, balances, points) = frame(vec![]);
+            check_panel_width();
             assert!(!researched);
             assert!(
                 output.shapes.iter().any(|clipped| matches!(
@@ -940,25 +1414,43 @@ mod tests {
             let card = position(&output, project.spec().name);
             for attempt in 0..2 {
                 frame(vec![Event::PointerMoved(card), button(card, true)]);
-                let (_, researched, (remaining, points_left)) = frame(vec![button(card, false)]);
+                let (_, researched, remaining, remaining_points) = frame(vec![button(card, false)]);
                 assert!(researched, "attempt {attempt} at {size:?}");
+                assert_eq!(remaining_points, points - project.spec().points);
                 assert_eq!(
                     remaining,
-                    [balances[0], balances[1] - project.spec().resin, balances[2]],
+                    [
+                        balances[0],
+                        balances[1],
+                        balances[2] - project.spec().essence
+                    ],
                 );
-                assert_eq!(points_left, points - project.spec().points);
             }
+            frame(wheel(-1600.));
+            let (scrolled, _, _, _) = frame(vec![]);
+            position(&scrolled, "Hatchery Tunnels");
+
+            assert!(!scrolled.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Assault")
+            }));
         }
     }
 
     #[test]
-    fn hatchery_controls_update_the_night_forecast_and_monster_level() {
-        for size in [vec2(1000., 800.), vec2(390., 740.)] {
+    fn hatchery_filters_the_roster_and_updates_counts_resources_and_breeding_capacity() {
+        for size in [
+            vec2(1360., 850.),
+            vec2(1000., 800.),
+            vec2(390., 740.),
+            vec2(320., 660.),
+        ] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
             let mut ui = Interface::default();
             ui.hive_chamber = Some(Chamber::Hatchery);
+            let portrait = egui::TextureId::User(1);
+            ui.brood_texture = Some(portrait);
             let mut frame = |events| {
                 let mut output = ctx.run_ui(
                     RawInput {
@@ -974,11 +1466,16 @@ mod tests {
                 let hive = battle.hive.as_ref().unwrap();
                 (
                     output,
-                    hive.planned_brood(),
-                    hive.mutation_level(Kind::WoodAnt),
+                    (hive.army_size(), hive.resources, hive.breeding_remaining()),
+                    Approach::ALL.map(|approach| {
+                        hive.army_at(Hatch {
+                            kind: Kind::WoodAnt,
+                            approach,
+                        })
+                    }),
                 )
             };
-            let position = |output: &egui::FullOutput, label: &str| {
+            let bounds = |output: &egui::FullOutput, label: &str, area: Rect| {
                 output
                     .shapes
                     .iter()
@@ -987,13 +1484,36 @@ mod tests {
                             let rect = text.visual_bounding_rect();
                             clipped
                                 .clip_rect
-                                .intersect(vp)
+                                .intersect(area)
                                 .contains_rect(rect)
-                                .then_some(rect.center())
+                                .then_some(rect)
                         }
                         _ => None,
                     })
-                    .unwrap_or_else(|| panic!("{label} is clipped at {size:?}"))
+            };
+            let find = |output: &egui::FullOutput, label: &str| {
+                bounds(output, label, vp).map(|rect| rect.center())
+            };
+            let position = |output: &egui::FullOutput, label: &str| {
+                find(output, label).unwrap_or_else(|| panic!("{label} is clipped at {size:?}"))
+            };
+            let portrait_count = |output: &egui::FullOutput, label: &str| {
+                let portrait_rect = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill_texture_id() == portrait
+                                && rect.rect.width() >= 72.
+                                && clipped.clip_rect.contains_rect(rect.rect) =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("Missing brood portrait");
+                let bottom_right = Rect::from_min_max(portrait_rect.center(), portrait_rect.max);
+                bounds(output, label, bottom_right)
             };
             let click = |pos, pressed| Event::PointerButton {
                 pos,
@@ -1001,24 +1521,183 @@ mod tests {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
+            let shift_click = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::SHIFT,
+            };
 
             frame(vec![]);
-            let (output, _, _) = frame(vec![]);
-            position(&output, "Night 1  ·  0 hatching");
+            let (output, initial, _) = frame(vec![]);
+            let [biomass, resin, essence] = initial.1;
+            let capacity = initial.2;
+            for label in [
+                "Unlocked",
+                "Swarm",
+                "Air",
+                "Armor",
+                "Bark ripper",
+                "Silt widow",
+                "Statistics",
+                "Costs",
+                "51",
+                "8",
+                "2%",
+                "11.0",
+                "SIZE",
+                "THREAT",
+                "COUNTER",
+                "Ranged attacks can hit it before it closes in.",
+            ] {
+                position(&output, label);
+            }
+            let grit_visible = find(&output, "Grit gnawer").is_some();
+            position(&output, Kind::WoodAnt.brood().description);
+            for label in [
+                "Purchase approach",
+                "Buy",
+                "Undo",
+                "Undo today's purchases",
+                "Level 1",
+                "12 per hatch",
+                "CROSSING",
+                "Unlocked only",
+                "Army total 0",
+                "In army",
+            ] {
+                assert!(find(&output, label).is_none());
+            }
+            assert!(portrait_count(&output, "0").is_none());
+            let header_capacity = position(&output, &capacity.to_string());
+            let swarm = position(&output, "Swarm");
+            let unlocked = position(&output, "Unlocked");
+            assert!(unlocked.x < swarm.x && (unlocked.y - swarm.y).abs() < 5.);
+            let armor = position(&output, "Armor");
+            assert!(header_capacity.x > armor.x);
+            assert_eq!(header_capacity.y > armor.y + 5., size.x < 550.);
             let plus = position(&output, "+");
-            frame(vec![Event::PointerMoved(plus), click(plus, true)]);
-            assert_eq!(frame(vec![click(plus, false)]).1, 1);
+            assert!(plus.x > position(&output, "Bark ripper").x);
+            if size.x >= 1000. {
+                let description = bounds(&output, Kind::WoodAnt.brood().description, vp).unwrap();
+                let size_note = position(&output, "SIZE");
+                let statistics = position(&output, "Statistics");
+                let health = position(&output, "51");
+                let costs = position(&output, "Costs");
+                let cost = position(&output, "3");
+                assert!(description.height() > 30.);
+                assert!(description.right() < size_note.x && size_note.y < description.bottom());
+                assert!(size_note.x < statistics.x && statistics.x < plus.x);
+                assert!(statistics.y < health.y && health.y < costs.y && costs.y < cost.y);
+                assert!((cost.x - health.x).abs() < 8.);
+            }
+            for i in 1..=2 {
+                frame(vec![Event::PointerMoved(plus), click(plus, true)]);
+                let (_, state, tunnels) = frame(vec![click(plus, false)]);
+                assert_eq!(
+                    state,
+                    (i as usize, [biomass - 3 * i, resin, essence], capacity - i)
+                );
+                assert_eq!(tunnels, [1, (i - 1) as usize, 0, 0]);
+            }
             let (output, _, _) = frame(vec![]);
-            position(&output, "Night 1  ·  1 hatching");
-            let upgrade = position(&output, "Upgrade to 2 · 5 Essence");
-            frame(vec![Event::PointerMoved(upgrade), click(upgrade, true)]);
-            assert_eq!(frame(vec![click(upgrade, false)]).2, 2);
+            assert!(portrait_count(&output, "2").is_some());
+            assert!(find(&output, "Army total 2").is_none());
+            let remaining = position(&output, &(capacity - 2).to_string());
+            assert!(remaining.distance(header_capacity) < 5.);
+            let minus = position(&output, "−");
+            let quantity = Rect::from_min_max(minus - vec2(0., 10.), plus + vec2(0., 10.));
+            assert!(bounds(&output, "2", quantity).is_some());
+            frame(vec![Event::PointerMoved(minus), click(minus, true)]);
+            let (_, state, tunnels) = frame(vec![click(minus, false)]);
+            assert_eq!(state, (1, [biomass - 3, resin, essence], capacity - 1));
+            assert_eq!(tunnels, [1, 0, 0, 0]);
+            assert!(portrait_count(&frame(vec![]).0, "1").is_some());
+
+            frame(vec![
+                Event::ModifiersChanged(Modifiers::SHIFT),
+                Event::PointerMoved(plus),
+                shift_click(plus, true),
+            ]);
+            let (_, shifted, tunnels) = frame(vec![shift_click(plus, false)]);
+            assert_eq!(shifted, (6, [biomass - 18, resin, essence], capacity - 6));
+            assert_eq!(tunnels, [2, 2, 1, 1]);
+            frame(vec![Event::PointerMoved(minus), shift_click(minus, true)]);
+            let (_, shifted, tunnels) = frame(vec![shift_click(minus, false)]);
+            assert_eq!(shifted, state);
+            assert_eq!(tunnels, [1, 0, 0, 0]);
+            frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+
+            if !grit_visible {
+                frame(vec![Event::PointerMoved(plus)]);
+                for phase in [
+                    egui::TouchPhase::Start,
+                    egui::TouchPhase::Move,
+                    egui::TouchPhase::End,
+                ] {
+                    frame(vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0., -220.),
+                        phase,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+                position(&frame(vec![]).0, "Grit gnawer");
+            }
+
+            let (output, _, _) = frame(vec![]);
+            let swarm = position(&output, "Swarm");
+            frame(vec![Event::PointerMoved(swarm), click(swarm, true)]);
+            let (filtered, _, _) = frame(vec![click(swarm, false)]);
+            assert!(find(&filtered, "Bark ripper").is_none());
+            position(&filtered, "Gallowhorn");
+            position(&filtered, "Cinder lance");
+            if size.x >= 1000. {
+                position(&filtered, Kind::FireWasp.brood().description);
+                assert!(find(&filtered, "ABILITY").is_none());
+            }
+            let air = position(&filtered, "Air");
+            frame(vec![Event::PointerMoved(air), click(air, true)]);
+            let (armor_only, _, _) = frame(vec![click(air, false)]);
+            assert!(find(&armor_only, "Cinder lance").is_none());
+            let needed = Evolution::ChitinBrood.spec().name;
+            position(&armor_only, &format!("Requires {needed}"));
+            let locked_plus = position(&armor_only, "+");
+            frame(vec![
+                Event::PointerMoved(locked_plus),
+                click(locked_plus, true),
+            ]);
+            assert_eq!(frame(vec![click(locked_plus, false)]).1, state);
+
+            frame(vec![Event::PointerMoved(unlocked), click(unlocked, true)]);
+            let (filtered, _, _) = frame(vec![click(unlocked, false)]);
+            assert!(find(&filtered, "Gallowhorn").is_none());
+            position(&filtered, "No unlocked brood in the selected types");
+            assert!(find(&filtered, "Army total 1").is_none());
+
+            frame(vec![Event::PointerMoved(swarm), click(swarm, true)]);
+            let (filtered, _, _) = frame(vec![click(swarm, false)]);
+            position(&filtered, "Bark ripper");
+            assert!(find(&filtered, "Gallowhorn").is_none());
+            assert!(portrait_count(&filtered, "1").is_some());
+
+            let minus = position(&filtered, "−");
+            frame(vec![Event::PointerMoved(minus), click(minus, true)]);
+            let (_, state, _) = frame(vec![click(minus, false)]);
+            assert_eq!(state, initial);
+            let (output, _, _) = frame(vec![]);
+            assert!(portrait_count(&output, "1").is_none());
+            assert!(portrait_count(&output, "0").is_none());
         }
     }
 
     #[test]
     fn chambers_highlight_and_open_building_sized_panels_that_dismiss_on_outside_click() {
-        for size in [vec2(1325., 808.), vec2(390., 740.)] {
+        for (size, scale) in [
+            (vec2(1360., 850.), 1.),
+            (vec2(2040., 1275.), 1.5),
+            (vec2(390., 740.), 1.),
+        ] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let texture = egui::TextureId::User(1);
@@ -1046,7 +1725,8 @@ mod tests {
                             if Chamber::ALL
                                 .iter()
                                 .any(|chamber| text.galley.text() == chamber.name())
-                                && text.galley.job.sections[0].format.font_id.size == 13. =>
+                                && text.galley.job.sections[0].format.font_id.size
+                                    == 13. * scale =>
                         {
                             assert!(clipped.clip_rect.contains_rect(text.visual_bounding_rect()));
                             assert!(output.shapes[..index].iter().any(|shape| matches!(
@@ -1090,15 +1770,19 @@ mod tests {
                 frame(vec![click(pos, true)]);
                 assert_eq!(frame(vec![click(pos, false)]).2, Some(chamber));
                 frame(vec![]);
-                let panel = ctx.memory(|memory| memory.area_rect(panel_id)).unwrap();
+                let transform = ctx
+                    .layer_transform_to_global(egui::LayerId::new(egui::Order::Middle, panel_id))
+                    .unwrap_or_default();
+                let panel = transform * ctx.memory(|memory| memory.area_rect(panel_id)).unwrap();
                 let expected = if mobile::compact(vp) {
                     size - vec2(24., 32.)
                 } else {
-                    vec2(BUILDING_PANEL_WIDTH, 600.)
+                    vec2(BUILDING_PANEL_WIDTH, 600.) * scale
                 };
+                assert!(panel.center().distance(vp.center()) <= 1.);
                 assert!(
                     (panel.size() - expected).abs().max_elem() <= 2.,
-                    "{panel:?}"
+                    "{chamber:?} at {size:?}: {panel:?}"
                 );
                 let inside = panel.right_bottom() - vec2(40., 25.);
                 frame(vec![Event::PointerMoved(inside), click(inside, true)]);

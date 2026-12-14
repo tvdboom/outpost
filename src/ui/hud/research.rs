@@ -1,7 +1,7 @@
 use crate::combat::orders::FortOrder;
 use bevy_egui::egui::{
     self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    load::SizedTexture, pos2, vec2,
+    emath::GuiRounding, load::SizedTexture, pos2, vec2,
 };
 
 use super::{Glyph, PurchaseBlocker, currency_amount, inspector_tabs};
@@ -21,6 +21,8 @@ const MIN_CARD_HEIGHT: f32 = 64.;
 const COLUMN_GAP: f32 = 24.;
 const ROW_GAP: f32 = 6.;
 const COST_GAP: f32 = 10.;
+const WEAPONS_COLUMNS: usize = 5;
+const WEAPONS_ROWS: usize = 5;
 pub(crate) type Node<T> = (T, usize, usize);
 
 const WEAPONS: &[Node<Research>] = &[
@@ -38,10 +40,9 @@ const WEAPONS: &[Node<Research>] = &[
     (TurretBlueprints, 4, 2),
     (Rangefinders, 0, 3),
     (SurveyOptics, 1, 3),
-    (SustainedBarrage, 2, 3),
+    (FieldEmplacements, 2, 3),
     (AreaDenial, 1, 4),
     (FlamethrowerBlueprints, 2, 4),
-    (FieldEmplacements, 3, 4),
 ];
 
 const UTILITY: &[Node<Research>] = &[
@@ -51,26 +52,19 @@ const UTILITY: &[Node<Research>] = &[
     (CommunityOutreach, 0, 1),
     (RadioNetwork, 1, 1),
     (BroadcastAntenna, 2, 1),
-    (SearchlightDesign, 0, 2),
-    (EfficientBallasts, 1, 2),
-    (WorkshopMethods, 0, 3),
-    (AmmunitionWorks, 1, 3),
-    (FuelRecovery, 1, 4),
-    (TrapCapacity, 2, 4),
-    (SalvageSorting, 1, 5),
-    (MetalBarriers, 2, 5),
+    (WorkshopMethods, 0, 2),
+    (AmmunitionWorks, 1, 2),
+    (FuelRecovery, 1, 3),
+    (SalvageSorting, 1, 4),
+    (SearchlightDesign, 2, 2),
+    (TrapCapacity, 2, 3),
+    (MetalBarriers, 2, 4),
+    (GuardTowers, 3, 2),
+    (ExpandedTrapCapacity, 3, 3),
+    (StoneBarriers, 3, 4),
 ];
 
-#[derive(Clone, Copy)]
-enum Branch {
-    Weapons,
-    Utility,
-}
-
-const BRANCHES: [(&str, &[Node<Research>], Branch); 2] = [
-    ("Weapons", WEAPONS, Branch::Weapons),
-    ("Utility", UTILITY, Branch::Utility),
-];
+const BRANCHES: [(&str, &[Node<Research>]); 2] = [("Weapons", WEAPONS), ("Utility", UTILITY)];
 
 pub(super) fn draw(
     view: &mut egui::Ui,
@@ -80,7 +74,7 @@ pub(super) fn draw(
     let tab = inspector_tabs(
         view,
         "research-branch",
-        &BRANCHES.map(|(title, _, _)| title),
+        &BRANCHES.map(|(title, _)| title),
         RESEARCH_ACCENT,
         &[
             (
@@ -91,9 +85,9 @@ pub(super) fn draw(
             (Glyph::Scrap, battle.scrap.to_string(), "Available scrap"),
         ],
     );
-    let (_, nodes, branch) = BRANCHES[tab];
+    let (_, nodes) = BRANCHES[tab];
     scroll_tree(view, ("research-tree", tab), nodes, |view, height, size| {
-        tree(view, battle, textures, nodes, branch, height, size);
+        tree(view, battle, textures, nodes, height, size);
     });
 }
 
@@ -105,27 +99,35 @@ pub(crate) fn scroll_tree<T>(
 ) {
     let columns = nodes.iter().map(|&(_, column, _)| column).max().unwrap() + 1;
     let rows = nodes.iter().map(|&(_, _, row)| row).max().unwrap() + 1;
-    let width = CARD_WIDTH + (columns - 1) as f32 * (CARD_WIDTH + COLUMN_GAP);
-    let gaps = (rows - 1) as f32 * ROW_GAP;
-    let min_height = rows as f32 * MIN_CARD_HEIGHT + gaps;
-
     let style = egui::style::ScrollStyle::solid();
     let bar_size = style.allocated_width();
-    let available_width = view.available_width();
     let visible_height = view.available_height().max(40.);
-    // A solid scrollbar reduces the space available on the other axis.
-    let scroll_y = min_height > visible_height
-        || (width > available_width && min_height + bar_size > visible_height);
-    let available_width = available_width - if scroll_y { bar_size } else { 0. };
-    let scroll_x = width > available_width;
-    let available_height = visible_height - if scroll_x { bar_size } else { 0. };
-    let card_height = ((available_height - gaps) / rows as f32).max(MIN_CARD_HEIGHT);
-    let canvas_size = vec2(width, rows as f32 * card_height + gaps);
+    let viewport = vec2(view.available_width(), visible_height);
+    let scrollbars = |minimum: egui::Vec2| {
+        // A solid scrollbar reduces the space available on the other axis.
+        let overflow_x = minimum.x > viewport.x;
+        let overflow_y = minimum.y > viewport.y;
+        [
+            overflow_x || (overflow_y && minimum.x + bar_size > viewport.x),
+            overflow_y || (overflow_x && minimum.y + bar_size > viewport.y),
+        ]
+    };
+    // Size every card as it appears in Weapons, even in shorter or narrower trees.
+    let weapons_size = tree_size(WEAPONS_COLUMNS, WEAPONS_ROWS, MIN_CARD_HEIGHT);
+    let height_for_cards = visible_height
+        - if scrollbars(weapons_size)[0] {
+            bar_size
+        } else {
+            0.
+        };
+    let row_gaps = (WEAPONS_ROWS - 1) as f32 * ROW_GAP;
+    let card_height = ((height_for_cards - row_gaps) / WEAPONS_ROWS as f32).max(MIN_CARD_HEIGHT);
+    let canvas_size = tree_size(columns, rows, card_height);
 
     let tree_style = view.style_mut();
     tree_style.spacing.scroll = style;
     tree_style.always_scroll_the_only_direction = true;
-    let output = egui::ScrollArea::new([scroll_x, scroll_y])
+    let output = egui::ScrollArea::new(scrollbars(canvas_size))
         .id_salt(id)
         .wheel_scroll_multiplier(vec2(1.35, 1.35))
         .max_height(visible_height)
@@ -134,12 +136,50 @@ pub(crate) fn scroll_tree<T>(
     scrollbar_cursor(view, output);
 }
 
+pub(crate) fn scroll_horizontal_tree<T>(
+    view: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    nodes: &[Node<T>],
+    contents: impl FnOnce(&mut egui::Ui, f32, egui::Vec2),
+) {
+    let columns = nodes.iter().map(|&(_, column, _)| column).max().unwrap() + 1;
+    let rows = nodes.iter().map(|&(_, _, row)| row).max().unwrap() + 1;
+    let style = egui::style::ScrollStyle::solid();
+    let viewport_height = view.available_height();
+    let scrollbar_height = if tree_size(columns, rows, 0.).x > view.available_width() {
+        style.allocated_width()
+    } else {
+        0.
+    };
+    let row_gaps = (rows - 1) as f32 * ROW_GAP;
+    let card_height = ((viewport_height - scrollbar_height - row_gaps) / rows as f32).max(1.);
+
+    let tree_style = view.style_mut();
+    tree_style.spacing.scroll = style;
+    tree_style.always_scroll_the_only_direction = true;
+    let output = egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .wheel_scroll_multiplier(vec2(1.35, 1.))
+        .max_height(viewport_height)
+        .auto_shrink([false, false])
+        .show(view, |view| {
+            contents(view, card_height, tree_size(columns, rows, card_height));
+        });
+    scrollbar_cursor(view, output);
+}
+
+fn tree_size(columns: usize, rows: usize, card_height: f32) -> egui::Vec2 {
+    vec2(
+        columns as f32 * CARD_WIDTH + (columns - 1) as f32 * COLUMN_GAP,
+        rows as f32 * card_height + (rows - 1) as f32 * ROW_GAP,
+    )
+}
+
 fn tree(
     view: &mut egui::Ui,
     battle: &mut Battle,
     textures: &[Option<SizedTexture>; Research::ALL.len()],
     nodes: &[Node<Research>],
-    branch: Branch,
     card_height: f32,
     canvas_size: egui::Vec2,
 ) {
@@ -164,7 +204,6 @@ fn tree(
             project,
             textures[project as usize],
             bounds(column, row),
-            branch,
         );
     }
 }
@@ -197,7 +236,6 @@ fn card(
     project: Research,
     texture: Option<SizedTexture>,
     rect: Rect,
-    branch: Branch,
 ) {
     let spec = project.spec();
     let blocker = battle.research_blocker(project);
@@ -276,12 +314,19 @@ fn card(
             name: spec.name,
             effect: spec.effect,
             texture,
-            fit_art: matches!(project, BroadcastAntenna | MetalBarriers),
-            utility: matches!(branch, Branch::Utility),
+            fit_art: matches!(
+                project,
+                BroadcastAntenna
+                    | MetalBarriers
+                    | GuardTowers
+                    | ExpandedTrapCapacity
+                    | StoneBarriers
+            ),
+            fit_effect: false,
             complete: completed,
             locked,
             status: status.as_ref(),
-            costs: [
+            costs: &[
                 (Glyph::Research, spec.points, battle.research_points),
                 (Glyph::Scrap, spec.scrap, battle.scrap),
             ],
@@ -294,14 +339,18 @@ pub(crate) struct TechnologyCard<'a> {
     pub effect: &'a str,
     pub texture: Option<SizedTexture>,
     pub fit_art: bool,
-    pub utility: bool,
+    pub fit_effect: bool,
     pub complete: bool,
     pub locked: bool,
     pub status: Option<&'a PurchaseBlocker>,
-    pub costs: [(Glyph, u32, u32); 2],
+    pub costs: &'a [(Glyph, u32, u32)],
 }
 
-pub(crate) fn technology_card(view: &egui::Ui, response: &egui::Response, card: TechnologyCard) {
+pub(crate) fn technology_card(
+    view: &egui::Ui,
+    response: &egui::Response,
+    card: TechnologyCard,
+) -> bool {
     let rect = response.rect;
     let (fill, edge, title_color) = if card.complete {
         (Color32::from_rgb(43, 61, 43), COMPLETE, COMPLETE)
@@ -331,15 +380,8 @@ pub(crate) fn technology_card(view: &egui::Ui, response: &egui::Response, card: 
         illustration(view, texture, art, card.locked);
     }
 
-    let costs_below = card.utility && rect.height() >= 80.;
-    let right = pos2(
-        rect.right() - 8.,
-        if costs_below {
-            rect.bottom() - 13.
-        } else {
-            rect.top() + 15.
-        },
-    );
+    let heading_height = rect.height().min(30.);
+    let right = pos2(rect.right() - 8., rect.top() + heading_height * 0.5);
     let cost_color = |has_enough| {
         if card.complete {
             COMPLETE
@@ -352,21 +394,20 @@ pub(crate) fn technology_card(view: &egui::Ui, response: &egui::Response, card: 
         }
     };
     let mut cost_left = right.x + COST_GAP;
-    for (glyph, cost, balance) in card.costs.into_iter().rev() {
+    for &(glyph, cost, balance) in card.costs.iter().rev() {
         cost_left = currency_amount(
             painter,
             pos2(cost_left - COST_GAP, right.y),
             glyph,
             cost,
             cost_color(balance >= cost),
-            11.5,
+            11.5_f32.min(heading_height * 0.65),
         );
     }
 
-    let left = pos2(art.right() + 8., rect.top() + 6.);
-    let title_right = if costs_below { right.x } else { cost_left - 7. };
-    let title_width = title_right - left.x;
-    let title_font = 16.;
+    let left = pos2(art.right() + 8., rect.top() + heading_height * 0.2);
+    let title_width = cost_left - 7. - left.x;
+    let title_font = 16_f32.min(heading_height * 0.7);
     let title = painter.layout_no_wrap(
         card.name.into(),
         FontId::proportional(title_font),
@@ -381,17 +422,27 @@ pub(crate) fn technology_card(view: &egui::Ui, response: &egui::Response, card: 
     } else {
         title
     };
-    let effect_offset = (rect.height() * 0.38).clamp(28., 39.);
-    let effect_offset = effect_offset + if card.utility { 3. } else { 0. };
+    let effect_offset = (rect.height() * 0.38).clamp(if card.fit_effect { 23. } else { 28. }, 39.);
     let effect_top = pos2(left.x, rect.top() + effect_offset);
     painter.galley(left, title, title_color);
-    let effect = painter.layout(
+    let effect_font = FontId::proportional(11.5);
+    let mut effect = egui::text::LayoutJob::simple(
         card.effect.into(),
-        FontId::proportional(11.5),
+        effect_font.clone(),
         MUTED,
         right.x - left.x,
     );
-    painter.galley(effect_top, effect, MUTED);
+    if card.fit_effect {
+        let line_height = view.fonts_mut(|fonts| fonts.row_height(&effect_font));
+        effect.wrap.max_rows = ((rect.bottom() - effect_top.y - 3.) / line_height) as usize;
+        if effect.wrap.max_rows == 0 {
+            return true;
+        }
+    }
+    let galley = painter.layout_job(effect);
+    let elided = galley.elided;
+    painter.galley(effect_top, galley, MUTED);
+    elided
 }
 
 pub(crate) fn research_banner(
@@ -409,9 +460,16 @@ pub(crate) fn research_banner(
 }
 
 fn art_well(view: &egui::Ui, rect: Rect) -> Rect {
-    let art = rect
-        .shrink(5.)
-        .with_max_x(rect.left() + rect.height().min(92.) - 5.);
+    let pixels_per_point = view.pixels_per_point();
+    let height = rect.height().round_ui();
+    let padding = (height / 3.).min(5.);
+    // Round the size separately so artwork occupies the same number of pixels in every row.
+    let art = Rect::from_min_size(
+        (rect.min + vec2(padding, padding)).round_to_pixels(pixels_per_point),
+        vec2(height.min(92.) - 2. * padding, height - 2. * padding)
+            .round_to_pixels(pixels_per_point)
+            .max(egui::Vec2::splat(1. / pixels_per_point)),
+    );
     view.painter()
         .rect_filled(art, 3, Color32::from_rgb(18, 24, 22));
     art
@@ -434,10 +492,11 @@ fn illustration(view: &egui::Ui, texture: SizedTexture, art: Rect, locked: bool)
 #[test]
 fn utility_tree_only_shows_scrollbars_for_overflowing_axes() {
     for (size, expected) in [
-        (vec2(1100., 560.), [false, false]),
+        (vec2(1300., 560.), [false, false]),
+        (vec2(1100., 560.), [true, false]),
         (vec2(760., 560.), [true, false]),
-        (vec2(1100., 420.), [false, true]),
-        (vec2(760., 420.), [true, true]),
+        (vec2(1300., 360.), [false, true]),
+        (vec2(760., 360.), [true, true]),
     ] {
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
@@ -464,29 +523,32 @@ fn utility_tree_only_shows_scrollbars_for_overflowing_axes() {
 }
 
 #[test]
-fn hive_cards_match_the_workshop_weapons_cards_in_both_tabs() {
+fn research_and_evolution_match_weapons_card_and_art_sizes() {
     use crate::{
         hive::{Evolution, Hive},
         ui::hive_evolution,
     };
 
     for size in [vec2(1050., 530.), vec2(360., 620.), vec2(700., 415.)] {
-        let card_dimensions = |tab: Option<usize>, title: &str| {
+        let card_dimensions = |evolution: bool, tab: usize, title: &str| {
             let ctx = egui::Context::default();
             let mut battle = Battle::new(true);
             let hive = Hive::default();
+            let texture = Some(SizedTexture::new(egui::TextureId::User(50), [192., 192.]));
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                     ..Default::default()
                 },
                 |view| {
-                    if let Some(tab) = tab {
+                    if evolution {
                         let id = view.make_persistent_id("evolution-branch");
                         view.data_mut(|data| data.insert_temp(id, tab));
-                        hive_evolution::draw(view, &hive, &[None; Evolution::ALL.len()]);
+                        hive_evolution::draw(view, &hive, &[texture; Evolution::SLOTS]);
                     } else {
-                        draw(view, &mut battle, &[None; Research::ALL.len()]);
+                        let id = view.make_persistent_id("research-branch");
+                        view.data_mut(|data| data.insert_temp(id, tab));
+                        draw(view, &mut battle, &[texture; Research::ALL.len()]);
                     }
                 },
             );
@@ -501,7 +563,7 @@ fn hive_cards_match_the_workshop_weapons_cards_in_both_tabs() {
                     _ => None,
                 })
                 .unwrap();
-            output
+            let card = output
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
@@ -509,24 +571,49 @@ fn hive_cards_match_the_workshop_weapons_cards_in_both_tabs() {
                     _ => None,
                 })
                 .min_by(|a, b| a.area().total_cmp(&b.area()))
-                .unwrap()
-                .size()
+                .unwrap();
+            let art = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(art)
+                        if art.fill_texture_id() == egui::TextureId::User(50)
+                            && card.contains_rect(art.rect) =>
+                    {
+                        Some(art.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            [card.size(), art.size()]
         };
-        let human = card_dimensions(None, "Cannon");
-        assert_eq!(card_dimensions(Some(0), "Chitin Brood"), human, "{size:?}");
-        assert_eq!(
-            card_dimensions(Some(1), "Scavenger Castes"),
-            human,
-            "{size:?}"
-        );
+        let weapons = card_dimensions(false, 0, "Cannon");
+        for (evolution, tab, root) in [
+            (false, 1, "Jeep"),
+            (true, 0, "Swarm Brood"),
+            (true, 0, "Winged Brood"),
+            (true, 0, "Chitin Brood"),
+            (true, 1, "Pool Sampling"),
+        ] {
+            for (actual, expected) in card_dimensions(evolution, tab, root)
+                .into_iter()
+                .zip(weapons)
+            {
+                assert!(
+                    (actual - expected).abs().max_elem() < 0.01,
+                    "{root} at {size:?}: {actual:?} vs {expected:?}"
+                );
+            }
+        }
     }
 }
 
 #[test]
 fn the_two_trees_include_every_available_project_and_its_prerequisite() {
-    for (_, nodes, _) in BRANCHES {
+    for (_, nodes) in BRANCHES {
         for (index, &(project, column, row)) in nodes.iter().enumerate() {
             assert!(project.available_in_workshop());
+            assert!(column < WEAPONS_COLUMNS && row < WEAPONS_ROWS);
             assert!(
                 !nodes[..index]
                     .iter()
@@ -537,21 +624,31 @@ fn the_two_trees_include_every_available_project_and_its_prerequisite() {
     let mut illustrations = std::collections::HashSet::new();
     for (index, project) in Research::ALL.into_iter().enumerate() {
         assert_eq!(project as usize, index);
+        let spec = project.spec();
+        assert!(
+            spec.effect.ends_with('.')
+                || (spec.effect.is_empty() && !project.available_in_workshop()),
+            "{}",
+            spec.name
+        );
         let owners = BRANCHES
             .iter()
-            .filter(|(_, nodes, _)| nodes.iter().any(|&(node, _, _)| node == project))
+            .filter(|(_, nodes)| nodes.iter().any(|&(node, _, _)| node == project))
             .collect::<Vec<_>>();
         assert_eq!(
             owners.len(),
             usize::from(project.available_in_workshop()),
             "{}",
-            project.spec().name
+            spec.name
         );
         if !project.available_in_workshop() {
             continue;
         }
-        let image = project.spec().image;
-        assert!(image.starts_with("art/research/"), "{image}");
+        let image = spec.image;
+        assert!(
+            std::path::Path::new("assets").join(image).is_file(),
+            "{image}"
+        );
         assert!(
             illustrations.insert(image),
             "Duplicate illustration {image}"

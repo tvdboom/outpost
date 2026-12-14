@@ -17,7 +17,7 @@ use crate::{
 };
 
 const PORT: u16 = 27471;
-const VERSION: u16 = 10;
+const VERSION: u16 = 32;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(33);
 
@@ -437,7 +437,7 @@ mod tests {
     use super::*;
     use crate::{
         combat::Kind,
-        hive::{Approach, Evolution, Hatch, Order},
+        hive::{Approach, AssaultPhase, Evolution, Hatch, Order, WorkerRole},
     };
     use bevy::ecs::system::RunSystemOnce;
 
@@ -517,22 +517,51 @@ mod tests {
             );
             let mut battle = Battle::siege(host_side);
             battle.lan = true;
+            let hive = battle.hive.as_mut().unwrap();
+            hive.resources[2] = 22;
             host.world_mut().insert_resource(battle);
             until(&mut host, &mut guest, |_, b| {
                 b.get_resource::<Battle>().is_some()
             });
-            let raid = PlayerOrder::Hive(Order::AddBrood(Hatch {
-                kind: Kind::StagBeetle,
-                approach: Approach::North,
-            }));
+            let send_snapshot = |host: &mut App| {
+                let snapshot = encode_snapshot(host.world().resource::<Battle>()).unwrap();
+                let mut ui = host.world_mut().resource_mut::<Interface>();
+                let link = ui.lobby.link.as_mut().unwrap();
+                link.snapshot = Some(snapshot);
+                link.flush().unwrap();
+            };
+            send_snapshot(&mut host);
+            until(&mut host, &mut guest, |_, b| {
+                b.resource::<Battle>().hive.as_ref().unwrap().essence() == 22
+            });
+            let raid = PlayerOrder::Hive(Order::AddBrood(
+                Hatch {
+                    kind: Kind::StagBeetle,
+                    approach: Approach::North,
+                },
+                1,
+            ));
             let order_from = if host_side == Side::Hive {
                 &mut host
             } else {
                 &mut guest
             };
             let mut hive_player = order_from.world_mut().resource_mut::<Battle>();
+            for (role, workers) in [(WorkerRole::Essence, 2), (WorkerRole::Evolution, 0)] {
+                assert!(hive_player.issue(PlayerOrder::Hive(Order::Assign {
+                    chamber: role as usize,
+                    workers,
+                })));
+            }
             assert!(hive_player.issue(PlayerOrder::Hive(Order::Research(Evolution::ChitinBrood))));
             assert!(hive_player.issue(raid));
+            let phase = AssaultPhase::Opening;
+            let hive = hive_player.hive.as_ref().unwrap();
+            let evolution_points = hive.evolution_points();
+            let opening = hive.wave_settings(phase).toggle_approach(Approach::West);
+            assert!(hive_player.issue(PlayerOrder::Hive(Order::DiscoverTactic)));
+            let discovery = hive_player.hive.as_ref().unwrap().latest_tactic().unwrap();
+            assert!(hive_player.issue(PlayerOrder::Hive(Order::ChangeWave(phase, opening))));
             guest
                 .world_mut()
                 .resource_mut::<Battle>()
@@ -544,19 +573,16 @@ mod tests {
                 let hive = a.resource::<Battle>().hive.as_ref().unwrap();
                 hive.ready == [true; 2]
                     && hive.researched(Evolution::ChitinBrood)
-                    && hive.planned_brood() == 1
+                    && hive.army_size() == 1
+                    && hive.wave_settings(phase) == opening
             });
-            let snapshot = {
+            {
                 let mut battle = host.world_mut().resource_mut::<Battle>();
                 battle.start_if_ready();
                 battle.tick(0.8);
                 battle.tick(0.05);
-                encode_snapshot(&battle).unwrap()
-            };
-            let mut ui = host.world_mut().resource_mut::<Interface>();
-            let link = ui.lobby.link.as_mut().unwrap();
-            link.snapshot = Some(snapshot);
-            link.flush().unwrap();
+            }
+            send_snapshot(&mut host);
             until(&mut host, &mut guest, |a, b| {
                 let host = a.resource::<Battle>();
                 let guest = b.resource::<Battle>();
@@ -564,11 +590,16 @@ mod tests {
                     && guest.local_side == host.local_side.other()
                     && guest.lan_guest
                     && guest.time == host.time
-                    && guest
-                        .hive
-                        .as_ref()
-                        .unwrap()
-                        .researched(Evolution::ChitinBrood)
+                    && guest.hive.as_ref().is_some_and(|hive| {
+                        hive.researched(Evolution::ChitinBrood)
+                            && hive.assigned(WorkerRole::Essence) == 2
+                            && hive.assigned(WorkerRole::Queen) == 1
+                            && hive.essence() == 13
+                            && hive.latest_tactic() == Some(discovery)
+                            && hive.evolution_points() == evolution_points
+                            && hive.wave_settings(phase) == opening
+                            && hive.assault_schedule[0].phase == phase
+                    })
                     && guest.enemies.first().is_some_and(|enemy| {
                         enemy.kind == Kind::StagBeetle && enemy.pos == host.enemies[0].pos
                     })

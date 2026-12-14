@@ -1,6 +1,64 @@
 # Solo Outpost balance results
 
-## Changes to the solo campaign
+## Clearing-wide hatches
+
+The Hive starts releasing enemies sooner and mixes close hatches with
+releases across the clearing. Levels 1–3 have independent counts that keep
+growing as heavier brood enter. Night 18 schedules 51 level-one, 13 level-two,
+and 12 level-three individuals before its swarm packs.
+
+In the first 4,096 campaigns across 2,048 builds, 338 cleared Night 4 and none
+cleared Night 5. On Night 4, 330 defeats ended with more than 70 ammo and four
+or fewer weapons. The balance pass reduced individual solo brood durability
+and strike damage as waves grew, raised solo Engineer output from 22 to 26
+scrap per dawn, and tested an ammo-aware purchasing policy. The machine gun
+costs one ammo at one shot per second. The flamethrower costs one fuel per
+burst at minimum power. Higher rates and power settings cost more.
+
+The final build cleared the following checkpoints. Rates use all campaign
+starts. The specialist matrix includes deliberately narrow weapon builds and
+full-soldier staffing. The ten named policies include mixed defenses,
+perimeter builds, weapons, infantry, logistics, and scouting.
+
+| Batch | Starts | Night 1 | Night 4 | Night 12 | Night 18 | Night 24 |
+|---|---:|---:|---:|---:|---:|---:|
+| Specialist matrix, 20 Hz | 4,096 | 100.0% | 40.8% | 1.5% | 8 clears | 6 clears |
+| Ten named policies, 20 Hz | 2,500 | 2,499 clears | 69.9% | 26.2% | 20.2% | 338 clears |
+| Specialist matrix, 60 Hz | 2,048 | 100.0% | 45.3% | 2.0% | 4 clears | 4 clears |
+
+The 60 Hz batch used a separate wave seed. Both frame sizes showed heavier
+attrition in the specialist builds. The mixed defense had the highest Night 24
+clear rate among the named policies, at 98.0%. Its closest alternatives were
+Logistics at 17.2% and Salvage at 14.8%.
+
+Replays traced several timeouts to ground brood getting stranded in the corners
+of the clearing. Field hatches now require a path toward the fort, and brood
+follow decreasing route costs when detouring around obstacles. All five stalled
+replays finished, including two mixed defenses that then cleared Night 24.
+In the matched named-policy batch, timeouts fell from 230 to 117. Timeouts
+with ammunition remaining fell from 158 to 36. Every specialist timeout in the
+final batches exhausted its ammunition.
+
+### Expeditions
+
+Convoy and recon now cost 45 ammo and 64 fuel, and 95 ammo and 144 fuel,
+respectively. They have larger crews, longer trips, and more risk than scouts.
+Their supply hauls are three and seven times a scout's haul.
+
+In 900 campaigns with a matched mixed defense, all three routes returned
+crews. The policy budgeted for the trip and reserved a home garrison.
+
+| Route | Starts | Successful returns across all nights | Night 24 clear rate |
+|---|---:|---:|---:|
+| Road scouts | 300 | 4,011 | 89.7% |
+| Salvage convoy | 300 | 1,771 | 79.0% |
+| Deep recon | 300 | 815 | 90.7% |
+
+The specialist builds that dispatched deep recon lost before their crews
+returned. Deep recon worked when the fort could field a reserve garrison and
+spare supplies for several nights.
+
+## Earlier balance pass
 
 - Ammo and scrap production multiply by the assigned workforce. Each Armorer
   produces 43 ammo and each Engineer produces 22 scrap before research bonuses.

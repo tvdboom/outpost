@@ -5,7 +5,6 @@ use super::{Battle, FORT, Kind, Phase, WALL_DEPTH, WallTile};
 use crate::outposts::research::Research;
 
 pub(crate) const MAX_GUN_LEVEL: u8 = 5;
-const EXTRA_SUPPLY_BY_LEVEL: [u32; MAX_GUN_LEVEL as usize] = [0, 2, 4, 7, 11];
 const ANTI_AIR_RATE_GAIN_PER_LEVEL: f32 = 0.15;
 const TURRET_RATE_GAIN_PER_LEVEL: f32 = 0.05;
 const MORTAR_SALVO_SIZES: [u8; MAX_GUN_LEVEL as usize] = [3, 4, 4, 5, 5];
@@ -13,7 +12,7 @@ const MISSILE_SALVO_SIZES: [u8; MAX_GUN_LEVEL as usize] = [3, 4, 6, 8, MISSILE_T
 pub(crate) const MOUNT_WEAPON_SCALE: f32 = 0.9;
 pub(crate) const MOUNT_RECOIL_DISTANCE: f32 = 5.2;
 pub(crate) const MISSILE_LAUNCHER_SPRITE: (Vec2, Vec2) = (Vec2::new(34., 36.), Vec2::Y);
-pub(crate) const MORTAR_SPRITE: (Vec2, Vec2) = (Vec2::new(48., 50.), Vec2::ZERO);
+pub(crate) const MORTAR_SPRITE: (Vec2, Vec2) = (Vec2::new(40., 42.), Vec2::new(0., 1.5));
 // Tube centers in mortar.png.
 const MORTAR_TUBES: [Vec2; 6] = [
     Vec2::new(58., 31.),
@@ -40,7 +39,7 @@ const FLAME_POWER_SAVE_CODES: [u8; 6] = [0, 1, 2, 4, 5, 6];
 const FLAME_FUEL_MULTIPLIERS: [u32; FLAME_POWER_SAVE_CODES.len()] = [0, 1, 2, 4, 6, 8];
 pub(crate) const MAX_FLAME_POWER: u8 = (FLAME_FUEL_MULTIPLIERS.len() - 1) as u8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     #[serde(alias = "Nearest", alias = "Weakest")]
     Closest,
@@ -49,6 +48,9 @@ pub enum Target {
     #[serde(alias = "Cluster")]
     Density,
     HeaviestArmor,
+    // Older saves used `Weakest` as a name for `Closest`.
+    #[serde(rename = "LowestHealth")]
+    Weakest,
 }
 
 impl Target {
@@ -58,6 +60,7 @@ impl Target {
             Self::Strongest => "Strongest",
             Self::Density => "Density",
             Self::HeaviestArmor => "Armored",
+            Self::Weakest => "Weakest",
         }
     }
 }
@@ -120,7 +123,7 @@ impl AntiAirMode {
         }
     }
 
-    const fn max_shots_per_second(self) -> f32 {
+    const fn fully_upgraded_speed(self) -> f32 {
         match self {
             Self::Airborne => 7.,
             Self::Ground => 5.,
@@ -128,27 +131,42 @@ impl AntiAirMode {
         }
     }
 
-    pub(crate) fn shot_interval(self, spec: &GunSpec) -> f32 {
-        spec.interval * (Self::Airborne.max_shots_per_second() / self.max_shots_per_second())
+    fn base_speed(self, spec: &GunSpec) -> f32 {
+        self.fully_upgraded_speed() / (Self::Airborne.fully_upgraded_speed() * spec.interval)
+    }
+
+    pub(crate) fn speed_range(self, spec: &GunSpec) -> (f32, f32) {
+        let max = self.base_speed(spec);
+        (max.round() * 0.5, (max * 2.).round() * 0.5)
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CannonRange {
     Close,
     #[default]
     Standard,
     Extended,
+    Long,
+    Maximum,
 }
 
 impl CannonRange {
-    pub(crate) const ALL: [Self; 3] = [Self::Close, Self::Standard, Self::Extended];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Close,
+        Self::Standard,
+        Self::Long,
+        Self::Extended,
+        Self::Maximum,
+    ];
 
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Close => "Close",
             Self::Standard => "Standard",
+            Self::Long => "Long",
             Self::Extended => "Extended",
+            Self::Maximum => "Maximum",
         }
     }
 
@@ -156,7 +174,9 @@ impl CannonRange {
         match self {
             Self::Close => 0.8,
             Self::Standard => 1.,
+            Self::Long => 1.25,
             Self::Extended => 1.55,
+            Self::Maximum => 1.8,
         }
     }
 
@@ -164,8 +184,59 @@ impl CannonRange {
         match self {
             Self::Close => 0.05,
             Self::Standard => 0.15,
+            Self::Long => 0.30,
             Self::Extended => 0.45,
+            Self::Maximum => 0.65,
         }
+    }
+
+    fn extra_ammo(self) -> u32 {
+        Self::ALL.iter().position(|&range| range == self).unwrap() as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Cadence {
+    Half,
+    ThreeQuarters,
+    #[default]
+    Full,
+    FiveEighths,
+    SevenEighths,
+}
+
+impl Cadence {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Half,
+        Self::FiveEighths,
+        Self::ThreeQuarters,
+        Self::SevenEighths,
+        Self::Full,
+    ];
+
+    const fn multiplier(self) -> f32 {
+        match self {
+            Self::Half => 0.5,
+            Self::FiveEighths => 0.625,
+            Self::ThreeQuarters => 0.75,
+            Self::SevenEighths => 0.875,
+            Self::Full => 1.,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        *self == Self::Full
+    }
+
+    pub(crate) fn interval(self, base: f32) -> f32 {
+        base / self.multiplier()
+    }
+
+    fn extra_ammo(self) -> u32 {
+        Self::ALL
+            .iter()
+            .position(|&cadence| cadence == self)
+            .unwrap() as u32
     }
 }
 
@@ -225,18 +296,30 @@ impl GunSpec {
         self.supply * FLAME_FUEL_MULTIPLIERS[usize::from(power)]
     }
 
-    fn ammo_for_setting(&self, setting: u32) -> u32 {
-        if setting == 0 {
+    fn ammo_at_rate(&self, speed: u32) -> u32 {
+        if speed == 0 {
             0
         } else {
-            self.supply + setting - 1
+            self.supply + speed * (speed + 1) / 2 - 1
         }
+    }
+
+    fn ammo_per_salvo_round(&self, rounds: u8) -> u32 {
+        if rounds == 0 {
+            0
+        } else {
+            self.supply + u32::from(rounds) - 1
+        }
+    }
+
+    fn anti_air_ammo(&self, speed: f32) -> u32 {
+        self.supply + (speed as u32).saturating_sub(2)
     }
 }
 
 impl Gun {
     pub(crate) const fn can_hit_air(self) -> bool {
-        !matches!(self, Self::MachineGun | Self::Cannon)
+        matches!(self, Self::HeavyMachineGun | Self::Turret)
     }
 
     // Keep strength tiers and asset indices in the same order as the variants.
@@ -281,13 +364,22 @@ impl Gun {
     }
 
     pub(crate) fn max_shot_supply(self, spec: &GunSpec) -> u32 {
-        if let Some(speed) = self.max_firing_speed() {
-            return spec.ammo_for_setting(speed as u32);
-        }
         match self {
+            Self::MachineGun | Self::Artillery => {
+                spec.ammo_at_rate(self.max_firing_speed().unwrap() as u32)
+            }
             Self::Flamethrower => spec.flame_fuel(MAX_FLAME_POWER),
-            Self::Mortar | Self::Missile => spec.ammo_for_setting(spec.max_salvo_size.into()),
-            _ => spec.supply,
+            Self::Mortar | Self::Missile => spec.ammo_per_salvo_round(spec.max_salvo_size),
+            Self::Cannon => spec.supply + CannonRange::Maximum.extra_ammo(),
+            Self::HeavyMachineGun => spec.anti_air_ammo(AntiAirMode::Airborne.speed_range(spec).1),
+            Self::Turret => spec.supply + Cadence::Full.extra_ammo(),
+        }
+    }
+
+    pub(crate) fn watchtower_range_bonus(self, bonus: f32) -> f32 {
+        match self {
+            Self::Flamethrower => bonus * 0.6,
+            _ => bonus,
         }
     }
 
@@ -307,6 +399,8 @@ impl Gun {
             Self::HeavyMachineGun => 0.38,
             Self::Artillery => 0.60,
             Self::Turret => 0.98,
+            Self::Mortar => 0.08,
+            Self::Missile => 0.12,
             _ => self.damage_kind().penetration(),
         }
     }
@@ -323,17 +417,21 @@ impl Gun {
         penetration: f32,
     ) -> f32 {
         let multiplier = kind.damage_multiplier_with_penetration(boss, penetration);
-        if self == Self::Flamethrower {
-            multiplier * (1. - kind.armor(boss))
-        } else {
-            multiplier
-        }
+        multiplier
+            * match self {
+                Self::Flamethrower => 1. - kind.armor(boss),
+                Self::Mortar | Self::Missile if boss => 0.70,
+                Self::Turret if kind.flies() => 0.30,
+                _ => 1.,
+            }
     }
 
     pub(crate) const fn target_options(self) -> &'static [Target] {
         match self {
-            Self::Turret => &[Target::Closest, Target::Strongest, Target::Density],
-            _ => &[],
+            Self::MachineGun => &[Target::Weakest, Target::Closest, Target::Strongest],
+            Self::Artillery => &[Target::Closest, Target::Strongest, Target::HeaviestArmor],
+            Self::HeavyMachineGun => &[],
+            _ => &[Target::Closest, Target::Strongest, Target::Density],
         }
     }
 
@@ -349,7 +447,6 @@ impl Gun {
         let mut spec = self.spec();
         let level_index = level.clamp(1, MAX_GUN_LEVEL) - 1;
         let upgrades = f32::from(level_index);
-        spec.supply += EXTRA_SUPPLY_BY_LEVEL[usize::from(level_index)];
         let damage_multiplier = 1. + upgrades * 0.34;
         match self {
             Self::MachineGun => {
@@ -393,7 +490,7 @@ impl Gun {
             Self::MachineGun => (
                 "Machine gun",
                 "machine-gun",
-                "Fast single-target fire against light enemies.",
+                "Fast single-target fire against light ground enemies.",
                 30,
                 1,
                 0.27,
@@ -405,7 +502,7 @@ impl Gun {
             Self::Cannon => (
                 "Cannon",
                 "canon",
-                "Short-range shells with a small blast.",
+                "Short-range shells with a small blast against ground targets.",
                 42,
                 2,
                 0.68,
@@ -415,13 +512,13 @@ impl Gun {
                 1200.,
             ),
             Self::HeavyMachineGun => (
-                "Anti-air",
+                "Anti-air gun",
                 "aaa",
                 "High damage against flyers. Fires fastest in Airborne mode.",
                 56,
-                5,
+                3,
                 (1. + (MAX_GUN_LEVEL - 1) as f32 * ANTI_AIR_RATE_GAIN_PER_LEVEL)
-                    / AntiAirMode::Airborne.max_shots_per_second(),
+                    / AntiAirMode::Airborne.fully_upgraded_speed(),
                 345.,
                 31.,
                 0.,
@@ -430,11 +527,11 @@ impl Gun {
             Self::Flamethrower => (
                 "Flamethrower",
                 "flamethrower",
-                "Area fire against unarmored enemies.",
+                "Area fire against unarmored ground enemies.",
                 62,
-                3,
+                1,
                 0.42,
-                152.,
+                90.,
                 60.,
                 64.,
                 760.,
@@ -442,7 +539,7 @@ impl Gun {
             Self::Artillery => (
                 "Artillery",
                 "artillery",
-                "Heavy armor-piercing shot against one target.",
+                "Heavy armor-piercing shot against a single ground target.",
                 64,
                 3,
                 0.95,
@@ -454,7 +551,7 @@ impl Gun {
             Self::Mortar => (
                 "Mortar",
                 "mortar",
-                "Long-range shell salvos against dense hordes.",
+                "Long-range shell salvos against ground hordes. Weak against armor and bosses.",
                 78,
                 3,
                 1.58,
@@ -466,9 +563,9 @@ impl Gun {
             Self::Turret => (
                 "Turret",
                 "turret",
-                "Heavy armor-piercing rounds that pass through enemies they kill.",
+                "Pierces armor and passes through kills. Deals 30% damage to flyers.",
                 95,
-                7,
+                4,
                 1.40,
                 790.,
                 320.,
@@ -478,7 +575,7 @@ impl Gun {
             Self::Missile => (
                 "Missile launcher",
                 "missile-launcher",
-                "Long-range salvos of explosive rockets.",
+                "Long-range blasts against ground hordes. Weak against armor and bosses.",
                 110,
                 4,
                 1.85,
@@ -517,6 +614,13 @@ pub struct Mount {
     pub gun: Option<Gun>,
     pub target: Target,
     pub rate: Rate,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hold_fire: bool,
+    #[serde(default, skip_serializing_if = "Cadence::is_full")]
+    cadence: Cadence,
+    // Position between the mode's minimum and maximum rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anti_air_cadence: Option<f32>,
     #[serde(default, skip_serializing_if = "AntiAirMode::is_airborne")]
     pub(crate) anti_air_mode: AntiAirMode,
     #[serde(default, rename = "air_only", skip_serializing)]
@@ -547,7 +651,7 @@ pub struct Mount {
 }
 
 impl Mount {
-    pub(super) fn new(pos: Vec2, outward: Vec2, gun: Option<Gun>) -> Self {
+    pub(crate) fn new(pos: Vec2, outward: Vec2, gun: Option<Gun>) -> Self {
         Self {
             pos,
             outward,
@@ -555,6 +659,9 @@ impl Mount {
             gun,
             target: gun.map_or(Target::Closest, Gun::default_target),
             rate: Rate::Normal,
+            hold_fire: false,
+            cadence: Cadence::Full,
+            anti_air_cadence: None,
             anti_air_mode: AntiAirMode::Airborne,
             legacy_air_only: false,
             firing_speed: None,
@@ -570,6 +677,20 @@ impl Mount {
             cooldown: 0.,
             recoil: 0.,
         }
+    }
+
+    pub(super) fn copy_firing_settings(&mut self, source: Self) {
+        self.target = source.target;
+        self.rate = source.rate;
+        self.hold_fire = source.hold_fire;
+        self.cadence = source.cadence;
+        self.anti_air_cadence = source.anti_air_cadence;
+        self.anti_air_mode = source.anti_air_mode;
+        self.firing_speed = source.firing_speed;
+        self.salvo_size = source.salvo_size;
+        self.cannon_range = source.cannon_range;
+        self.high_flame = source.high_flame;
+        self.flame_power = source.flame_power;
     }
 
     pub fn in_camp(self) -> bool {
@@ -604,6 +725,19 @@ impl Mount {
             && (!self.in_field() || battle.researched(Research::FieldEmplacements))
     }
 
+    pub(super) fn turn_toward(&mut self, aim: Vec2, max_turn: f32) -> bool {
+        let turn = self.aim.angle_to(aim);
+        if turn.abs() <= max_turn {
+            self.aim = aim;
+            true
+        } else {
+            self.aim = self
+                .aim
+                .rotate(Vec2::from_angle(turn.clamp(-max_turn, max_turn)));
+            false
+        }
+    }
+
     pub(crate) fn shots_per_salvo(self, spec: &GunSpec) -> u8 {
         // Launchers in older saves fired once unless their fire rate was set to Hold.
         self.salvo_size
@@ -613,8 +747,10 @@ impl Mount {
 
     pub(crate) fn target_priority(self, gun: Gun) -> Target {
         match gun {
-            Gun::MachineGun if self.rate == Rate::Normal => self.target,
-            Gun::Turret => self.target,
+            Gun::HeavyMachineGun => Target::Closest,
+            Gun::MachineGun if self.rate != Rate::Normal => gun.default_target(),
+            Gun::MachineGun | Gun::Turret => self.target,
+            _ if gun.target_options().contains(&self.target) => self.target,
             _ => gun.default_target(),
         }
     }
@@ -634,10 +770,40 @@ impl Mount {
         self.pos + Vec2::from_angle(Vec2::Y.angle_to(self.aim)).rotate(recoiled)
     }
 
-    pub(crate) fn set_anti_air_mode(&mut self, mode: AntiAirMode) {
-        self.cooldown *= self.anti_air_mode.max_shots_per_second() / mode.max_shots_per_second();
+    pub(super) fn set_anti_air_mode(&mut self, mode: AntiAirMode, spec: &GunSpec) {
+        self.cooldown *=
+            self.anti_air_speed(self.anti_air_mode, spec) / self.anti_air_speed(mode, spec);
         self.anti_air_mode = mode;
         self.rate = Rate::Normal;
+    }
+
+    pub(crate) fn anti_air_speed(self, mode: AntiAirMode, spec: &GunSpec) -> f32 {
+        let (min, max) = mode.speed_range(spec);
+        let speed = self
+            .anti_air_cadence
+            .filter(|position| (0. ..=1.).contains(position))
+            .map_or_else(
+                || mode.base_speed(spec) * self.cadence.multiplier(),
+                |position| min + position * (max - min),
+            );
+        ((speed * 2.).round() * 0.5).clamp(min, max)
+    }
+
+    fn set_anti_air_speed(&mut self, speed: f32, spec: &GunSpec) {
+        let (min, max) = self.anti_air_mode.speed_range(spec);
+        let speed = ((speed * 2.).round() * 0.5).clamp(min, max);
+        self.cooldown *= self.anti_air_speed(self.anti_air_mode, spec) / speed;
+        self.anti_air_cadence = Some((speed - min) / (max - min));
+    }
+
+    fn resume_fire(&mut self, gun: Gun, spec: &GunSpec) {
+        self.hold_fire = false;
+        if self.shot_interval(gun, spec).is_none() {
+            FiringSetting::tuning(*self, gun, spec).apply_tuning(self, gun, spec);
+        }
+        if self.rate == Rate::Hold {
+            self.rate = Rate::Normal;
+        }
     }
 
     pub(crate) fn restore_legacy_anti_air_mode(&mut self) {
@@ -703,7 +869,14 @@ impl Mount {
         }
     }
 
+    pub(crate) fn turret_interval(self, spec: &GunSpec) -> f32 {
+        self.cadence.interval(spec.interval)
+    }
+
     pub(crate) fn shot_interval(self, gun: Gun, spec: &GunSpec) -> Option<f32> {
+        if self.hold_fire {
+            return None;
+        }
         if let Some(limit) = gun.max_firing_speed() {
             let speed = self.firing_speed(spec, limit);
             return (speed > 0.).then(|| speed.recip());
@@ -712,7 +885,8 @@ impl Mount {
             Gun::Flamethrower => (self.flame_power() > 0).then_some(spec.interval),
             Gun::Mortar | Gun::Missile => (self.shots_per_salvo(spec) > 0).then_some(spec.interval),
             _ if self.rate == Rate::Hold => None,
-            Gun::HeavyMachineGun => Some(self.anti_air_mode.shot_interval(spec)),
+            Gun::HeavyMachineGun => Some(self.anti_air_speed(self.anti_air_mode, spec).recip()),
+            Gun::Turret => Some(self.turret_interval(spec)),
             _ => Some(spec.interval),
         }
     }
@@ -721,22 +895,40 @@ impl Mount {
         match self.gun {
             Some(gun @ (Gun::MachineGun | Gun::Artillery)) => {
                 let speed = self.firing_speed(spec, gun.max_firing_speed().unwrap());
-                spec.ammo_for_setting(speed as u32)
+                spec.ammo_at_rate(speed as u32)
             }
             Some(Gun::Mortar | Gun::Missile) => {
-                spec.ammo_for_setting(self.shots_per_salvo(spec).into())
+                spec.ammo_per_salvo_round(self.shots_per_salvo(spec))
             }
             Some(Gun::Flamethrower) => spec.flame_fuel(self.flame_power()),
-            _ => spec.supply,
+            Some(Gun::Cannon) => spec.supply + self.cannon_range.extra_ammo(),
+            Some(Gun::HeavyMachineGun) => {
+                spec.anti_air_ammo(self.anti_air_speed(self.anti_air_mode, spec))
+            }
+            Some(Gun::Turret) => spec.supply + self.cadence.extra_ammo(),
+            None => spec.supply,
         }
     }
 
     pub(crate) fn weapon_range(self, spec: &GunSpec, bonus_range: f32) -> f32 {
+        let bonus_range = self
+            .gun
+            .map_or(bonus_range, |gun| gun.watchtower_range_bonus(bonus_range));
         let range = spec.range + bonus_range;
         match self.gun {
             Some(Gun::Cannon) => range * self.cannon_range.range_multiplier(),
             Some(Gun::Flamethrower) => range * self.flame_range_multiplier(),
             _ => range,
+        }
+    }
+
+    pub(crate) fn weapon_damage(self, spec: &GunSpec) -> f32 {
+        match self.gun {
+            Some(Gun::Flamethrower) => {
+                let extra_power = self.flame_power().saturating_sub(1);
+                spec.damage * (1. + 0.25 * f32::from(extra_power))
+            }
+            _ => spec.damage,
         }
     }
 
@@ -754,7 +946,7 @@ impl Mount {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum FiringSetting {
     Speed(f32),
     FlamePower(u8),
@@ -763,58 +955,96 @@ pub(crate) enum FiringSetting {
     CannonRange(CannonRange),
     Hold,
     AntiAir(AntiAirMode),
+    Cadence(Cadence),
 }
 
 impl FiringSetting {
-    pub(crate) fn get(mount: Mount, gun: Gun, spec: &GunSpec) -> Self {
+    pub(crate) fn tuning(mount: Mount, gun: Gun, spec: &GunSpec) -> Self {
         match gun {
-            Gun::MachineGun | Gun::Artillery => {
-                Self::Speed(mount.firing_speed(spec, gun.max_firing_speed().unwrap()))
-            }
-            Gun::Flamethrower => Self::FlamePower(mount.flame_power()),
-            Gun::Mortar | Gun::Missile => Self::SalvoSize(mount.shots_per_salvo(spec)),
-            _ if mount.rate == Rate::Hold => Self::Hold,
+            Gun::MachineGun | Gun::Artillery => Self::Speed(
+                mount
+                    .firing_speed(spec, gun.max_firing_speed().unwrap())
+                    .max(1.),
+            ),
+            Gun::Flamethrower => Self::FlamePower(mount.flame_power().max(1)),
+            Gun::Mortar | Gun::Missile => Self::SalvoSize(mount.shots_per_salvo(spec).max(1)),
             Gun::Cannon => Self::CannonRange(mount.cannon_range),
-            Gun::HeavyMachineGun => Self::AntiAir(mount.anti_air_mode),
-            Gun::Turret => Self::Target(mount.target),
+            Gun::HeavyMachineGun => Self::Speed(mount.anti_air_speed(mount.anti_air_mode, spec)),
+            Gun::Turret => Self::Cadence(mount.cadence),
+        }
+    }
+
+    pub(crate) fn focus(mount: Mount, gun: Gun, spec: &GunSpec) -> Self {
+        if mount.shot_interval(gun, spec).is_none() {
+            Self::Hold
+        } else if gun == Gun::HeavyMachineGun {
+            Self::AntiAir(mount.anti_air_mode)
+        } else {
+            Self::Target(mount.target_priority(gun))
         }
     }
 
     pub(super) fn supports(self, gun: Gun) -> bool {
         match self {
-            Self::Speed(speed) => speed.is_finite() && gun.max_firing_speed().is_some(),
-            Self::FlamePower(power) => power <= 5 && gun == Gun::Flamethrower,
-            Self::SalvoSize(size) => size <= 10 && gun.fires_salvos(),
+            Self::Speed(speed) if gun == Gun::HeavyMachineGun => {
+                (1. ..=AntiAirMode::Airborne.fully_upgraded_speed()).contains(&speed)
+            }
+            Self::Speed(speed) => gun
+                .max_firing_speed()
+                .is_some_and(|max| (1. ..=max).contains(&speed)),
+            Self::FlamePower(power) => {
+                (1..=MAX_FLAME_POWER).contains(&power) && gun == Gun::Flamethrower
+            }
+            Self::SalvoSize(size) => (1..=10).contains(&size) && gun.fires_salvos(),
             Self::Target(target) => gun.target_options().contains(&target),
             Self::CannonRange(_) => gun == Gun::Cannon,
             Self::Hold => true,
             Self::AntiAir(_) => gun == Gun::HeavyMachineGun,
+            Self::Cadence(_) => gun == Gun::Turret,
         }
     }
 
     pub(crate) fn apply(self, mount: &mut Mount, gun: Gun, spec: &GunSpec) {
-        let setting = match (self, gun) {
-            (Self::Hold, Gun::MachineGun | Gun::Artillery) => Self::Speed(0.),
-            (Self::Hold, Gun::Flamethrower) => Self::FlamePower(0),
-            (Self::Hold, Gun::Mortar | Gun::Missile) => Self::SalvoSize(0),
-            (setting, _) => setting,
-        };
-        match setting {
+        match self {
+            Self::Hold => mount.hold_fire = true,
+            Self::Target(target) => {
+                mount.resume_fire(gun, spec);
+                // Preserve rates inherited from older machine gun presets when choosing a target.
+                if gun == Gun::MachineGun && mount.rate != Rate::Normal {
+                    mount.firing_speed =
+                        Some(mount.firing_speed(spec, gun.max_firing_speed().unwrap()));
+                    mount.rate = Rate::Normal;
+                }
+                mount.target = target;
+            }
+            Self::AntiAir(mode) => {
+                mount.set_anti_air_mode(mode, spec);
+                mount.resume_fire(gun, spec);
+            }
+            tuning => {
+                // Preserve the hold state when tuning weapons saved with a zero setting.
+                mount.hold_fire = mount.shot_interval(gun, spec).is_none();
+                tuning.apply_tuning(mount, gun, spec);
+            }
+        }
+    }
+
+    pub(crate) fn apply_tuning(self, mount: &mut Mount, gun: Gun, spec: &GunSpec) {
+        match self {
+            Self::Speed(speed) if gun == Gun::HeavyMachineGun => {
+                mount.set_anti_air_speed(speed, spec);
+            }
             Self::Speed(speed) => {
                 mount.set_firing_speed(spec, gun.max_firing_speed().unwrap(), speed);
             }
             Self::FlamePower(power) => mount.set_flame_power(power),
-            Self::SalvoSize(size) => mount.salvo_size = Some(size),
-            Self::Target(target) => {
-                mount.target = target;
-                mount.rate = Rate::Normal;
+            Self::SalvoSize(size) => mount.salvo_size = Some(size.min(spec.max_salvo_size)),
+            Self::CannonRange(range) => mount.cannon_range = range,
+            Self::Cadence(cadence) => {
+                mount.cooldown *= mount.cadence.multiplier() / cadence.multiplier();
+                mount.cadence = cadence;
             }
-            Self::CannonRange(range) => {
-                mount.cannon_range = range;
-                mount.rate = Rate::Normal;
-            }
-            Self::Hold => mount.rate = Rate::Hold,
-            Self::AntiAir(mode) => mount.set_anti_air_mode(mode),
+            _ => unreachable!("Only weapon tuning settings can be used with the slider"),
         }
     }
 }

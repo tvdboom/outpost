@@ -1,28 +1,47 @@
 use crate::combat::orders::FortOrder;
 use bevy_egui::egui::{self, Atom, Color32, Pos2, RichText, Stroke, StrokeKind, vec2};
 
+use super::control_title;
 use crate::{
-    combat::Battle,
-    ui::interface::{ACCENT, INK, MUTED},
+    combat::{Battle, FENCE_FUEL_PER_SECOND},
+    ui::{
+        interface::{ACCENT, INK, MUTED},
+        mobile,
+    },
 };
 
 pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle) {
-    const LABEL: &str = "Electricity fence";
+    const TITLE: &str = "Night power";
+    control_title(
+        view,
+        TITLE,
+        &format!("Uses {FENCE_FUEL_PER_SECOND} fuel per second when powered."),
+    );
 
     let enabled = battle.fence_power_enabled();
     let switch = view.make_persistent_id("power-switch");
+    let height = view.spacing().interact_size.y;
+    let width = if height >= mobile::TAP_HEIGHT {
+        mobile::TAP_HEIGHT
+    } else {
+        35.
+    };
     let row = egui::AtomLayout::new((
-        RichText::new(LABEL).size(14.).strong().color(INK),
+        RichText::new(if enabled { "On" } else { "Off" })
+            .size(12.)
+            .color(INK),
         Atom::grow(),
-        Atom::custom(switch, vec2(35., 18.)),
+        Atom::custom(switch, vec2(width, height)),
     ))
     .fallback_font(egui::TextStyle::Button)
     .min_size(vec2(view.available_width(), 0.))
     .show(view);
 
-    let Some(rect) = row.rect(switch) else { return };
+    let Some(hitbox) = row.rect(switch) else {
+        return;
+    };
     let toggle = view
-        .interact(rect, switch, egui::Sense::click())
+        .interact(hitbox, switch, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if enabled {
             "Turn off power to the electric fence."
@@ -30,10 +49,15 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle) {
             "Turn on power to the electric fence."
         });
     let painter = view.painter();
+    let rect = egui::Rect::from_center_size(hitbox.center(), vec2(35., 18.));
     let position = view.ctx().animate_bool(switch, enabled);
     let x = egui::lerp(rect.left() + 9. ..=rect.right() - 9., position);
     painter.rect_filled(rect, 9, Color32::from_rgb(55, 66, 59));
-    painter.circle_filled(Pos2::new(x, rect.center().y), 6., MUTED);
+    painter.circle_filled(
+        Pos2::new(x, rect.center().y),
+        6.,
+        if enabled { ACCENT } else { MUTED },
+    );
     if toggle.hovered() || toggle.has_focus() {
         painter.rect_stroke(rect, 9, Stroke::new(1., ACCENT), StrokeKind::Inside);
     }
@@ -45,14 +69,14 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle) {
             egui::WidgetType::Button,
             view.is_enabled(),
             battle.fence_power_enabled(),
-            LABEL,
+            TITLE,
         )
     });
 }
 
 #[cfg(test)]
 #[test]
-fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel() {
+fn electric_fence_only_appears_at_night_under_utility_above_resupply() {
     use bevy::prelude::{NextState, Vec2, World};
     use egui::{Id, Rect, epaint::ClippedShape};
 
@@ -115,25 +139,23 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
     assert_eq!(FortTarget::at(&battle, Vec2::Y * FENCE, false), None);
     frame(&mut battle, vec![]);
     let day = frame(&mut battle, vec![]);
-    assert!(positions(&day, "Electricity fence").is_empty());
+    assert!(positions(&day, "Electric fence").is_empty());
     assert!(!battle.fence_powered());
 
     battle.start_night();
     frame(&mut battle, vec![egui::Event::PointerMoved(fence)]);
     let night = frame(&mut battle, vec![]);
-    let labels = positions(&night, "Electricity fence");
+    let labels = positions(&night, "Electric fence");
     assert_eq!(labels.len(), 1);
     let label = labels[0];
     let weapon = positions(&night, "Machine gun")[0];
     assert!(weapon.y < label.y);
-    assert!(positions(&night, "Off").is_empty());
-    assert!(label.x > viewport.center().x && label.y < viewport.center().y);
-    for label in [
-        "Electric fence",
-        "Night power",
-        "Emergency resupply",
-        "Powered · 1 fuel/s",
-    ] {
+    let utility = positions(&night, "Utility")[0];
+    let power = positions(&night, "Night power")[0];
+    let off = positions(&night, "Off")[0];
+    assert!(weapon.y < utility.y && utility.y < label.y && label.y < power.y && power.y < off.y);
+    assert!(label.x > viewport.center().x);
+    for label in ["Emergency resupply", "Powered · 1 fuel/s"] {
         assert!(positions(&night, label).is_empty());
     }
     let resupply = positions(&night, &format!("+{}", Resupply::AMOUNT));
@@ -156,13 +178,6 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
     }
 
     let toggle_track = |shapes: &[ClippedShape]| {
-        assert!(!shapes.iter().any(|clipped| matches!(
-            &clipped.shape,
-            egui::Shape::Rect(row)
-                if row.rect.contains(label)
-                    && row.rect.bottom() < first_row_y
-                    && (row.fill != Color32::TRANSPARENT || !row.stroke.is_empty())
-        )));
         shapes
             .iter()
             .find_map(|clipped| match &clipped.shape {
@@ -171,7 +186,7 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
                         .abs()
                         .max_elem()
                         <= 0.1
-                        && (track.rect.center().y - label.y).abs() < 3. =>
+                        && (track.rect.center().y - off.y).abs() < 3. =>
                 {
                     Some((track.rect, track.fill))
                 }
@@ -180,8 +195,8 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
             .unwrap()
     };
     let (toggle, off_color) = toggle_track(&night);
-    let gap = label.lerp(toggle.left_center(), 0.8);
-    for pos in [label, gap] {
+    let gap = off.lerp(toggle.left_center(), 0.8);
+    for pos in [off, gap] {
         frame(&mut battle, vec![egui::Event::PointerMoved(pos)]);
         frame(&mut battle, vec![click(pos, true)]);
         frame(&mut battle, vec![click(pos, false)]);
@@ -195,6 +210,7 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
     assert!(battle.fence_powered());
     let powered = frame(&mut battle, vec![]);
     assert_eq!(toggle_track(&powered), (toggle, off_color));
+    assert_eq!(positions(&powered, "On").len(), 1);
 
     frame(&mut battle, vec![click(pos, true)]);
     frame(&mut battle, vec![click(pos, false)]);
@@ -202,5 +218,5 @@ fn electricity_fence_only_appears_at_night_above_resupply_in_the_weapons_panel()
 
     battle.phase = Phase::Day;
     let dawn = frame(&mut battle, vec![]);
-    assert!(positions(&dawn, "Electricity fence").is_empty());
+    assert!(positions(&dawn, "Electric fence").is_empty());
 }

@@ -41,6 +41,9 @@ fn each_brood_and_boss_uses_its_own_base_stats_on_every_night() {
     assert_eq!(bark.health, 50.6);
     assert_eq!(Kind::StagBeetle.stats(false).health, 273.);
     assert_eq!(iron.health, 2550.);
+    assert_eq!(bark.size, 33.);
+    assert_eq!(crown.size, 120.);
+    assert_eq!(Kind::CrownTarantula.stats(true).size, 174.);
     assert_eq!(Kind::CrownTarantula.stats(true).health, 20000.);
     assert_eq!(Kind::CrownTarantula.stats(true).damage, 1520.);
 }
@@ -207,29 +210,21 @@ fn the_night_stops_spawning_at_forty_seconds_and_waits_for_the_last_kill() {
 }
 
 #[test]
-fn surface_enemies_advance_into_view_from_the_battlefield_edge() {
+fn regular_waves_and_bosses_emerge_in_sight() {
     let mut battle = Battle::new(true);
     battle.start_night();
     assert!(battle.enemies.is_empty());
     battle.tick(0.16);
     assert_eq!(battle.enemies.len(), 1);
     let enemy = &battle.enemies[0];
-    assert!(enemy.pos.dot(enemy.approach) > FIELD - 50.);
-    assert!(!battle.can_see(enemy.pos));
-    for _ in 0..30 * 60 {
-        if battle.can_see(battle.enemies[0].pos) {
-            break;
-        }
-        battle.move_enemies(1. / 60.);
-    }
-    assert!(battle.can_see(battle.enemies[0].pos));
+    assert!(enemy.pos.length() > CLOSE_HATCH_RADIUS);
+    assert!(battle.can_see(enemy.emergence_pos()));
 
     battle.time = battle.duration * FINALE_END;
     battle.finale_time = Some(battle.time);
     battle.spawn_wave();
     let boss = battle.enemies.iter().find(|enemy| enemy.boss).unwrap();
-    assert!(boss.pos.dot(boss.approach) >= FIELD - 24.);
-    assert!(!battle.can_see(boss.pos));
+    assert!(battle.can_see(boss.emergence_pos()));
 }
 
 #[test]
@@ -238,17 +233,23 @@ fn rangefinders_and_the_watchtower_extend_battlefield_sight() {
     let farther = Vec2::X * 850.;
     assert!(!battle.can_see(farther));
     battle.research_points = 6;
+    let starting_sight = battle.sight_range();
+    let starting_weapon_range_bonus = battle.weapon_range_bonus();
     battle.complete_research(Research::Rangefinders);
     assert!(battle.can_see(farther));
+    assert_eq!(battle.sight_range(), starting_sight + meters_to_world(20.));
+    assert_eq!(battle.weapon_range_bonus(), starting_weapon_range_bonus);
+    assert_eq!(Research::Rangefinders.spec().effect, "Sight range +20 m.");
     let farthest = Vec2::X * 980.;
     assert!(!battle.can_see(farthest));
     let tower = WallEquipment::Watchtower;
     let tile = WallEquipment::tiles()
         .find(|tile| tile.outward() == Vec2::X)
         .unwrap();
+    battle.mark_researched(Research::GuardTowers);
     assert!(battle.place_wall_equipment(tower, tile));
     assert!(battle.can_see(farthest));
-    assert!(!battle.can_see(Vec2::X * (FIELD - 24.)));
+    assert!(!battle.can_see(Vec2::X * (FIELD - 5.)));
     let wooden_range = battle.weapon_range_bonus();
     battle.scrap = 215;
     battle.upgrade_material();
@@ -293,6 +294,7 @@ fn research_upgrades_require_their_foundations_and_survive_a_save() {
     assert!(battle.can_research(Research::SurveyOptics));
 
     let optics = Research::SurveyOptics.spec();
+    assert_eq!(optics.effect, "Sight range +15 m.");
     let resources = (battle.research_points, battle.scrap);
     battle.complete_research(Research::SurveyOptics);
     battle.complete_research(Research::SurveyOptics);
@@ -324,8 +326,11 @@ fn research_upgrades_require_their_foundations_and_survive_a_save() {
     );
     assert!(restored.researched(Research::Rangefinders));
     assert!(restored.researched(Research::SurveyOptics));
-    assert_eq!(restored.sight_range(), 1090.);
-    assert_eq!(restored.weapon_range_bonus(), 85.);
+    assert_eq!(
+        restored.sight_range(),
+        BASE_SIGHT_RADIUS + meters_to_world(35.)
+    );
+    assert_eq!(restored.weapon_range_bonus(), 0.);
     let [ammo, fuel, scrap] = starting;
     assert_eq!(
         restored.production().supplies,
@@ -336,7 +341,7 @@ fn research_upgrades_require_their_foundations_and_survive_a_save() {
         ]
     );
     let arrivals = restored.next_dawn_arrivals_range();
-    assert_eq!(arrivals, 7..=9);
+    assert_eq!(arrivals, 6..=8);
     finish_quiet_night(&mut restored);
     assert!(arrivals.contains(&restored.arrivals));
 }
@@ -348,6 +353,21 @@ fn finish_quiet_night(battle: &mut Battle) {
     battle.next_spawn = battle.time as f32 + 1.;
     battle.tick(1. / 60.);
     assert_eq!(battle.phase, Phase::Day);
+}
+
+#[test]
+fn legacy_night_report_preserves_the_stats_it_recorded() {
+    let report: NightReport = ron::from_str(
+        "(night:1,weapons:[],enemies:[(WoodAnt,(killed:2,structure_damage:30.0,soldiers_killed:1))])",
+    )
+    .unwrap();
+    assert!(!report.has_brood_stats);
+    let tally = &report.enemies[0].1;
+    assert_eq!((tally.spawned, tally.soldier_damage), (0, 0.));
+    assert_eq!(
+        (tally.killed, tally.structure_damage, tally.soldiers_killed),
+        (2, 30., 1)
+    );
 }
 
 #[test]
@@ -410,6 +430,7 @@ fn night_report_tracks_damage_without_overkill_and_survives_saving() {
         panic!("expected two reports after finishing two nights");
     };
     assert_eq!([first.night, second.night], [1, 2]);
+    assert!(first.has_brood_stats);
     let machine_guns = first
         .weapons
         .iter()
@@ -427,6 +448,7 @@ fn night_report_tracks_damage_without_overkill_and_survives_saving() {
         .find(|(kind, _)| *kind == Kind::StagBeetle)
         .unwrap()
         .1;
+    assert_eq!(beetle.spawned, 1);
     assert_eq!(beetle.killed, 1);
     assert!((beetle.structure_damage - damage_to_wall).abs() < 0.001);
     assert_eq!(
@@ -457,23 +479,25 @@ fn broadcast_antenna_requires_radio_and_pays_for_recruits_once_at_dawn() {
     battle.set_broadcast_power(High);
     assert_eq!(battle.broadcast_power(), Off);
 
+    assert_eq!(battle.next_dawn_arrivals_range(), 2..=4);
     battle.complete_research(CommunityOutreach);
+    assert_eq!(battle.next_dawn_arrivals_range(), 4..=6);
     battle.complete_research(RadioNetwork);
     battle.complete_research(BroadcastAntenna);
     assert!(battle.has_broadcast_antenna());
     assert_eq!(battle.broadcast_power(), Off);
-    assert_eq!(battle.next_dawn_arrivals_range(), 7..=9);
+    assert_eq!(battle.next_dawn_arrivals_range(), 6..=8);
     let income = battle.production().supplies[1];
     battle.fuel = 140 - income;
     let mut baseline: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
     finish_quiet_night(&mut baseline);
     assert_eq!(baseline.fuel, 140);
-    assert!((7..=9).contains(&baseline.arrivals));
+    assert!((6..=8).contains(&baseline.arrivals));
 
     for (power, cost, bonus, forecast) in [
-        (Low, 30, 1..=3, 8..=12),
-        (Medium, 70, 2..=5, 9..=14),
-        (High, 140, 4..=6, 11..=15),
+        (Low, 30, 1..=3, 7..=11),
+        (Medium, 70, 2..=5, 8..=13),
+        (High, 140, 4..=6, 10..=14),
     ] {
         battle.set_broadcast_power(power);
         assert_eq!(battle.next_dawn_arrivals_range(), forecast.clone());
@@ -494,10 +518,10 @@ fn broadcast_antenna_requires_radio_and_pays_for_recruits_once_at_dawn() {
 
     let mut short: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
     short.fuel -= 1;
-    assert_eq!(short.next_dawn_arrivals_range(), 7..=9);
+    assert_eq!(short.next_dawn_arrivals_range(), 6..=8);
     finish_quiet_night(&mut short);
     assert_eq!(short.fuel, 139);
-    assert!((7..=9).contains(&short.arrivals));
+    assert!((6..=8).contains(&short.arrivals));
     assert_eq!(short.broadcast_power(), High);
 }
 
@@ -683,26 +707,35 @@ fn mounted_weapons_spend_supplies_only_when_firing() {
 }
 
 #[test]
-fn upgrading_any_weapon_raises_its_cost_per_shot() {
+fn weapon_upgrades_preserve_base_supply_costs() {
     let mut battle = Battle::new(true);
     battle.scrap = 10_000;
-    for (gun, base_cost) in [
-        (Gun::MachineGun, 2),
-        (Gun::Cannon, 2),
-        (Gun::HeavyMachineGun, 5),
-        (Gun::Flamethrower, 3),
-        (Gun::Artillery, 3),
-        (Gun::Mortar, 4),
-        (Gun::Turret, 7),
-        (Gun::Missile, 6),
+    for (gun, setting, base_cost) in [
+        (Gun::MachineGun, FiringSetting::Speed(1.), 1),
+        (
+            Gun::Cannon,
+            FiringSetting::CannonRange(CannonRange::Close),
+            2,
+        ),
+        (Gun::HeavyMachineGun, FiringSetting::Speed(2.), 3),
+        (Gun::Flamethrower, FiringSetting::FlamePower(1), 1),
+        (Gun::Artillery, FiringSetting::Speed(1.), 3),
+        (Gun::Mortar, FiringSetting::SalvoSize(1), 3),
+        (Gun::Turret, FiringSetting::Cadence(Cadence::Half), 4),
+        (Gun::Missile, FiringSetting::SalvoSize(1), 4),
     ] {
         battle.grant_blueprint_for_test(gun);
-        let mount = Mount::new(Vec2::ZERO, Vec2::Y, Some(gun));
-        for (level, increase) in (1..=MAX_GUN_LEVEL).zip([0, 2, 4, 7, 11]) {
+        for level in 1..=MAX_GUN_LEVEL {
             assert_eq!(battle.gun_level(gun), level, "{gun:?}");
+            let spec = battle.gun_spec(gun);
+            let mut mount = Mount::new(Vec2::ZERO, Vec2::Y, Some(gun));
+            if gun == Gun::HeavyMachineGun {
+                FiringSetting::AntiAir(AntiAirMode::All).apply(&mut mount, gun, &spec);
+            }
+            setting.apply(&mut mount, gun, &spec);
             assert_eq!(
-                mount.shot_supply(&battle.gun_spec(gun)),
-                base_cost + increase,
+                mount.shot_supply(&spec),
+                base_cost,
                 "{gun:?} at level {level}"
             );
             battle.upgrade_gun(gun);
@@ -716,16 +749,16 @@ fn weapon_fire_rate_sliders_preserve_the_saved_cadence_and_ammo_cost() {
     for (gun, input, speed, expected_shots, ammo_per_shot) in [
         (Gun::MachineGun, 0., 0., 0, 0),
         (Gun::MachineGun, 1., 1., 10, 1),
-        (Gun::MachineGun, 2.4, 2., 20, 2),
-        (Gun::MachineGun, 2.5, 3., 30, 3),
-        (Gun::MachineGun, 4., 4., 40, 4),
-        (Gun::MachineGun, 5., 5., 50, 5),
+        (Gun::MachineGun, 2.4, 2., 20, 3),
+        (Gun::MachineGun, 2.5, 3., 30, 6),
+        (Gun::MachineGun, 4., 4., 40, 10),
+        (Gun::MachineGun, 5., 5., 50, 15),
         (Gun::Artillery, 0., 0., 0, 0),
         (Gun::Artillery, 0.5, 1., 10, 3),
         (Gun::Artillery, 1.1, 1., 10, 3),
-        (Gun::Artillery, 1.5, 2., 20, 4),
-        (Gun::Artillery, 2.5, 3., 30, 5),
-        (Gun::Artillery, 3., 3., 30, 5),
+        (Gun::Artillery, 1.5, 2., 20, 5),
+        (Gun::Artillery, 2.5, 3., 30, 8),
+        (Gun::Artillery, 3., 3., 30, 8),
     ] {
         let mut battle = Battle::new(true);
         if gun == Gun::Artillery {
@@ -750,7 +783,7 @@ fn weapon_fire_rate_sliders_preserve_the_saved_cadence_and_ammo_cost() {
         assert_eq!(battle.mounts[slot].firing_speed(&spec, limit), speed);
         assert_eq!(battle.mounts[slot].shot_supply(&spec), ammo_per_shot);
 
-        let ammo = 300;
+        let ammo = 1_000;
         battle.ammo = ammo;
         battle.fire(0.037);
         assert!(battle.shots.is_empty());
@@ -850,7 +883,7 @@ fn anti_air_picks_the_closest_enemy_allowed_by_its_mode() {
     let mut battle = Battle::new(true);
     let gun = Gun::HeavyMachineGun;
     let mut mount = Mount::new(Vec2::Y * FORT, Vec2::Y, Some(gun));
-    mount.set_anti_air_mode(AntiAirMode::Ground);
+    mount.set_anti_air_mode(AntiAirMode::Ground, &gun.spec());
     mount.target = Target::HeaviestArmor;
 
     for (kind, distance) in [
@@ -873,21 +906,35 @@ fn anti_air_picks_the_closest_enemy_allowed_by_its_mode() {
 }
 
 #[test]
-fn upgraded_anti_air_modes_fire_at_seven_five_and_four_shots_per_second() {
+fn upgraded_anti_air_fires_at_the_selected_speed_in_each_target_mode() {
+    use super::orders::FortOrder;
+
     let gun = Gun::HeavyMachineGun;
     let slot = 1;
-    for (mode, kind, expected) in [
-        (AntiAirMode::Airborne, Kind::FireWasp, 70),
-        (AntiAirMode::Ground, Kind::WoodAnt, 50),
-        (AntiAirMode::All, Kind::WoodAnt, 40),
+    for (mode, kind, speed, expected, price) in [
+        (AntiAirMode::Airborne, Kind::FireWasp, 3.5, 35, 4),
+        (AntiAirMode::Airborne, Kind::FireWasp, 4., 40, 5),
+        (AntiAirMode::Airborne, Kind::FireWasp, 4.5, 45, 5),
+        (AntiAirMode::Airborne, Kind::FireWasp, 5., 50, 6),
+        (AntiAirMode::Airborne, Kind::FireWasp, 5.5, 55, 6),
+        (AntiAirMode::Airborne, Kind::FireWasp, 6., 60, 7),
+        (AntiAirMode::Airborne, Kind::FireWasp, 6.5, 65, 7),
+        (AntiAirMode::Airborne, Kind::FireWasp, 7., 70, 8),
+        (AntiAirMode::Ground, Kind::WoodAnt, 2.5, 25, 3),
+        (AntiAirMode::Ground, Kind::WoodAnt, 5., 50, 6),
+        (AntiAirMode::All, Kind::WoodAnt, 3.5, 35, 4),
+        (AntiAirMode::All, Kind::WoodAnt, 4., 40, 5),
     ] {
         let mut battle = Battle::new(true);
         battle.mounts.iter_mut().for_each(|mount| mount.gun = None);
         battle.grant_blueprint_for_test(gun);
         assert!(battle.install(slot, gun));
         battle.gun_levels.insert(gun, MAX_GUN_LEVEL);
-        battle.mounts[slot].set_anti_air_mode(mode);
+        assert!(battle.issue_fort(FortOrder::Firing(gun, FiringSetting::AntiAir(mode))));
+        assert!(battle.issue_fort(FortOrder::Firing(gun, FiringSetting::Speed(speed))));
+        let spec = battle.gun_spec(gun);
         let mount = battle.mounts[slot];
+        assert_eq!(mount.shot_interval(gun, &spec), Some(speed.recip()));
         battle.spawn_enemy(
             kind,
             false,
@@ -902,9 +949,65 @@ fn upgraded_anti_air_modes_fire_at_seven_five_and_four_shots_per_second() {
             battle.fire(0.003);
         }
 
-        assert_eq!(battle.shots.len(), expected, "{mode:?}");
-        assert_eq!(battle.ammo, ammo - expected as u32 * 16, "{mode:?}");
+        assert_eq!(
+            battle.shots.len(),
+            expected,
+            "{mode:?} at {speed} shots/sec"
+        );
+        assert_eq!(
+            battle.ammo,
+            ammo - expected as u32 * price,
+            "{mode:?} at {speed} shots/sec"
+        );
     }
+}
+
+#[test]
+fn machine_gun_focus_uses_enemy_health_and_can_resume_after_saving_on_hold() {
+    let mut battle = Battle::new(true);
+    let gun = Gun::MachineGun;
+    let spec = battle.gun_spec(gun);
+    let mut mount = Mount::new(Vec2::Y * FORT, Vec2::Y, Some(gun));
+    for (distance, life, max_life) in [(50., 30., 50.), (80., 5., 100.), (110., 50., 200.)] {
+        battle.spawn_enemy(
+            Kind::WoodAnt,
+            false,
+            mount.pos + mount.outward * distance,
+            EnemyState::Advance,
+        );
+        let enemy = battle.enemies.last_mut().unwrap();
+        enemy.life = life;
+        enemy.max_life = max_life;
+    }
+
+    FiringSetting::Target(Target::Weakest).apply(&mut mount, gun, &spec);
+    FiringSetting::Hold.apply(&mut mount, gun, &spec);
+    FiringSetting::Speed(4.).apply(&mut mount, gun, &spec);
+    let mut mount: Mount = ron::from_str(&ron::to_string(&mount).unwrap()).unwrap();
+    assert_eq!(mount.target, Target::Weakest);
+    assert_eq!(ron::from_str::<Target>("Weakest").unwrap(), Target::Closest);
+    assert_eq!(
+        FiringSetting::tuning(mount, gun, &spec),
+        FiringSetting::Speed(4.)
+    );
+    battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
+    assert!(battle.shots.is_empty());
+
+    for (target, index) in [
+        (Target::Weakest, 1),
+        (Target::Closest, 0),
+        (Target::Strongest, 2),
+    ] {
+        FiringSetting::Target(target).apply(&mut mount, gun, &spec);
+        assert_eq!(mount.shot_interval(gun, &spec), Some(0.25));
+        mount.cooldown = 0.;
+        battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
+        assert_eq!(
+            battle.shots.last().unwrap().target,
+            battle.enemies[index].id
+        );
+    }
+    assert_eq!(battle.shots.len(), 3);
 }
 
 #[test]
@@ -954,7 +1057,7 @@ fn turret_upgrades_increase_damage_range_and_firing_speed() {
 }
 
 #[test]
-fn upgraded_sight_and_searchlights_let_turrets_engage_farther_out() {
+fn searchlights_let_turrets_engage_beyond_passive_sight() {
     let mut battle = Battle::new(true);
     let gun = Gun::Turret;
     battle.population = 40;
@@ -963,7 +1066,10 @@ fn upgraded_sight_and_searchlights_let_turrets_engage_farther_out() {
     for research in [
         Research::Rangefinders,
         Research::SurveyOptics,
+        Research::WorkshopMethods,
+        Research::SalvageSorting,
         Research::SearchlightDesign,
+        Research::GuardTowers,
     ] {
         battle.complete_research(research);
     }
@@ -971,9 +1077,10 @@ fn upgraded_sight_and_searchlights_let_turrets_engage_farther_out() {
     battle.upgrade_material();
     let light = WallEquipment::Searchlight;
     let light_tile = light.legacy_tile();
-    for direction in WALL_SIDES {
+    let lit_side = light_tile.outward();
+    for direction in WALL_SIDES.into_iter().filter(|&side| side != lit_side) {
         let tile = WallEquipment::tiles()
-            .find(|tile| tile.outward() == direction && *tile != light_tile)
+            .find(|tile| tile.outward() == direction)
             .unwrap();
         assert!(battle.place_wall_equipment(WallEquipment::Watchtower, tile));
     }
@@ -986,18 +1093,16 @@ fn upgraded_sight_and_searchlights_let_turrets_engage_farther_out() {
     for _ in 1..MAX_GUN_LEVEL {
         battle.upgrade_gun(gun);
     }
-    let target = light.position(light_tile) + light_tile.outward() * 1090.;
+    let target = light.position(light_tile) + lit_side * 900.;
     battle.mounts[slot].aim = (target - battle.mounts[slot].pos).normalize();
     battle.start_night();
     battle.spawn_enemy(Kind::WoodAnt, false, target, EnemyState::Advance);
     battle.enemies[0].facing = Vec2::ZERO;
 
-    let previous_radius = 1215.;
-    let area_gain = (battle.sight_range() / previous_radius).powi(2) - 1.;
-    assert!((0.18..=0.22).contains(&area_gain));
     assert!(
         WALL_SIDES
             .into_iter()
+            .filter(|&side| side != lit_side)
             .all(|side| battle.can_see(side * 1320.))
     );
     assert!(!battle.can_see(target));
@@ -1375,15 +1480,32 @@ fn a_soldier_in_the_yard_fires_through_a_breach() {
 
 #[test]
 fn wall_structures_use_free_slots_and_survive_a_save() {
+    use orders::FortOrder;
+
     let mut battle = Battle::new(true);
     let [tower, light] = [WallEquipment::Watchtower, WallEquipment::Searchlight];
     let [tower_tile, light_tile] = [tower.legacy_tile(), light.legacy_tile()];
     let weapon_tile = WallTile::at(Vec2::Y, Vec2::Y * FORT);
+    assert!(matches!(
+        battle.research_blocker(Research::GuardTowers),
+        Some(ResearchBlocker::Prerequisite(Research::SearchlightDesign))
+    ));
+    assert!(matches!(
+        battle.wall_equipment_blocker(tower, tower_tile),
+        Some(EngineeringBlocker::Research(Research::GuardTowers))
+    ));
+    assert!(!battle.issue_fort(FortOrder::WallEquipment(tower, tower_tile)));
+    assert!(!battle.place_wall_equipment(light, light_tile));
+    battle.mark_researched(Research::SearchlightDesign);
+    assert!(!battle.issue_fort(FortOrder::WallEquipment(tower, tower_tile)));
+
+    let spec = Research::GuardTowers.spec();
+    battle.scrap += spec.scrap;
+    battle.research_points = spec.points;
+    battle.complete_research(Research::GuardTowers);
     assert!(!battle.place_wall_equipment(tower, weapon_tile));
     assert!(!battle.place_wall_equipment(light, WallTile::at(Vec2::NEG_Y, GATE_POS)));
     assert!(battle.place_wall_equipment(tower, tower_tile));
-    assert!(!battle.place_wall_equipment(light, light_tile));
-    battle.research_upgrades.push(Research::SearchlightDesign);
     assert!(!battle.place_wall_equipment(light, tower_tile));
     assert!(battle.place_wall_equipment(light, light_tile));
     assert_eq!(battle.scrap, 155 - tower.cost() - light.cost());
@@ -1433,11 +1555,9 @@ fn wall_structures_use_free_slots_and_survive_a_save() {
 fn tower_crew_are_automatically_reserved_and_defend_from_the_platform() {
     let mut battle = Battle::new(true);
     battle.scrap = 300;
-    battle.research_upgrades.push(Research::SearchlightDesign);
-    let [tower, light] = [WallEquipment::Watchtower, WallEquipment::Searchlight];
+    let tower = WallEquipment::Watchtower;
     let tile = tower.legacy_tile();
-    assert!(battle.place_wall_equipment(light, tile));
-    assert!(battle.place_wall_equipment(light, light.legacy_tile()));
+    battle.mark_researched(Research::GuardTowers);
     assert!(battle.place_wall_equipment(tower, tile));
     assert_eq!(battle.watchtower_crew(), 2);
     assert_eq!(battle.expedition_crew(), 1);
@@ -1487,6 +1607,7 @@ fn an_enemy_destroys_its_watchtower_without_harming_the_other_tower_on_that_wall
     let tile = tower.legacy_tile();
     let other_tile = WallEquipment::Searchlight.legacy_tile();
     battle.assign(Job::Research, 2);
+    battle.mark_researched(Research::GuardTowers);
     assert!(battle.place_wall_equipment(tower, tile));
     assert!(battle.place_wall_equipment(tower, other_tile));
     battle.start_night();
@@ -1541,6 +1662,7 @@ fn simultaneous_strikes_spare_the_wall_below_the_tower_and_soldiers_off_the_plat
         tile.outward(),
         tile.center() + tile.tangent() * WALL_TILE_WIDTH,
     );
+    battle.mark_researched(Research::GuardTowers);
     assert!(battle.place_wall_equipment(tower, tile));
     battle.start_night();
     finish_guard_deployment(&mut battle);
@@ -1597,9 +1719,12 @@ fn idle_soldiers_patrol_at_different_times() {
 
 #[test]
 fn both_positions_on_each_wall_accept_searchlights() {
+    use super::orders::FortOrder;
+
     let mut battle = Battle::new(true);
     battle.scrap = 700;
     battle.research_upgrades.push(Research::SearchlightDesign);
+    battle.mark_researched(Research::GuardTowers);
     let [equipment, tower] = [WallEquipment::Searchlight, WallEquipment::Watchtower];
     let north = equipment.legacy_tile();
     let other_north = tower.legacy_tile();
@@ -1614,11 +1739,16 @@ fn both_positions_on_each_wall_accept_searchlights() {
         }
     }
     assert_eq!(battle.scrap, 700 - 8 * equipment.cost());
-    assert!(battle.place_wall_equipment(tower, north));
-    assert!(!battle.place_wall_equipment(tower, other_north));
-    assert_ne!(battle.watchtower_position(north), equipment.position(north));
+    for tile in WallEquipment::tiles() {
+        assert!(matches!(
+            battle.wall_equipment_blocker(tower, tile),
+            Some(EngineeringBlocker::NoWallSlot)
+        ));
+        assert!(!battle.issue_fort(FortOrder::WallEquipment(tower, tile)));
+    }
+    assert_eq!(battle.scrap, 700 - 8 * equipment.cost());
+    assert!(battle.watchtowers().next().is_none());
 
-    assert_eq!(battle.scrap, 700 - 8 * equipment.cost() - tower.cost());
     let saved = ron::to_string(&battle).unwrap();
     let mut restored: Battle = ron::from_str(&saved).unwrap();
     let lights: Vec<_> = restored.searchlights().collect();
@@ -1629,7 +1759,6 @@ fn both_positions_on_each_wall_accept_searchlights() {
         assert_eq!(light.range(), 880.);
         assert_eq!(light.clarity().slow, 8);
     }
-    assert_eq!(restored.watchtowers().next().unwrap().tile, north);
     restored.start_night();
 
     restored.fuel = 2;
@@ -2090,6 +2219,7 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
     };
 
     let mut battle = Battle::new(true);
+    battle.fence.tier = FenceTier::Reinforced;
     battle.build_fence();
     battle.upgrade_material();
     let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
@@ -2100,9 +2230,7 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
     battle.hit_wall(tile, tile.center(), wall_capacity * 0.07);
     battle.hit_wall(adjacent, adjacent.center(), wall_capacity * 0.5);
     battle.hit_wall(gate, gate.center(), wall_capacity * 0.07);
-    battle
-        .fence
-        .hit_panel(panel, battle.fence.max_health() / 20.);
+    battle.fence.hit_panel(panel, battle.fence.max_health());
     let scrap = battle.scrap;
     let ctx = egui::Context::default();
     let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(760., 570.));
@@ -2114,7 +2242,11 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
     for (art, texture, size) in [
         (EngineeringArt::MetalWall, wall_texture, vec2(256., 256.)),
         (EngineeringArt::Gate, gate_texture, vec2(480., 144.)),
-        (EngineeringArt::OuterFence, fence_texture, vec2(256., 256.)),
+        (
+            EngineeringArt::ReinforcedFence,
+            fence_texture,
+            vec2(256., 256.),
+        ),
     ] {
         ui.engineering_textures[art as usize] = Some(egui::load::SizedTexture::new(texture, size));
     }
@@ -2140,6 +2272,7 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
             egui::Shape::Text(text) if text.galley.text() == expected => Some((
                 text.visual_bounding_rect(),
                 text.galley.job.sections[0].format.font_id.size,
+                text.galley.rows.len(),
             )),
             _ => None,
         })
@@ -2167,9 +2300,9 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
         (
             RepairTarget::Fence(panel),
             panel.center(),
-            "Simple fence",
-            "50% health",
-            1,
+            "Reinforced fence",
+            "0% health",
+            3,
             fence_texture,
         ),
     ] {
@@ -2181,8 +2314,9 @@ fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
             vec![egui::Event::PointerMoved(screen(point))],
         );
         let shapes = frame(&mut battle, &mut ui, vec![]);
-        let (heading, heading_size) = label(&shapes, name).unwrap();
-        let (detail, detail_size) = label(&shapes, health).unwrap();
+        let (heading, heading_size, heading_rows) = label(&shapes, name).unwrap();
+        let (detail, detail_size, _) = label(&shapes, health).unwrap();
+        assert_eq!(heading_rows, 1, "{name} should fit on one row");
         let (_, card) = ui.repair_popover.unwrap();
         let price = cost.to_string();
         let button = shapes
@@ -2271,7 +2405,8 @@ fn near_and_far_hatches_walk_toward_the_wall_after_emerging() {
         assert!(battle.can_see(enemy.pos));
     }
     battle.spawn_from(Kind::WoodAnt, false, Vec2::X);
-    assert!(!battle.can_see(battle.enemies.last().unwrap().pos));
+    assert!(battle.enemies.last().unwrap().pos.length() > CLOSE_HATCH_RADIUS);
+    assert!(battle.can_see(battle.enemies.last().unwrap().emergence_pos()));
     battle.spawn_from(Kind::CrownTarantula, true, Vec2::NEG_X);
     let positions: Vec<_> = battle.enemies.iter().map(|enemy| enemy.pos).collect();
 
@@ -2343,6 +2478,46 @@ fn mortar_has_an_arc() {
     assert_eq!(screen, Vec2::new(50., 0.) + Vec2::new(0.31, 0.42) * 105.);
     assert_eq!(angle, 0.);
     assert_eq!(shot.position(1.), (Vec2::X * 100., 0.));
+}
+
+#[test]
+fn mounted_weapons_sweep_their_sectors_until_nightfall() {
+    let mut battle = Battle::new(true);
+    battle.scrap = 2_000;
+    battle.grant_blueprint_for_test(Gun::Mortar);
+    battle.research_upgrades.push(Research::FieldEmplacements);
+    assert!(battle.install(WALL_MOUNT_COUNT, Gun::Mortar));
+    assert!(battle.install(CAMP_MOUNT_COUNT, Gun::MachineGun));
+    battle.mounts[1].rate = Rate::Hold;
+
+    let slots = [1, WALL_MOUNT_COUNT, CAMP_MOUNT_COUNT];
+    let step = 0.05;
+    let mut limits = [(0.0_f32, 0.0_f32); 3];
+    let mut staggered = false;
+    for _ in 0..320 {
+        let previous = slots.map(|slot| battle.mounts[slot].aim);
+        battle.tick(step);
+        let angles = slots.map(|slot| {
+            let mount = battle.mounts[slot];
+            mount.outward.angle_to(mount.aim)
+        });
+        staggered |= (angles[0] - angles[1]).abs() > 0.2;
+        for (index, ((min, max), angle)) in limits.iter_mut().zip(angles).enumerate() {
+            let turn = previous[index].angle_to(battle.mounts[slots[index]].aim);
+            assert!(turn.abs() <= DAY_SCAN_TURN_SPEED * step as f32 + 0.0001);
+            assert!(angle.abs() <= DAY_SCAN_HALF_ANGLE + 0.0001);
+            *min = min.min(angle);
+            *max = max.max(angle);
+        }
+    }
+    assert!(staggered);
+    assert!(limits.iter().all(|&(min, max)| min < -0.5 && max > 0.5));
+    assert!(battle.shots.is_empty());
+
+    let dusk_aim = slots.map(|slot| battle.mounts[slot].aim);
+    battle.start_night();
+    battle.tick(step);
+    assert_eq!(slots.map(|slot| battle.mounts[slot].aim), dusk_aim);
 }
 
 #[test]
@@ -2517,15 +2692,16 @@ fn fence_shocks_each_enemy_after_its_own_second_of_powered_contact() {
 
 #[test]
 fn scheduled_fence_power_only_spends_fuel_at_night_and_survives_saves_and_dawn() {
+    let seconds_per_fuel = 1. / f64::from(FENCE_FUEL_PER_SECOND);
     let mut battle = Battle::new(true);
     battle.build_fence();
     battle.electrify();
-    battle.fuel = FENCE_FUEL_PER_SECOND;
+    battle.fuel = 1;
     assert!(!battle.fence_power_enabled());
     battle.toggle_fence_power();
     assert!(!battle.fence_powered());
     battle.tick(2.);
-    assert_eq!(battle.fuel, FENCE_FUEL_PER_SECOND);
+    assert_eq!(battle.fuel, 1);
     let mut battle: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
     assert!(battle.fence_power_enabled());
     assert!(!battle.fence_powered());
@@ -2533,17 +2709,17 @@ fn scheduled_fence_power_only_spends_fuel_at_night_and_survives_saves_and_dawn()
     battle.start_night();
     battle.next_spawn = battle.duration as f32;
     assert!(battle.fence_powered());
-    battle.tick(0.75);
-    assert_eq!(battle.fuel, FENCE_FUEL_PER_SECOND);
+    battle.tick(seconds_per_fuel * 0.75);
+    assert_eq!(battle.fuel, 1);
 
     battle.toggle_fence_power();
     battle.tick(2.);
-    assert_eq!(battle.fuel, FENCE_FUEL_PER_SECOND);
+    assert_eq!(battle.fuel, 1);
     battle.toggle_fence_power();
 
-    battle.time = battle.duration - 0.125;
+    battle.time = battle.duration - seconds_per_fuel * 0.125;
     let dawn_fuel = battle.fuel + battle.production().supplies[1];
-    battle.tick(0.125);
+    battle.tick(seconds_per_fuel * 0.125);
     assert_eq!(battle.phase, Phase::Day);
     assert_eq!(battle.fuel, dawn_fuel);
     assert!(battle.fence_power_enabled());
@@ -2552,23 +2728,23 @@ fn scheduled_fence_power_only_spends_fuel_at_night_and_survives_saves_and_dawn()
     assert_eq!(battle.fuel, dawn_fuel);
 
     let mut battle: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
-    battle.fuel = FENCE_FUEL_PER_SECOND;
+    battle.fuel = 1;
     battle.start_night();
     assert!(battle.fence_powered());
-    battle.tick(0.125);
+    battle.tick(seconds_per_fuel * 0.125);
     assert_eq!(battle.fuel, 0);
     assert!(!battle.fence_powered());
     battle.tick(1.);
     assert!(battle.fence_power_enabled());
 
-    battle.fuel = FENCE_FUEL_PER_SECOND;
+    battle.fuel = 1;
     assert!(battle.fence_powered());
 
     for panel in FencePanel::all() {
         battle.fence.hit_panel(panel, 1000.);
     }
     battle.tick(1.);
-    assert_eq!(battle.fuel, FENCE_FUEL_PER_SECOND);
+    assert_eq!(battle.fuel, 1);
     assert!(battle.fence_power_enabled());
     assert!(!battle.fence_powered());
     battle.toggle_fence_power();
@@ -2878,6 +3054,40 @@ fn land_corpses_linger_longer_as_enemy_size_increases() {
 }
 
 #[test]
+fn dawn_fades_existing_corpses_together_and_resumes_the_fade_after_reload() {
+    let mut battle = Battle::new(true);
+    battle.start_night();
+    battle.time = battle.duration;
+    for (kind, boss, age) in [
+        (Kind::WoodAnt, false, 0.),
+        (Kind::SandSpider, false, 4.9),
+        (Kind::CrownTarantula, true, 0.1),
+    ] {
+        battle.spawn_enemy(
+            kind,
+            boss,
+            Vec2::Y * (MOAT_OUTER + 24.),
+            EnemyState::Dead(age),
+        );
+        battle.enemies.last_mut().unwrap().life = 0.;
+    }
+
+    battle.tick(0.01);
+    assert_eq!(battle.phase, Phase::Day);
+    assert_eq!(battle.dawn_corpse_age, Some(0.));
+
+    let half = f64::from(DAWN_CORPSE_FADE_TIME) * 0.5;
+    battle.tick(half);
+    assert_eq!(battle.enemies.len(), 3);
+    assert_eq!(battle.dawn_corpse_age, Some(half as f32));
+    assert!(matches!(battle.enemies[0].state, EnemyState::Dead(age) if age < 1.));
+
+    let mut battle: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
+    battle.tick(half);
+    assert!(battle.enemies.is_empty());
+}
+
+#[test]
 fn moat_deaths_sink_in_open_water_and_linger_on_the_bridge() {
     let mut battle = Battle::new(true);
     battle.dig_moat();
@@ -2956,12 +3166,44 @@ fn night_waves_use_the_full_perimeter() {
     for enemy in battle
         .enemies
         .iter()
-        .filter(|enemy| enemy.pos.abs().max_element() > FIELD - 25.)
+        .filter(|enemy| enemy.pos.length() > CLOSE_HATCH_RADIUS)
     {
         let turns = enemy.pos.to_angle() / std::f32::consts::TAU;
         sectors[(turns.rem_euclid(1.) * 16.) as usize] = true;
     }
     assert!(sectors.into_iter().all(|populated| populated));
+}
+
+#[test]
+fn hatches_from_all_bearings_use_dry_open_ground_within_sight() {
+    let mut battle = Battle::new(false);
+    battle.build_fence();
+    for moat in [false, true] {
+        battle.moat = moat;
+        for kind in Kind::HIVE {
+            for sector in 0..72 {
+                battle.enemies.clear();
+                let angle = sector as f32 * std::f32::consts::TAU / 72.;
+                battle.spawn_from(kind, true, Vec2::from_angle(angle));
+                assert_eq!(
+                    battle.enemies.len(),
+                    1,
+                    "{kind:?}, bearing {sector}, moat {moat}"
+                );
+                let enemy = &battle.enemies[0];
+                let opening = enemy.emergence_pos();
+                assert!(battle.can_see(opening));
+                assert!(opening.length() <= OPEN_HATCH_RADIUS + 0.01);
+                assert!(ground_exit_clear(
+                    battle.hidden_scenery,
+                    &battle.traps,
+                    opening,
+                    enemy.size()
+                ));
+                assert!(enemy.pos.abs().max_element() > if moat { MOAT_OUTER } else { FENCE });
+            }
+        }
+    }
 }
 
 #[test]
@@ -2982,7 +3224,10 @@ fn first_night_has_a_close_hatch_and_later_waves_add_pressure_and_variety() {
         battle
             .enemies
             .iter()
-            .filter(|enemy| enemy.pos.abs().max_element() < FIELD - 24.)
+            .filter(|enemy| {
+                enemy.pos.length() <= CLOSE_HATCH_RADIUS + 0.01
+                    && Kind::GROUND_SPAWNS.contains(&enemy.kind)
+            })
             .map(|enemy| enemy.kind)
             .collect::<Vec<_>>()
     };
@@ -3057,7 +3302,7 @@ fn stronger_brood_and_bosses_are_weighted_toward_the_end_of_each_night() {
                         assert!(level >= night.saturating_add(2).min(Kind::MAX_LEVEL) - 1);
                     } else {
                         highest_wave_level = highest_wave_level.max(level);
-                        if enemy.pos.abs().max_element() < FIELD - 24. {
+                        if enemy.pos.length() <= CLOSE_HATCH_RADIUS + 0.01 {
                             continue;
                         }
                         assert!(level <= night + 1);
@@ -3149,6 +3394,7 @@ fn construction_sounds_distinguish_weapon_installs_and_upgrades() {
     battle.dig_moat();
     let tower = WallEquipment::Watchtower;
     let tile = tower.legacy_tile();
+    battle.mark_researched(Research::GuardTowers);
     assert!(battle.place_wall_equipment(tower, tile));
     assert!(!battle.place_wall_equipment(tower, tile));
 
@@ -3279,7 +3525,7 @@ fn only_arcing_camp_weapons_can_fire_across_the_yard() {
 }
 
 #[test]
-fn field_emplacements_have_two_slots_per_side_and_require_both_research_projects() {
+fn field_emplacements_have_two_slots_per_side_and_require_survey_optics() {
     let mut battle = Battle::new(true);
     let slot = CAMP_MOUNT_COUNT;
     let project = Research::FieldEmplacements;
@@ -3288,14 +3534,10 @@ fn field_emplacements_have_two_slots_per_side_and_require_both_research_projects
     battle.research_points = 50;
     assert!(!battle.install(slot, Gun::MachineGun));
     assert!(!battle.can_research(project));
-    for requirement in [
-        Research::Rangefinders,
-        Research::AreaDenial,
-        Research::FlamethrowerBlueprints,
-    ] {
-        assert!(!battle.can_research(project));
-        battle.complete_research(requirement);
-    }
+    battle.complete_research(Research::Rangefinders);
+    assert!(!battle.can_research(project));
+    battle.complete_research(Research::SurveyOptics);
+    assert!(battle.can_research(project));
 
     let balances = (battle.research_points, battle.scrap);
     battle.complete_research(project);
@@ -3367,7 +3609,7 @@ fn missile_launchers_fire_up_to_ten_missiles_together_from_separate_tubes() {
     mount.salvo_size = Some(u8::MAX);
     let pos = mount.pos;
     let price = mount.shot_supply(&spec);
-    assert_eq!(price, 24);
+    assert_eq!(price, 13);
 
     for i in (0..11).rev() {
         let direction = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 11.);
@@ -3686,10 +3928,49 @@ fn missile_salvo_size_survives_saves_and_legacy_hold_fire_is_preserved() {
 }
 
 #[test]
+fn cannon_turns_slowly_and_fires_once_aligned() {
+    let mut battle = Battle::new(true);
+    let gun = Gun::Cannon;
+    let mut mount = Mount::new(Vec2::Y * FORT, Vec2::Y, Some(gun));
+    let aim = mount.outward.rotate(Vec2::from_angle(1.2));
+    battle.spawn_enemy(
+        Kind::WoodAnt,
+        false,
+        mount.pos + aim * 150.,
+        EnemyState::Advance,
+    );
+    battle.enemies[0].facing = Vec2::ZERO;
+    let ammo = battle.ammo;
+    let step = 1. / 60.;
+
+    for _ in 0..60 {
+        battle.fire_mount(&mut mount, gun, 0., step);
+    }
+    assert!((mount.outward.angle_to(mount.aim) - 0.9).abs() < 0.001);
+    assert!(battle.shots.is_empty());
+    assert_eq!(battle.ammo, ammo);
+
+    for _ in 0..60 {
+        battle.fire_mount(&mut mount, gun, 0., step);
+        if !battle.shots.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(battle.shots.len(), 1);
+    assert!(mount.aim.abs_diff_eq(aim, 0.001));
+    assert!(
+        (battle.shots[0].start - mount.pos)
+            .normalize()
+            .abs_diff_eq(aim, 0.001)
+    );
+}
+
+#[test]
 fn cannon_range_trades_hit_chance_for_reach() {
     let impact = |setting, distance| {
         let mut battle = Battle::new(true);
         battle.grant_blueprint_for_test(Gun::Cannon);
+        battle.mark_researched(Research::Rangefinders);
         assert!(battle.install(0, Gun::Cannon));
         let mut mount = battle.mounts[0];
         mount.cannon_range = setting;
@@ -3704,20 +3985,30 @@ fn cannon_range_trades_hit_chance_for_reach() {
 
     assert_eq!(impact(CannonRange::Close, 150.), Some(0.));
     assert!(impact(CannonRange::Extended, 150.).unwrap() > Gun::Cannon.spec().splash);
-    assert_eq!(impact(CannonRange::Standard, 420.), None);
-    assert!(impact(CannonRange::Extended, 420.).is_some());
+    for (settings, distance) in CannonRange::ALL.windows(2).zip([290., 360., 450., 540.]) {
+        let (shorter, longer) = (settings[0], settings[1]);
+        assert!(shorter.miss_chance() < longer.miss_chance());
+        assert_eq!(impact(shorter, distance), None, "{shorter:?} at {distance}");
+        assert!(
+            impact(longer, distance).is_some(),
+            "{longer:?} at {distance}"
+        );
+    }
 }
 
 #[test]
 fn field_flamethrower_rejects_fire_through_the_fort_and_can_shoot_past_the_corner() {
     let gun = Gun::Flamethrower;
     let mut battle = Battle::new(true);
+    for mount in &mut battle.mounts {
+        mount.gun = None;
+    }
     battle.grant_blueprint_for_test(gun);
     battle.research_upgrades.push(Research::FieldEmplacements);
     let slot = battle
         .mounts
         .iter()
-        .position(|mount| mount.in_field() && mount.outward == Vec2::X && mount.pos.y < 0.)
+        .position(|mount| mount.in_field() && mount.outward == Vec2::X && mount.pos.y > 0.)
         .unwrap();
     assert!(battle.install(slot, gun));
     battle.mounts[slot].set_flame_power(MAX_FLAME_POWER);
@@ -3725,7 +4016,6 @@ fn field_flamethrower_rejects_fire_through_the_fort_and_can_shoot_past_the_corne
     let blocked = Vec2::new(FORT - 27., FORT + 11.);
     let clear = Vec2::new(FORT + 24., FORT + 11.);
     let range = mount.weapon_range(&gun.spec(), 0.);
-    assert_eq!(range, 456.);
     assert!(mount.pos.distance(blocked) < range);
 
     battle.spawn_enemy(Kind::WoodAnt, false, blocked, EnemyState::Advance);
@@ -3744,22 +4034,22 @@ fn field_flamethrower_rejects_fire_through_the_fort_and_can_shoot_past_the_corne
 }
 
 #[test]
-fn flame_power_increases_reach_and_uses_more_fuel() {
+fn flame_power_increases_reach_damage_and_fuel_use_without_changing_radius() {
     let gun = Gun::Flamethrower;
     let spec = gun.spec();
-    for (power, multiplier, price) in [
-        (1, 1., 3),
-        (2, 1.5, 6),
-        (3, 2., 12),
-        (4, 2.5, 18),
-        (MAX_FLAME_POWER, 3., 24),
+    for (power, range, damage, price) in [
+        (1, 90., 60., 1),
+        (2, 135., 75., 2),
+        (3, 180., 90., 4),
+        (4, 225., 105., 6),
+        (MAX_FLAME_POWER, 270., 120., 8),
     ] {
         let mut battle = Battle::new(true);
         battle.grant_blueprint_for_test(gun);
         battle.research_upgrades.push(Research::SurveyOptics);
         assert!(battle.install(0, gun));
         let mut mount = battle.mounts[0];
-        let pos = mount.pos + mount.outward * (spec.range * multiplier - 5.);
+        let pos = mount.pos + mount.outward * (range - 1.);
         battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
         battle.fuel = price;
         mount.set_flame_power(power - 1);
@@ -3770,8 +4060,15 @@ fn flame_power_increases_reach_and_uses_more_fuel() {
         mount.set_flame_power(power);
         let saved = ron::to_string(&mount).unwrap();
         let mut mount: Mount = ron::from_str(&saved).unwrap();
-        assert_eq!(mount.weapon_range(&spec, 0.), spec.range * multiplier);
+        assert_eq!(mount.weapon_range(&spec, 0.), range);
         assert_eq!(mount.shot_supply(&spec), price);
+
+        battle.enemies[0].pos = mount.pos + mount.outward * (range + 1.);
+        battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
+        assert!(battle.shots.is_empty());
+        assert_eq!(battle.fuel, price);
+
+        battle.enemies[0].pos = pos;
         battle.fuel = price - 1;
         battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
         assert!(battle.shots.is_empty());
@@ -3779,7 +4076,11 @@ fn flame_power_increases_reach_and_uses_more_fuel() {
 
         battle.fuel = price;
         battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
-        assert_eq!(battle.shots.len(), 1);
+        let [shot] = battle.shots.as_slice() else {
+            panic!("expected one flame shot");
+        };
+        assert_eq!(shot.damage, damage);
+        assert_eq!(shot.splash, spec.splash);
         assert_eq!(battle.fuel, 0);
     }
 }
@@ -3807,12 +4108,12 @@ fn legacy_flame_power_presets_keep_their_reach_and_hold_state() {
     let saved = ron::to_string(&mount).unwrap();
     let mount: Mount = ron::from_str(&saved).unwrap();
     assert_eq!(mount.flame_range_multiplier(), 1.5);
-    assert_eq!(mount.shot_supply(&gun.spec()), 6);
+    assert_eq!(mount.shot_supply(&gun.spec()), 2);
 }
 
 #[test]
 fn flame_impact_keeps_the_same_path_as_the_in_flight_jet() {
-    for (power, distance) in [(1, 147.), (3, 299.), (MAX_FLAME_POWER, 451.)] {
+    for (power, distance) in [(1, 85.), (3, 175.), (MAX_FLAME_POWER, 265.)] {
         let mut battle = Battle::new(true);
         battle.grant_blueprint_for_test(Gun::Flamethrower);
         battle.research_upgrades.push(Research::SurveyOptics);
@@ -3852,9 +4153,14 @@ fn flamethrower_waits_for_the_previous_cone_to_clear_before_retargeting() {
         mount.gun = None;
     }
     battle.grant_blueprint_for_test(gun);
+    battle.mark_researched(Research::GuardTowers);
+    let tower = WallEquipment::Watchtower;
+    assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
     assert!(battle.install(0, gun));
     battle.mounts[0].set_flame_power(MAX_FLAME_POWER);
     let mount = battle.mounts[0];
+    let range = mount.weapon_range(&gun.spec(), battle.weapon_range_bonus());
+    assert!((range - 435.6).abs() < 0.001);
     let first_target = mount.pos + mount.outward * 430.;
     battle.spawn_enemy(Kind::WoodAnt, false, first_target, EnemyState::Advance);
     battle.enemies[0].facing = Vec2::ZERO;
@@ -3905,6 +4211,8 @@ fn turret_rounds_hit_in_order_at_full_damage_until_stopped() {
         assert!(battle.install(0, gun));
         let mut mount = battle.mounts[0];
         mount.target = Target::Closest;
+        let price = mount.shot_supply(&spec);
+        assert_eq!(price, 8);
         for (along, across) in [
             (440., 0.),
             (360., 0.),
@@ -3924,7 +4232,7 @@ fn turret_rounds_hit_in_order_at_full_damage_until_stopped() {
         let ammo = battle.ammo;
         battle.fire_mount(&mut mount, gun, 0., 1. / 60.);
         assert_eq!(battle.shots.len(), 1);
-        assert_eq!(battle.ammo, ammo - spec.supply);
+        assert_eq!(battle.ammo, ammo - price);
         battle.projectiles(0.06);
         assert_eq!(battle.enemies[3].life, 0.);
         assert!(battle.enemies[2].life > 0.);
@@ -3946,7 +4254,7 @@ fn turret_rounds_hit_in_order_at_full_damage_until_stopped() {
         for enemy in &battle.enemies[4..] {
             assert_eq!(enemy.life, enemy.max_life);
         }
-        assert_eq!(battle.ammo, ammo - spec.supply);
+        assert_eq!(battle.ammo, ammo - price);
     }
 }
 
@@ -4005,16 +4313,39 @@ fn projectiles_respect_each_targets_armor() {
 
     let explosives = impact(
         Gun::Mortar,
-        &[Kind::WoodAnt, Kind::Bombardier, Kind::RhinoBeetle],
+        &[Kind::WoodAnt, Kind::SlateCentipede, Kind::Bombardier],
         false,
     );
-    assert!(explosives[0] > explosives[1] && explosives[1] > explosives[2]);
+    assert!(
+        explosives[0] > explosives[1] && explosives[1] > explosives[2],
+        "mortar damage by increasing armor: {explosives:?}",
+    );
     let beetle = [Kind::RhinoBeetle];
     let ant = impact(Gun::MachineGun, &[Kind::WoodAnt], false)[0];
     let beetle_damage = impact(Gun::MachineGun, &beetle, false)[0];
     let boss_damage = impact(Gun::MachineGun, &beetle, true)[0];
     assert!(ant > beetle_damage && beetle_damage > boss_damage);
     assert!(impact(Gun::Turret, &beetle, true)[0] > boss_damage);
+
+    let clustered = [Kind::WoodAnt, Kind::FireWasp];
+    for gun in [Gun::Cannon, Gun::Flamethrower, Gun::Mortar, Gun::Missile] {
+        let hits = impact(gun, &clustered, false);
+        assert!(hits[0] > 15., "{gun:?} against light ground brood");
+        assert_eq!(hits[1], 0., "{gun:?} splash against flyers");
+    }
+
+    let boss = [Kind::CrownTarantula];
+    let artillery_hit = impact(Gun::Artillery, &boss, true)[0];
+    let turret_hit = impact(Gun::Turret, &boss, true)[0];
+    for gun in [Gun::Mortar, Gun::Missile] {
+        let hit = impact(gun, &boss, true)[0];
+        assert!(
+            hit < artillery_hit * 0.5 && hit < turret_hit * 0.5,
+            "{gun:?}"
+        );
+    }
+    let turret_air = impact(Gun::Turret, &[Kind::FireWasp], false)[0];
+    assert!((turret_air - 6.).abs() < 0.01);
 }
 
 #[test]
@@ -4064,14 +4395,24 @@ fn trap_build_blocker_distinguishes_supply_shortages_from_the_trap_limit() {
         charges: TrapKind::Pit.charges(),
         cooldown: 0.,
         barrier_health: None,
+        barrier_angle: None,
+        barrier_span: None,
+        barrier_slot: None,
     };
-    assert_eq!(battle.trap_limit(), 24);
-    battle.traps.resize_with(24, filler);
+    assert_eq!(battle.trap_limit(), 20);
+    battle.traps.resize_with(20, filler);
     assert!(matches!(
         battle.trap_build_blocker(kind),
         Some(EngineeringBlocker::AtLimit)
     ));
     assert!(!battle.can_build_trap(kind));
+
+    // Older outposts could have built 24 traps before researching capacity.
+    battle.traps.resize_with(24, filler);
+    assert!(matches!(
+        battle.trap_build_count(kind),
+        Err(EngineeringBlocker::AtLimit)
+    ));
 
     battle.research_points = 100;
     battle.scrap = 1_000;
@@ -4079,11 +4420,15 @@ fn trap_build_blocker_distinguishes_supply_shortages_from_the_trap_limit() {
     assert!(!battle.can_research(Research::TrapCapacity));
     battle.complete_research(Research::WorkshopMethods);
     battle.complete_research(Research::SalvageSorting);
+    assert!(matches!(
+        battle.research_blocker(Research::ExpandedTrapCapacity),
+        Some(ResearchBlocker::Prerequisite(Research::TrapCapacity))
+    ));
     battle.complete_research(Research::TrapCapacity);
     assert!(!battle.researched(Research::MetalBarriers));
-    assert_eq!(battle.trap_limit(), 36);
+    assert_eq!(battle.trap_limit(), 50);
     assert!(battle.can_build_trap(kind));
-    battle.traps.resize_with(35, filler);
+    battle.traps.resize_with(49, filler);
     assert!(matches!(battle.trap_build_count(kind), Ok(1)));
     assert!(battle.place_trap(kind, -pos));
     assert!(matches!(
@@ -4091,10 +4436,20 @@ fn trap_build_blocker_distinguishes_supply_shortages_from_the_trap_limit() {
         Some(EngineeringBlocker::AtLimit)
     ));
 
+    battle.complete_research(Research::ExpandedTrapCapacity);
+    assert_eq!(battle.trap_limit(), 70);
+    assert!(matches!(battle.trap_build_count(TrapKind::Pit), Ok(20)));
+    battle.traps.resize_with(69, filler);
+    assert!(battle.place_trap(kind, pos - Vec2::X * 86.));
+    assert!(matches!(
+        battle.trap_build_blocker(TrapKind::Pit),
+        Some(EngineeringBlocker::AtLimit)
+    ));
+
     let saved = ron::to_string(&battle).unwrap();
     let restored: Battle = ron::from_str(&saved).unwrap();
-    assert_eq!(restored.trap_limit(), 36);
-    assert_eq!(restored.traps.len(), 36);
+    assert_eq!(restored.trap_limit(), 70);
+    assert_eq!(restored.traps.len(), 70);
 }
 
 #[test]
@@ -4109,6 +4464,7 @@ fn traps_keep_gate_and_moat_bridge_approaches_clear() {
         TrapKind::MetalBarrier,
     ] {
         let mut battle = Battle::new(true);
+        battle.scrap = 1_000;
         if kind == TrapKind::MetalBarrier {
             battle.mark_researched(Research::MetalBarriers);
         }
@@ -4154,21 +4510,56 @@ fn traps_keep_gate_and_moat_bridge_approaches_clear() {
 }
 
 #[test]
-fn traps_require_clear_daytime_ground_and_mines_trigger_once() {
+fn land_mines_require_clear_daytime_ground_and_detonate_once() {
     let mut battle = Battle::new(true);
     let pos = Vec2::new(0., FORT + 66.);
+    let ammo = battle.ammo;
     assert!(!battle.place_trap(TrapKind::Mine, Vec2::ZERO));
     assert!(battle.place_trap(TrapKind::Mine, pos));
-    assert_eq!(battle.ammo, 326);
+    assert_eq!(battle.traps[0].charges, 1);
+    assert_eq!(battle.ammo, ammo - TrapKind::Mine.cost()[1]);
     assert!(!battle.place_trap(TrapKind::Pit, pos));
     battle.start_night();
     assert!(!battle.place_trap(TrapKind::Fire, Vec2::new(0., -FORT - 70.)));
-    battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+    battle.spawn_enemy(Kind::RedScorpion, false, pos, EnemyState::Advance);
+    let blast_edge = pos + Vec2::X * MINE_BLAST_RADIUS;
+    battle.spawn_enemy(Kind::RhinoBeetle, false, blast_edge, EnemyState::Advance);
     let scrap = battle.scrap;
     battle.defenses(1. / 60.);
-    assert_eq!(battle.traps.len(), 0);
+    assert!(battle.traps.is_empty());
     assert_eq!(battle.kills, 1);
+    let bystander = &battle.enemies[1];
+    let damage = bystander.max_life - bystander.life;
+    let armor = bystander
+        .kind
+        .damage_multiplier(DamageKind::Explosive, false);
+    assert!((damage - 1200. * armor).abs() < 0.01);
     assert_eq!(battle.scrap, scrap);
+}
+
+#[test]
+fn reusable_traps_hold_charges_through_a_night_of_constant_pressure() {
+    let pos = Vec2::Y * (FORT + 66.);
+    for (kind, uses_after_night) in [
+        (TrapKind::Pit, 22),
+        (TrapKind::Fire, 7),
+        (TrapKind::Shock, 10),
+    ] {
+        let mut battle = Battle::new(true);
+        assert!(battle.place_trap(kind, pos));
+        battle.start_night();
+        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        battle.enemies[0].life = 10_000.;
+        for _ in 0..(NIGHT_DURATION * 4.) as u32 {
+            battle.defenses(0.25);
+        }
+        assert_eq!(battle.traps[0].charges, uses_after_night, "{}", kind.name());
+
+        // A trap still expires on its last activation.
+        battle.traps[0].charges = 1;
+        battle.defenses(kind.rearm_time());
+        assert!(battle.traps.is_empty(), "{}", kind.name());
+    }
 }
 
 #[test]
@@ -4239,14 +4630,352 @@ fn pits_slow_and_fire_traps_burn_their_targets() {
     battle.defenses(1. / 60.);
     assert!(battle.enemies[0].slow > 0.);
     assert!(battle.enemies[1].burn > 0.);
-    assert_eq!(battle.traps.len(), 1);
-    assert_eq!(battle.traps[0].charges, 7);
+    assert_eq!(battle.traps.len(), 2);
+    assert_eq!(battle.traps[0].charges, 29);
+    assert_eq!(battle.traps[1].charges, 11);
     let burn_area = battle
         .effects
         .iter()
         .find(|fx| matches!(fx.kind, FxKind::TrapFire))
         .expect("fire trap created a burn area");
     assert_eq!(burn_area.life, 6.);
+}
+
+#[test]
+fn barrier_lines_snap_connect_and_charge_only_for_successful_builds() {
+    use orders::FortOrder;
+
+    let mut battle = Battle::new(true);
+    battle.scrap = 100;
+    let start = Vec2::new(-48., FORT + 66.);
+    let end = start + Vec2::new(70., 64.);
+    let kind = TrapKind::Stakes;
+    let preview = battle.barrier_line(kind, start, end).unwrap();
+    assert_eq!(preview.segments.len(), 2);
+    assert_eq!(preview.scrap, 16);
+    assert!(preview.status == BarrierLineStatus::Clear);
+    assert_eq!(preview.segments[0].angle, std::f32::consts::FRAC_PI_4);
+    assert!(battle.issue_fort(FortOrder::PlaceBarrierLine(kind, start, end)));
+    assert_eq!(battle.trap_capacity_used(), 1);
+    assert_eq!(battle.scrap, 84);
+    let join = battle.traps[1].barrier_segment().unwrap().ends()[1];
+    assert_eq!(battle.barrier_start(join + Vec2::Y * 5.), join);
+    assert!(!battle.place_barrier_line(TrapKind::MetalBarrier, join, join + Vec2::X * 48.));
+    let stone = TrapKind::StoneBarrier;
+    let end = join + Vec2::X * 48.;
+    assert!(matches!(
+        battle.research_blocker(Research::StoneBarriers),
+        Some(ResearchBlocker::Prerequisite(Research::MetalBarriers))
+    ));
+    battle.mark_researched(Research::MetalBarriers);
+    assert!(matches!(
+        battle.barrier_build_blocker(stone),
+        Some(EngineeringBlocker::Research(Research::StoneBarriers))
+    ));
+    assert!(!battle.issue_fort(FortOrder::PlaceTrap(stone, -start)));
+    assert!(!battle.issue_fort(FortOrder::PlaceBarrierLine(stone, join, end)));
+    assert_eq!(battle.scrap, 84);
+    battle.scrap += Research::StoneBarriers.spec().scrap;
+    battle.research_points = 100;
+    battle.complete_research(Research::StoneBarriers);
+    assert!(battle.can_build_trap(stone));
+    assert!(battle.issue_fort(FortOrder::PlaceBarrierLine(stone, join, end)));
+    assert_eq!(battle.traps[2].barrier_health(), 325.);
+    assert_eq!(
+        battle
+            .barrier_sale(battle.traps[0].id, battle.traps[2].id)
+            .unwrap()
+            .ids
+            .len(),
+        3
+    );
+
+    let funds = battle.scrap;
+    let first_end = battle.traps[0].barrier_segment().unwrap().ends()[0];
+    assert!(!battle.place_barrier_line(kind, join, first_end));
+    assert!(!battle.place_barrier_line(kind, Vec2::Y * (FORT + 110.), Vec2::ZERO));
+    assert!(!battle.place_barrier_line(kind, start, Vec2::splat(f32::NAN)));
+    assert_eq!(battle.traps.len(), 3);
+    assert_eq!(battle.scrap, funds);
+
+    let restored: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
+    assert!(restored.traps[0].kind == kind);
+    assert_eq!(
+        restored.traps[0].barrier_angle,
+        Some(preview.segments[0].angle)
+    );
+    assert_eq!(restored.trap_capacity_used(), 2);
+    let id = battle.traps[0].id;
+    assert!(battle.sell_trap(id));
+    assert_eq!(battle.scrap, funds + 4);
+    assert_eq!(battle.trap_capacity_used(), 2);
+    let id = battle.traps[0].id;
+    assert!(battle.sell_trap(id));
+    assert_eq!(battle.trap_capacity_used(), 1);
+}
+
+#[test]
+fn selling_a_barrier_range_at_capacity_refunds_only_the_selected_barriers() {
+    let mut battle = Battle::new(true);
+    battle.scrap = 500;
+    battle.mark_researched(Research::MetalBarriers);
+    battle.mark_researched(Research::StoneBarriers);
+    let metal = TrapKind::MetalBarrier;
+    let stone = TrapKind::StoneBarrier;
+    assert!(metal.barrier_segment_cost() < stone.barrier_segment_cost());
+    assert!(metal.cost()[0] < stone.cost()[0]);
+    let y = FORT + 66.;
+    assert!(battle.place_trap(TrapKind::Mine, Vec2::new(0., y)));
+    let mine = battle.traps[0].id;
+    assert!(battle.place_barrier_line(metal, Vec2::new(-144., y), Vec2::new(-10., y)));
+    assert!(battle.place_barrier_line(stone, Vec2::new(48., y), Vec2::new(128., y)));
+    let outside = Vec2::new(0., y + 90.);
+    assert!(battle.place_barrier_line(stone, outside, outside));
+    let outside_id = battle.traps.last().unwrap().id;
+    while battle.trap_capacity_used() < battle.trap_limit() {
+        battle.push_trap(TrapKind::Mine, Vec2::Y * FIELD, None);
+    }
+    let capacity = battle.trap_limit();
+    battle.scrap = 0;
+    assert!(matches!(
+        battle.barrier_build_blocker(metal),
+        Some(EngineeringBlocker::AtLimit)
+    ));
+    let start = battle.barrier_at(Vec2::new(-144., y + 10.)).unwrap();
+    let end = battle.barrier_at(Vec2::new(96., y - 10.)).unwrap();
+    assert!(battle.barrier_sale(start, outside_id).is_none());
+    let sale = battle.barrier_sale(end, start).unwrap();
+    assert_eq!(
+        sale.ids,
+        battle.traps[1..6]
+            .iter()
+            .rev()
+            .map(|trap| trap.id)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        sale.scrap,
+        3 * metal.barrier_segment_cost() / 2 + stone.barrier_segment_cost()
+    );
+    let order = orders::FortOrder::SellBarriers(end, start);
+    battle.sounds.clear();
+    assert!(battle.issue_fort(order));
+    assert!(matches!(battle.sounds.as_slice(), [Sound::Sale]));
+    assert_eq!(battle.scrap, sale.scrap);
+    assert_eq!(battle.trap_capacity_used(), capacity - 3);
+    assert!(sale.ids.iter().all(|&id| battle.trap(id).is_none()));
+    assert!(battle.trap(mine).is_some());
+    assert!(battle.trap(outside_id).is_some());
+    assert!(!battle.issue_fort(order));
+    assert!(matches!(battle.sounds.as_slice(), [Sound::Sale]));
+    assert_eq!(battle.scrap, sale.scrap);
+
+    battle.start_night();
+    assert!(!battle.issue_fort(orders::FortOrder::SellBarriers(outside_id, outside_id)));
+    assert!(battle.trap(outside_id).is_some());
+}
+
+#[test]
+fn barrier_lines_share_trap_capacity_in_whole_slots() {
+    let mut battle = Battle::new(true);
+    battle.scrap = 100;
+    for _ in 0..battle.trap_limit() - 1 {
+        battle.push_trap(TrapKind::Mine, Vec2::Y * FIELD, None);
+    }
+    let start = Vec2::new(-48., FORT + 66.);
+    assert!(battle.place_barrier_line(TrapKind::Stakes, start, start + Vec2::X * 48.));
+    assert!(!battle.can_build_trap(TrapKind::Mine));
+    let start = start + Vec2::Y * 72.;
+    assert!(!battle.place_barrier_line(TrapKind::Stakes, start, start + Vec2::X * 96.));
+    assert!(!battle.place_barrier_line(TrapKind::Stakes, start, start));
+    assert_eq!(battle.trap_capacity_used(), battle.trap_limit());
+}
+
+#[test]
+fn barrier_routes_turn_and_skip_only_the_segments_that_overlap_traps() {
+    let kind = TrapKind::Stakes;
+    let mut battle = Battle::new(true);
+    battle.scrap = 500;
+    let y = FORT + 66.;
+    assert!(battle.place_trap(TrapKind::Mine, Vec2::new(0., y)));
+    let start = Vec2::new(-144., y);
+    let end = Vec2::new(10., y);
+    let line = battle.barrier_line(kind, start, end).unwrap();
+    assert!(line.status == BarrierLineStatus::Clear);
+    assert_eq!(line.segments.len(), 3);
+    assert_eq!(line.slots, 2);
+    assert_eq!(line.scrap, 3 * kind.barrier_segment_cost());
+    let funds = battle.scrap;
+    assert!(battle.place_barrier_line(kind, start, end));
+    assert_eq!(battle.scrap, funds - line.scrap);
+    assert_eq!(battle.trap_capacity_used(), 3);
+    assert!(battle.traps[0].kind == TrapKind::Mine);
+
+    let battle = Battle::new(true);
+    let start = Vec2::new(-170., y);
+    let end = start + Vec2::new(168., 96.);
+    let line = battle.barrier_line(kind, start, end).unwrap();
+    assert!(line.status == BarrierLineStatus::Clear);
+    assert!(
+        line.segments
+            .windows(2)
+            .any(|pair| pair[0].angle != pair[1].angle)
+    );
+    for pair in line.segments.windows(2) {
+        assert!(pair[0].ends()[1].abs_diff_eq(pair[1].ends()[0], 0.01));
+    }
+
+    // The north field mount is centered at (140, 414) along the direct route.
+    let start = Vec2::new(56., 414.);
+    let end = Vec2::new(224., 414.);
+    let line = battle.barrier_line(kind, start, end).unwrap();
+    assert!(line.status == BarrierLineStatus::Clear);
+    assert!(
+        line.segments
+            .iter()
+            .any(|segment| (segment.pos.y - start.y).abs() >= 24.)
+    );
+    assert!(line.segments.last().unwrap().ends()[1].abs_diff_eq(end, 0.01));
+}
+
+#[test]
+fn cropped_barriers_leave_a_walkable_gap_over_a_shock_trap() {
+    let mut battle = Battle::new(true);
+    battle.scrap = 500;
+    let kind = TrapKind::Stakes;
+    let y = FORT + 66.;
+    let shock = Vec2::new(14., y);
+    assert!(battle.place_trap(TrapKind::Shock, shock));
+    let start = Vec2::new(-144., y);
+    let end = Vec2::new(144., y);
+    let preview = battle.barrier_line(kind, start, end).unwrap();
+    assert!(preview.status == BarrierLineStatus::Clear);
+
+    let (left, right) = preview
+        .segments
+        .windows(2)
+        .find(|pair| pair[0].pos.x < shock.x && pair[1].pos.x > shock.x)
+        .map(|pair| (pair[0], pair[1]))
+        .unwrap();
+    assert!(left.length < 48. && right.length < 48.);
+    let clearance = TrapKind::Shock.footprint();
+    let left_gap = shock.x - left.ends()[1].x;
+    let right_gap = right.ends()[0].x - shock.x;
+    for gap in [left_gap, right_gap] {
+        assert!((clearance..clearance + 1.).contains(&gap));
+    }
+    let funds = battle.scrap;
+    assert!(battle.place_barrier_line(kind, start, end));
+    assert_eq!(battle.scrap, funds - preview.scrap);
+    let mut battle: Battle = ron::from_str(&ron::to_string(&battle).unwrap()).unwrap();
+    assert!(
+        battle
+            .traps
+            .iter()
+            .filter_map(Trap::barrier_segment)
+            .any(|segment| segment.length == left.length)
+    );
+
+    let charges = battle.traps[0].charges;
+    battle.start_night();
+    battle.spawn_enemy(
+        Kind::RedScorpion,
+        false,
+        shock + Vec2::new(27., 64.),
+        EnemyState::Advance,
+    );
+    for _ in 0..160 {
+        battle.move_enemies(0.05);
+        battle.defenses(0.05);
+        if battle.enemies[0].pos.y < y - 10. {
+            break;
+        }
+    }
+    let crossing = battle.enemies[0].pos;
+    assert!(
+        crossing.y < y - 10. && (crossing.x - shock.x).abs() < clearance,
+        "{crossing:?}"
+    );
+    assert!(battle.traps[0].charges < charges);
+    assert!(battle.traps[1..].iter().all(|trap| trap.condition() == 1.));
+}
+
+#[test]
+fn brood_take_short_barrier_detours_and_attack_long_or_forced_blocks() {
+    use crate::hive::{BarrierTactic, Order, Side};
+
+    for (half_width, tactic, attacks) in [
+        (72., BarrierTactic::Detour, false),
+        (288., BarrierTactic::Detour, true),
+        (72., BarrierTactic::Break, true),
+    ] {
+        let mut battle = Battle::new(true);
+        battle.scrap = 1000;
+        battle.mark_researched(Research::StoneBarriers);
+        let y = FORT + 95.;
+        assert!(battle.place_barrier_line(
+            TrapKind::StoneBarrier,
+            Vec2::new(-half_width, y),
+            Vec2::new(half_width, y),
+        ));
+        battle.enable_siege(Side::Hive);
+        battle.start_night();
+        if tactic == BarrierTactic::Break {
+            let charges = battle.hive.as_ref().unwrap().charges;
+            assert!(battle.issue(orders::PlayerOrder::Hive(Order::BarrierTactic(tactic))));
+            assert_eq!(battle.hive.as_ref().unwrap().charges, charges);
+        }
+        battle.spawn_enemy(
+            Kind::RedScorpion,
+            false,
+            Vec2::Y * (y + 60.),
+            EnemyState::Advance,
+        );
+        let mut attacked = false;
+        for _ in 0..220 {
+            battle.move_enemies(0.05);
+            if matches!(
+                battle.enemies[0].state,
+                EnemyState::Attack {
+                    barrier: Barrier::Stakes(_),
+                    ..
+                }
+            ) {
+                attacked = true;
+                break;
+            }
+            if battle.enemies[0].pos.y < y - 25. {
+                break;
+            }
+        }
+        assert_eq!(attacked, attacks, "{half_width} {tactic:?}");
+        if !attacks {
+            assert!(
+                battle.enemies[0].pos.y < y - 25.,
+                "{:?}",
+                battle.enemies[0].pos
+            );
+            let left = battle
+                .traps
+                .first()
+                .unwrap()
+                .barrier_segment()
+                .unwrap()
+                .ends()[0]
+                .x;
+            let right = battle
+                .traps
+                .last()
+                .unwrap()
+                .barrier_segment()
+                .unwrap()
+                .ends()[1]
+                .x;
+            let x = battle.enemies[0].pos.x;
+            assert!(x < left || x > right);
+            assert!(battle.traps.iter().all(|trap| trap.condition() == 1.));
+        }
+    }
 }
 
 #[test]
@@ -4265,7 +4994,7 @@ fn stakes_stop_enemies_until_they_break_and_shock_traps_still_trigger() {
     battle.defenses(1. / 60.);
     assert_eq!(battle.enemies[0].life, battle.enemies[0].max_life);
     assert!(battle.enemies[1..].iter().all(|enemy| enemy.slow > 0.));
-    assert_eq!(battle.traps[1].charges, 2);
+    assert_eq!(battle.traps[1].charges, 19);
     let trap = battle.traps[0].id;
 
     for _ in 0..120 {
@@ -4349,18 +5078,30 @@ fn metal_barrier_research_replaces_all_stakes_for_free_and_preserves_condition()
     battle.traps[0].barrier_health = None;
     battle.traps[0].charges = 2;
     assert_eq!(battle.traps[0].condition(), 0.5);
-    assert!(!battle.can_research(Research::MetalBarriers));
+    let defenses = [
+        Research::SearchlightDesign,
+        Research::TrapCapacity,
+        Research::MetalBarriers,
+    ];
+    for project in defenses {
+        assert!(matches!(
+            battle.research_blocker(project),
+            Some(ResearchBlocker::Prerequisite(Research::SalvageSorting))
+        ));
+    }
     assert!(!battle.place_trap(TrapKind::MetalBarrier, new_barrier));
 
     for project in [Research::WorkshopMethods, Research::SalvageSorting] {
         assert!(battle.can_research(project));
         battle.complete_research(project);
     }
-    assert!(battle.can_research(Research::TrapCapacity));
+    for project in defenses {
+        assert!(battle.can_research(project));
+    }
     battle.scrap = Research::MetalBarriers.spec().scrap;
     battle.complete_research(Research::MetalBarriers);
     assert!(battle.researched(Research::MetalBarriers));
-    assert_eq!(battle.trap_limit(), 24);
+    assert_eq!(battle.trap_limit(), 20);
     assert_eq!(battle.scrap, 0);
     let barrier = &battle.traps[0];
     assert_eq!(barrier.id, id);
@@ -4413,8 +5154,14 @@ fn every_route_rolls_its_duration_and_keeps_its_cost_with_or_without_a_jeep() {
         (false, [1..=2, 2..=3, 3..=4]),
         (true, [1..=1, 1..=2, 2..=3]),
     ] {
-        for (route, days) in Route::ALL.into_iter().zip(durations) {
+        for ((route, days), cost) in
+            Route::ALL
+                .into_iter()
+                .zip(durations)
+                .zip([[18, 28], [45, 64], [95, 144]])
+        {
             let spec = route.spec();
+            assert_eq!([spec.ammo, spec.fuel], cost);
             let mut scheduled = std::collections::BTreeSet::new();
             for seed in 0..16 {
                 let mut battle = Battle::new(true);
@@ -4460,7 +5207,7 @@ fn longer_expeditions_return_larger_hauls_and_survivor_groups() {
     for (route, multiplier, recruits) in [
         (Route::Scout, 1, 2),
         (Route::Convoy, 3, 5),
-        (Route::Recon, 9, 15),
+        (Route::Recon, 7, 15),
     ] {
         let mut battle = Battle::new(true);
         battle.population = 36;
@@ -4480,7 +5227,9 @@ fn longer_expeditions_return_larger_hauls_and_survivor_groups() {
             [[36, 36, 24], [132, 84, 72]].map(|haul| haul.map(|amount| amount * multiplier));
         assert_eq!(route.supply_range(), [minimum, maximum]);
         let result = &battle.expeditions.returns[0];
-        assert_eq!(result.resources[..3], maximum);
+        assert_eq!(result.resources, maximum);
+        assert_eq!(result.ammo_spent, route.spec().ammo);
+        assert_eq!(result.fuel_spent, Some(route.spec().fuel));
         assert_eq!(result.recruits, recruits);
         assert_eq!(battle.population, population + recruits);
         assert_eq!(
@@ -4488,6 +5237,21 @@ fn longer_expeditions_return_larger_hauls_and_survivor_groups() {
             [ammo + maximum[0], fuel + maximum[1], scrap + maximum[2]]
         );
     }
+}
+
+#[test]
+fn an_expedition_from_an_older_save_reports_its_original_ammo_cost() {
+    let mut battle = Battle::new(true);
+    let route = Route::Convoy;
+    let departure = ron::from_str("(return_day:2,crew:4,jeep:false,fuel_spent:Some(59))").unwrap();
+    battle.expeditions.routes[route as usize] = Some(departure);
+    battle.night = 2;
+    battle.random = 0x0e1f_c49b_d63b_809e;
+    battle.resolve_expeditions();
+
+    let result = &battle.expeditions.returns[0];
+    assert_eq!(result.ammo_spent, 34);
+    assert_eq!(result.fuel_spent, Some(59));
 }
 
 #[test]
@@ -4523,6 +5287,49 @@ fn an_expedition_blocks_all_routes_until_it_returns() {
         assert!(battle.expeditions.returns[0].route == Route::Convoy);
         assert!(battle.launch_expedition(Route::Recon));
     }
+}
+
+#[test]
+fn scavengers_leave_the_queen_and_resolve_once_at_dawn_after_loading() {
+    use crate::{
+        combat::orders::PlayerOrder,
+        hive::{Order, ScavengeRoute, Side, WorkerRole},
+    };
+
+    let mut battle = Battle::siege(Side::Hive);
+    let send = PlayerOrder::Hive(Order::Scavenge(ScavengeRoute::RootHollows));
+    assert!(!battle.issue(send));
+    assert!(battle.issue(PlayerOrder::Hive(Order::Assign {
+        chamber: WorkerRole::Essence as usize,
+        workers: 0,
+    })));
+    assert!(battle.issue(send));
+    let hive = battle.hive.as_ref().unwrap();
+    let trip = hive.scavenging.unwrap();
+    let (earliest, latest) = trip.return_window();
+    assert!((earliest..=latest).contains(&trip.return_day));
+    assert_eq!(hive.assigned(WorkerRole::Queen), 0);
+    assert_eq!(hive.population(), 6);
+    assert_eq!(hive.resources, [50, 22, 8]);
+    assert!(!battle.issue(send));
+    let bytes = crate::platform::save::encode_binary("Scavengers", &battle).unwrap();
+    let mut battle = crate::platform::save::load_bytes(&bytes).unwrap();
+    while battle.night < trip.return_day {
+        assert_eq!(battle.hive.as_ref().unwrap().scavenging.unwrap().crew, 2);
+        assert!(!battle.issue(send));
+        finish_quiet_night(&mut battle);
+    }
+    let hive = battle.hive.as_ref().unwrap();
+    let result = hive.last_scavenge.unwrap();
+    assert_eq!(result.day, trip.return_day);
+    assert_eq!(result.returned + result.lost, trip.crew);
+    assert!(hive.scavenging.is_none());
+    assert_eq!(hive.population(), 6 + result.returned);
+    finish_quiet_night(&mut battle);
+    assert_eq!(
+        battle.hive.as_ref().unwrap().last_scavenge.unwrap().day,
+        result.day
+    );
 }
 
 #[test]
@@ -4639,8 +5446,8 @@ fn each_side_can_edit_and_clear_its_ready_status_before_dusk() {
         kind: Kind::WoodAnt,
         approach: Approach::West,
     };
-    assert!(!battle.apply_order(Side::Outpost, PlayerOrder::Hive(Order::AddBrood(hatch))));
-    assert!(battle.apply_order(Side::Hive, PlayerOrder::Hive(Order::AddBrood(hatch))));
+    assert!(!battle.apply_order(Side::Outpost, PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
+    assert!(battle.apply_order(Side::Hive, PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
     assert_eq!(battle.hive.as_ref().unwrap().ready, [false, false]);
     battle.apply_order(Side::Outpost, PlayerOrder::Ready(true));
     battle.apply_order(Side::Hive, PlayerOrder::Ready(true));
@@ -4659,8 +5466,9 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
     let mut first_night_encounters = [false; 3];
     let mut first_sides = [false; Approach::ALL.len()];
     let mut previous_nominal = [0; 32];
+    let mut previous_low_tiers = [[0; 3]; 32];
     let mut highest_tier_seen = 0;
-    for night in 1..=16 {
+    for night in 1..=20 {
         for (seed, previous) in previous_nominal.iter_mut().enumerate() {
             let mut rng = fastrand::Rng::with_seed(seed as u64);
             let mut battle = Battle::siege(Side::Outpost);
@@ -4672,6 +5480,7 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
             first_sides[wave[0].approach as usize] = true;
 
             let mut side_counts = [0; Approach::ALL.len()];
+            let mut low_tiers = [0; 3];
             let mut previews = 0;
             let mut bosses = 0;
             let nominal_count = wave
@@ -4681,8 +5490,10 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
             if night > 1 {
                 // Optional finales can vary by two bodies. The basic army should
                 // grow without jumping by dozens of bodies between nights.
-                assert!(nominal_count + 2 >= *previous);
-                assert!(nominal_count <= *previous + 20);
+                assert!(
+                    nominal_count + 2 >= *previous && nominal_count <= *previous + 20,
+                    "night {night}, seed {seed}: {previous} to {nominal_count} enemies"
+                );
             }
             *previous = nominal_count;
 
@@ -4706,11 +5517,25 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
                 battle.spawn_hive_wave();
                 let spawned = &battle.enemies[first..];
                 let nominal = hatch.kind.hatch_count();
+                if level <= tier.min(3) && nominal == 1 {
+                    low_tiers[level as usize - 1] += 1;
+                }
                 let spread = if night >= 4 { nominal / 4 } else { 0 };
-                assert!((nominal - spread..=nominal + spread).contains(&spawned.len()));
-                for enemy in spawned {
-                    assert_eq!(enemy.kind, hatch.kind);
-                    assert_eq!(enemy.boss, boss);
+                let escort_limit = if hatch.kind == Kind::RhinoBeetle {
+                    if boss { 4 } else { 2 }
+                } else {
+                    0
+                };
+                assert!(
+                    (nominal - spread..=nominal + spread + escort_limit).contains(&spawned.len())
+                );
+                for (member, enemy) in spawned.iter().enumerate() {
+                    let escort = member > 0 && hatch.kind == Kind::RhinoBeetle;
+                    assert_eq!(enemy.kind, if escort { Kind::WoodAnt } else { hatch.kind });
+                    assert_eq!(enemy.boss, boss && !escort);
+                    if escort {
+                        assert!((enemy.pos - spawned[0].pos).dot(spawned[0].facing) < 0.);
+                    }
                     assert!(matches!(enemy.state, EnemyState::Emerging(0.)));
                     assert_eq!(enemy.approach, hatch.approach.bearing());
                     if index == 0 {
@@ -4720,6 +5545,13 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
                 side_counts[hatch.approach as usize] += 1;
             }
             assert!(previews <= 1 && bosses <= 1);
+            for (count, previous) in low_tiers.into_iter().zip(&mut previous_low_tiers[seed]) {
+                assert!(count >= *previous);
+                *previous = count;
+            }
+            if night == 18 {
+                assert!(low_tiers[0] >= 48 && low_tiers[1] >= 12 && low_tiers[2] >= 10);
+            }
             if night == 1 {
                 assert!(previews + bosses <= 1);
                 first_night_encounters[previews + 2 * bosses] = true;
@@ -4732,6 +5564,65 @@ fn solo_outpost_waves_grow_gradually_and_attack_from_every_side() {
     assert_eq!(first_night_encounters, [true; 3]);
     assert_eq!(first_sides, [true; 4]);
     assert_eq!(highest_tier_seen, Kind::MAX_LEVEL);
+}
+
+#[test]
+fn solo_outpost_hatches_reach_the_clearing_edge_early_and_survive_loading() {
+    use crate::hive::{Approach, Hive, Side};
+
+    for moat in [false, true] {
+        let mut far_sides = [false; Approach::ALL.len()];
+        let mut corner = false;
+        let mut checked_reload = false;
+        for seed in 0..128 {
+            let mut rng = fastrand::Rng::with_seed(seed);
+            let mut battle = Battle::siege(Side::Outpost);
+            battle.random = rng.u64(..);
+            if moat {
+                battle.apply_cheat(true);
+                battle.build_fence();
+                battle.dig_moat();
+                assert!(battle.moat);
+            }
+            battle.start_night_with_rng(&mut rng);
+            let hive = battle.hive.as_ref().unwrap();
+            assert!(hive.next_hatch < Hive::FIRST_HATCH);
+            assert!(hive.wave.len() > 13);
+            for index in 0..2 {
+                let hive = battle.hive.as_ref().unwrap();
+                battle.time = hive.next_hatch;
+                assert!(battle.time < 3.);
+                let approach = hive.wave[index].approach;
+                let first = battle.enemies.len();
+                battle.spawn_hive_wave();
+                for enemy in &battle.enemies[first..] {
+                    let opening = enemy.emergence_pos();
+                    assert!(battle.hatch_ground_is_clear(enemy.pos, opening, enemy.size()));
+                    corner |= opening.abs().min_element() > 575.;
+                    if scenery::clearing_distance(opening) < FIELD - 100. {
+                        continue;
+                    }
+                    far_sides[approach as usize] = true;
+                    if !checked_reload {
+                        assert!(!battle.hatch_is_clear(enemy.pos, enemy.size()));
+                        let snapshot = ron::to_string(&battle).unwrap();
+                        let mut restored: Battle = ron::from_str(&snapshot).unwrap();
+                        restored.restore_hatch_sites();
+                        let restored_enemy = restored
+                            .enemies
+                            .iter()
+                            .find(|restored| restored.id == enemy.id)
+                            .unwrap();
+                        assert_eq!(restored_enemy.pos, enemy.pos);
+                        checked_reload = true;
+                    }
+                }
+            }
+            assert!(battle.can_see(battle.enemies[0].pos));
+        }
+        assert_eq!(far_sides, [true; 4]);
+        assert!(corner && checked_reload);
+    }
 }
 
 #[test]
@@ -4756,20 +5647,25 @@ fn solo_balance_adjustments_follow_normal_spawn_and_dawn_rules() {
         battle.assign(Job::Armory, 2);
         battle.assign(Job::Engineering, 3);
     }
-    assert_eq!(solo.production().supplies, [2 * 43, 16, 3 * 22]);
+    assert_eq!(solo.production().supplies, [2 * 43, 16, 3 * 26]);
     assert_eq!(lan.production().supplies, [46, 16, 27]);
 
-    let kind = Kind::CrownTarantula;
-    for battle in [&mut solo, &mut lan] {
-        battle.night = 12;
-        battle.spawn_enemy(kind, true, Vec2::X * FIELD, EnemyState::Advance);
+    for (kind, boss) in [(Kind::WoodAnt, false), (Kind::CrownTarantula, true)] {
+        for (battle, nights) in [(&mut solo, &[1, 12][..]), (&mut lan, &[12][..])] {
+            for &night in nights {
+                let stats = if battle.lan {
+                    kind.stats(boss)
+                } else {
+                    kind.solo_stats(boss, night)
+                };
+                battle.night = night;
+                battle.spawn_enemy(kind, boss, Vec2::X * FIELD, EnemyState::Advance);
+                let enemy = battle.enemies.pop().unwrap();
+                assert_eq!(enemy.max_life, stats.health);
+                assert_eq!(enemy.strike_damage(), stats.damage);
+            }
+        }
     }
-    let enemy = &solo.enemies[0];
-    assert!(enemy.max_life < lan.enemies[0].max_life);
-    assert!(enemy.strike_damage() < lan.enemies[0].strike_damage());
-    let saved = ron::to_string(enemy).unwrap();
-    let restored: Enemy = ron::from_str(&saved).unwrap();
-    assert_eq!(restored.strike_damage(), enemy.strike_damage());
 }
 
 #[test]
@@ -4828,9 +5724,16 @@ fn solo_outpost_waves_ignore_hive_resources_and_upgrades_from_saves() {
 
     let mut battle = Battle::siege(Side::Outpost);
     let hive = battle.hive.as_mut().unwrap();
-    hive.resources = [0, 100, 100];
+    hive.apply_cheat(false);
+    hive.resources = [0, 100, 24];
     hive.mutation.fill(5);
-    assert!(hive.apply(Order::Research(Evolution::LayeredCarapace), false, 0.));
+    for project in [
+        Evolution::ChitinBrood,
+        Evolution::BurrowingBrood,
+        Evolution::LayeredCarapace,
+    ] {
+        assert!(hive.apply(Order::Research(project), false, 0.));
+    }
     let resources = hive.resources;
     let save = crate::platform::save::encode_binary("Solo Outpost", &battle).unwrap();
     let mut battle = crate::platform::save::load_bytes(&save).unwrap();
@@ -4881,11 +5784,17 @@ fn the_starting_outpost_can_defend_against_the_first_night() {
         }
         assert!(
             battle.phase == Phase::Day,
-            "seed {seed}: killed {} of {wave_size}, {:.0} wall, {} survivors, {} ammo",
+            "seed {seed}: killed {} of {wave_size}, {:.0} wall, {} survivors, {} ammo, live brood {:?}",
             battle.night_kills,
             battle.wall,
             battle.population,
             battle.ammo,
+            battle
+                .enemies
+                .iter()
+                .filter(|enemy| !matches!(enemy.state, EnemyState::Dead(_)))
+                .map(|enemy| (enemy.kind, enemy.pos, enemy.life))
+                .collect::<Vec<_>>(),
         );
     }
 }
@@ -4926,19 +5835,20 @@ fn the_solo_defender_builds_and_upgrades_weapons_without_a_daytime_economy() {
 }
 
 #[test]
-fn player_swarm_hatches_keep_their_headcount_and_fan_out() {
-    use crate::hive::{Approach, Hatch, Hive, Order, Side};
+fn player_swarm_purchases_hatch_individual_creatures() {
+    use crate::hive::{Approach, Hatch, Order, Side};
 
-    for (kind, count, size) in [
-        (Kind::DustMite, 12, EnemySize::Tiny),
-        (Kind::NeedleThrips, 8, EnemySize::Tiny),
-        (Kind::MossWeevil, 3, EnemySize::Small),
-    ] {
+    for kind in [Kind::DustMite, Kind::NeedleThrips, Kind::MossWeevil] {
         let mut battle = Battle::siege(Side::Hive);
-        battle.lan = true;
-        // Check the brood's movement without detours around scenery.
-        battle.hidden_scenery = u64::MAX;
         let hive = battle.hive.as_mut().unwrap();
+        if kind == Kind::MossWeevil {
+            assert!(hive.apply(
+                Order::Research(crate::hive::Evolution::DeepBrood),
+                false,
+                0.
+            ));
+            hive.dawn();
+        }
         if let Some(project) = hive.unlock_requirement(kind) {
             assert!(hive.apply(Order::Research(project), false, 0.));
         }
@@ -4946,51 +5856,119 @@ fn player_swarm_hatches_keep_their_headcount_and_fan_out() {
             kind,
             approach: Approach::West,
         };
-        assert!(hive.apply(Order::AddBrood(hatch), false, 0.));
-        let remaining_biomass = hive.resources[0] - kind.brood().cost;
-        battle.start_night();
-        battle.time = Hive::FIRST_HATCH;
-        battle.spawn_hive_wave();
-        battle.spawn_hive_wave();
-        let hive = battle.hive.as_ref().unwrap();
-        assert_eq!(hive.spawned, 1);
-        assert_eq!(hive.resources[0], remaining_biomass);
-        assert_eq!(battle.enemies.len(), count);
-        assert_eq!(kind.size_class(false), size);
-
-        let positions: Vec<_> = battle.enemies.iter().map(|enemy| enemy.pos).collect();
-        assert!(positions.iter().all(|pos| pos.x < -FIELD * 0.8));
-        battle.move_enemies(EMERGE_TIME * 0.5);
-        assert!(battle.enemies.iter().zip(&positions).all(|(enemy, &pos)| {
-            matches!(enemy.state, EnemyState::Emerging(_)) && enemy.pos == pos
-        }));
-        battle.move_enemies(EMERGE_TIME * 0.5);
-        let step = 0.15;
-        battle.move_enemies(step);
-        let (mut slowest, mut fastest) = (f32::INFINITY, 0_f32);
-        let (mut leftmost, mut rightmost) = (f32::INFINITY, f32::NEG_INFINITY);
-        for (enemy, initial) in battle.enemies.iter().zip(positions) {
-            assert_eq!(enemy.kind, kind);
-            assert!(enemy.pos.x > initial.x);
-            assert_eq!(enemy.approach, Vec2::NEG_X);
-
-            let movement = enemy.pos - initial;
-            slowest = slowest.min(movement.length());
-            fastest = fastest.max(movement.length());
-            let drift = movement.dot(initial.normalize().perp());
-            leftmost = leftmost.min(drift);
-            rightmost = rightmost.max(drift);
-        }
-        assert!(
-            fastest - slowest > kind.spec().speed * step * 0.08,
-            "{kind:?}"
+        let start = hive.resources;
+        let price = hive.hatch_price(kind);
+        assert!(hive.apply(Order::AddBrood(hatch, 5), false, 0.));
+        assert!(hive.apply(Order::RemoveBrood(kind, 4), false, 0.));
+        assert_eq!(hive.army_at(hatch), 1);
+        assert_eq!(hive.army_size(), 1);
+        assert_eq!(
+            hive.resources,
+            [start[0] - price[0], start[1] - price[1], start[2]]
         );
-        assert!(rightmost - leftmost > 1., "{kind:?}");
+        assert_eq!(hive.breeding_used(), kind.brood().breeding);
+
+        battle.start_night();
+        let hive = battle.hive.as_ref().unwrap();
+        assert_eq!(hive.wave, [hatch]);
+        battle.time = hive.next_hatch;
+        battle.spawn_hive_wave();
+        assert_eq!(battle.enemies.len(), 1);
+        assert_eq!(battle.enemies[0].kind, kind);
+        assert_eq!(battle.enemies[0].approach, Vec2::NEG_X);
     }
 }
 
 #[test]
-fn daily_brood_emerges_over_each_night_and_upgrades_apply_to_each_batch() {
+fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
+    use crate::hive::{Approach, AssaultPhase, Hatch, Order, Side, Tactic, WaveAbility};
+
+    let mut battle = Battle::siege(Side::Hive);
+    let hive = battle.hive.as_mut().unwrap();
+    for _ in 0..6 {
+        hive.dawn();
+    }
+    hive.resources = [100, 25, 100];
+    while !hive.tactic_unlocked(Tactic::Ability(WaveAbility::Frenzy)) {
+        assert!(hive.apply(Order::DiscoverTactic, false, 0.));
+    }
+    hive.resources[2] = 30;
+    let kind = Kind::WoodAnt;
+    let hatch = Hatch {
+        kind,
+        approach: Approach::North,
+    };
+    for _ in 0..5 {
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+    }
+    let phase = AssaultPhase::Main;
+    let mut settings = hive.wave_settings(phase);
+    settings.ability = WaveAbility::Frenzy;
+    assert!(hive.apply(Order::ChangeWave(phase, settings), false, 0.));
+    let encode = |battle| crate::platform::save::encode_binary("Assault plan", battle).unwrap();
+    let mut battle = crate::platform::save::load_bytes(&encode(&battle)).unwrap();
+    let hive = battle.hive.as_ref().unwrap();
+    assert_eq!(hive.wave_settings(phase), settings);
+    assert_eq!(hive.essence(), 18);
+    assert_eq!(hive.deployment().map(|wave| wave.len()), [2, 2, 1]);
+
+    battle.start_night();
+    battle.time = 9.;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 2);
+    assert_eq!(battle.enemies.len(), 2);
+    assert!(
+        !battle
+            .hive
+            .as_mut()
+            .unwrap()
+            .apply(Order::Surge, true, battle.time)
+    );
+    assert!(
+        battle
+            .enemies
+            .iter()
+            .all(|enemy| enemy.assault_bonus.is_default())
+    );
+
+    let mut encoded = Vec::new();
+    ciborium::into_writer(&battle, &mut encoded).unwrap();
+    let mut battle: Battle = ciborium::from_reader(encoded.as_slice()).unwrap();
+    battle.time = 10.74;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 2);
+    battle.time = 10.75;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 3);
+    battle.time = 15.24;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 3);
+    battle.time = 15.25;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 4);
+    for enemy in &battle.enemies[2..] {
+        assert_eq!(enemy.approach, Vec2::Y);
+        assert!((enemy.strike_damage() - kind.stats(false).damage * 1.20).abs() < 1e-5);
+    }
+    battle.time = 20.25;
+    assert!(
+        battle
+            .hive
+            .as_mut()
+            .unwrap()
+            .apply(Order::Surge, true, battle.time)
+    );
+    assert_eq!(
+        battle.hive.as_ref().unwrap().assault_schedule[4].time,
+        20.25
+    );
+    battle.spawn_hive_wave();
+    assert_eq!(battle.hive.as_ref().unwrap().spawned, 5);
+    assert!(battle.enemies[4].assault_bonus.is_default());
+}
+
+#[test]
+fn bought_brood_accumulates_and_casualties_return_at_full_health() {
     use crate::{
         combat::orders::PlayerOrder,
         hive::{Approach, Hatch, Order, Side},
@@ -5007,20 +5985,30 @@ fn daily_brood_emerges_over_each_night_and_upgrades_apply_to_each_batch() {
         approach: Approach::East,
     };
     for hatch in [ant, ant, spider, spider] {
-        assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch))));
+        assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
     }
-    assert!(battle.issue(PlayerOrder::Hive(Order::RemoveBrood(spider))));
+    assert!(battle.issue(PlayerOrder::Hive(Order::RemoveBrood(spider.kind, 1))));
+    let balances = battle.hive.as_ref().unwrap().resources;
     assert!(battle.issue(PlayerOrder::Hive(Order::Evolve(ant.kind))));
+    assert_eq!(
+        battle.hive.as_ref().unwrap().resources,
+        [balances[0], balances[1], balances[2] - 5]
+    );
 
     for night in 1..=2 {
+        if night == 2 {
+            assert!(!battle.issue(PlayerOrder::Hive(Order::RemoveBrood(ant.kind, 1))));
+            assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(ant, 1))));
+        }
         let hive = battle.hive.as_ref().unwrap();
         let biomass = hive.resources[0];
-        assert_eq!(hive.planned_brood(), 3);
+        assert_eq!(hive.army_size(), night as usize + 2);
         assert!(hive.wave.is_empty());
-        assert_eq!(hive.forecast().1, 10);
         battle.start_night();
-        assert_eq!(battle.hive.as_ref().unwrap().resources[0], biomass - 10);
-        assert!(!battle.issue(PlayerOrder::Hive(Order::AddBrood(ant))));
+        assert_eq!(battle.hive.as_ref().unwrap().resources[0], biomass);
+        assert!(!battle.issue(PlayerOrder::Hive(Order::AddBrood(ant, 1))));
+        assert!(!battle.issue(PlayerOrder::Hive(Order::RemoveBrood(ant.kind, 1))));
+        assert!(!battle.issue(PlayerOrder::Hive(Order::UndoBroodPurchases)));
         assert!(!battle.issue(PlayerOrder::Hive(Order::Evolve(ant.kind))));
         battle.tick(0.5);
         assert!(battle.enemies.is_empty());
@@ -5030,6 +6018,7 @@ fn daily_brood_emerges_over_each_night_and_upgrades_apply_to_each_batch() {
         assert_eq!(first.kind, ant.kind);
         assert_eq!(first.mutation, 2);
         assert!(first.max_life > ant.kind.stats(false).health);
+        assert_eq!(first.life, first.max_life);
         assert!(first.strike_damage() > ant.kind.stats(false).damage);
         assert!(first.pos.x < 0.);
 
@@ -5045,6 +6034,12 @@ fn daily_brood_emerges_over_each_night_and_upgrades_apply_to_each_batch() {
         assert_eq!(battle.enemies.len(), 3);
         assert_eq!(battle.enemies[2].kind, ant.kind);
         assert_eq!(battle.enemies[2].mutation, 2);
+        if night == 2 {
+            battle.time = battle.hive.as_ref().unwrap().next_hatch;
+            battle.tick(0.02);
+            assert_eq!(battle.enemies.len(), 4);
+            assert_eq!(battle.enemies[3].kind, ant.kind);
+        }
 
         battle.enemies.clear();
         battle.tick(NIGHT_DURATION - battle.time);
@@ -5057,38 +6052,45 @@ fn daily_brood_emerges_over_each_night_and_upgrades_apply_to_each_batch() {
 fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
     use crate::{
         combat::orders::PlayerOrder,
-        hive::{Approach, Evolution, Hatch, Order, Side},
+        hive::{Approach, Evolution, Hatch, Order, Side, WorkerRole},
     };
 
     let mut battle = Battle::siege(Side::Hive);
     let hive = battle.hive.as_mut().unwrap();
+    hive.apply_cheat(false);
     hive.resources = [100, 200, 200];
-    hive.research_points = 200;
     let hatch = Hatch {
         kind: Kind::StagBeetle,
         approach: Approach::West,
     };
     let research = |project| PlayerOrder::Hive(Order::Research(project));
-    assert!(!battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch))));
+    assert!(!battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
     assert!(!battle.issue(research(Evolution::SiegeBrood)));
     assert!(battle.issue(research(Evolution::ChitinBrood)));
     assert!(!battle.issue(research(Evolution::ChitinBrood)));
-    assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch))));
+    assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
     for project in [
+        Evolution::DeepBrood,
+        Evolution::HuskBrood,
         Evolution::SpringTendons,
         Evolution::AdrenalGlands,
+        Evolution::BurrowingBrood,
         Evolution::LayeredCarapace,
+        Evolution::EggStudies,
         Evolution::ScavengerCastes,
+        Evolution::ResinForaging,
+        Evolution::EssenceForaging,
         Evolution::FermentationChamber,
+        Evolution::IncubationBeds,
         Evolution::NurseryExpansion,
     ] {
         assert!(battle.issue(research(project)));
     }
 
     let hive = battle.hive.as_ref().unwrap();
-    assert_eq!(hive.income(), [65, 18, 9]);
-    assert_eq!(hive.capacity(), 24);
-    assert_eq!(hive.free_workers(), 4);
+    assert_eq!(hive.income(), [48, 16, 3]);
+    assert_eq!(hive.breeding_capacity(), 17);
+    assert_eq!(hive.assigned(WorkerRole::Queen), 4);
     let before = hive.resources;
     assert!(battle.issue(PlayerOrder::Hive(Order::Ferment)));
     assert!(!battle.issue(PlayerOrder::Hive(Order::Ferment)));
@@ -5099,13 +6101,9 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
 
     let saved = crate::platform::save::encode_binary("Evolved Hive", &battle).unwrap();
     let mut battle = crate::platform::save::load_bytes(&saved).unwrap();
-    assert!(
-        battle
-            .hive
-            .as_ref()
-            .unwrap()
-            .researched(Evolution::ChitinBrood)
-    );
+    let hive = battle.hive.as_ref().unwrap();
+    assert!(hive.researched(Evolution::ChitinBrood));
+    assert_eq!(hive.assigned(WorkerRole::Queen), 4);
     assert!(!battle.issue(PlayerOrder::Hive(Order::Ferment)));
     battle.start_night();
     assert!(!battle.issue(research(Evolution::SiegeBrood)));
@@ -5115,44 +6113,67 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
     let stats = hatch.kind.stats(false);
     assert_eq!(enemy.kind, hatch.kind);
     assert!((enemy.max_life - stats.health * 1.20).abs() < 0.001);
-    assert!((enemy.movement_speed(false) - spec.speed * 1.15).abs() < 0.001);
-    assert!((enemy.strike_damage() - stats.damage * 1.15).abs() < 0.001);
-    battle.hive.as_mut().unwrap().dawn();
-    assert!(battle.hive.as_ref().unwrap().can_ferment());
+    assert!((enemy.movement_speed(false) - spec.speed).abs() < 0.001);
+    assert!((enemy.strike_damage() - stats.damage).abs() < 0.001);
+    let hive = battle.hive.as_mut().unwrap();
+    let essence = hive.essence();
+    let points = hive.evolution_points();
+    hive.dawn();
+    assert_eq!(hive.essence(), essence + 3);
+    assert_eq!(hive.evolution_points(), points + 3);
+    assert!(hive.can_ferment());
 }
 
 #[test]
-fn biomass_shortfalls_limit_the_wave_without_changing_daily_assignments() {
+fn daily_breeding_capacity_and_both_resource_costs_apply_at_purchase() {
     use crate::hive::{Approach, Hatch, Hive, Order};
 
     let mut hive = Hive::default();
     hive.resources[0] = 7;
-    for kind in [Kind::WoodAnt, Kind::WoodAnt, Kind::SandSpider] {
-        assert!(hive.apply(
-            Order::AddBrood(Hatch {
+    let buy = |kind| {
+        Order::AddBrood(
+            Hatch {
                 kind,
                 approach: Approach::North,
-            }),
-            false,
-            0.,
-        ));
+            },
+            1,
+        )
+    };
+    assert!(hive.apply(buy(Kind::WoodAnt), false, 0.));
+    assert!(hive.apply(buy(Kind::SandSpider), false, 0.));
+    assert!(!hive.apply(buy(Kind::WoodAnt), false, 0.));
+    assert!(hive.apply(
+        Order::Research(crate::hive::Evolution::WingedBrood),
+        false,
+        0.
+    ));
+    hive.resources = [1000, 0, 0];
+    assert!(!hive.apply(buy(Kind::FireWasp), false, 0.));
+    hive.resources[1] = 1000;
+    for _ in 0..2 {
+        assert!(hive.apply(buy(Kind::FireWasp), false, 0.));
     }
-    let (wave, biomass) = hive.forecast();
-    assert_eq!(biomass, 7);
-    assert_eq!(
-        wave.iter().map(|hatch| hatch.kind).collect::<Vec<_>>(),
-        [Kind::WoodAnt, Kind::SandSpider],
-    );
+    assert_eq!(hive.breeding_used(), 8);
+    assert!(!hive.apply(buy(Kind::FireWasp), false, 0.));
+    for _ in 0..2 {
+        assert!(hive.apply(buy(Kind::DustMite), false, 0.));
+    }
+    assert_eq!(hive.breeding_used(), hive.breeding_capacity());
+    assert!(!hive.apply(buy(Kind::WoodAnt), false, 0.));
+    let before = hive.resources;
     hive.begin_night();
-    assert_eq!(hive.resources[0], 0);
-    assert_eq!(hive.wave.len(), 2);
+    assert_eq!(hive.resources, before);
+    assert_eq!(hive.wave.len(), 6);
     hive.dawn();
-    assert_eq!(hive.planned_brood(), 3);
-    assert_eq!(hive.forecast().0.len(), 3);
+    assert_eq!(hive.army_size(), 6);
+    assert_eq!(hive.breeding_used(), 0);
+    assert!(hive.apply(buy(Kind::FireWasp), false, 0.));
+    hive.begin_night();
+    assert_eq!(hive.wave.len(), 7);
 }
 
 #[test]
-fn flying_brood_hatches_farther_out_and_takes_off_toward_the_outpost() {
+fn flying_brood_hatches_on_visible_ground_and_takes_off_toward_the_outpost() {
     let mut battle = Battle::new(false);
     battle.moat = true;
     for kind in Kind::HIVE.into_iter().filter(|kind| kind.flies()) {
@@ -5172,8 +6193,11 @@ fn flying_brood_hatches_farther_out_and_takes_off_toward_the_outpost() {
                 battle.spawn_from(kind, false, Vec2::X);
             }
             let spawn_pos = battle.enemies[0].pos;
-            assert!(spawn_pos.x > ground_pos.x + 80., "{kind:?}");
+            if near {
+                assert!(spawn_pos.x > ground_pos.x, "{kind:?}");
+            }
             let opening = battle.enemies[0].emergence_pos();
+            assert!(battle.can_see(opening));
             assert!(moat_clearance(battle.moat, opening).is_none());
             battle.sounds.clear();
 
@@ -5239,28 +6263,27 @@ fn targeting_modes_and_weapon_damage_distinguish_ground_and_air() {
         pos + Vec2::X * 5.,
         EnemyState::Advance,
     );
-    for gun in [
-        Gun::MachineGun,
-        Gun::Cannon,
-        Gun::HeavyMachineGun,
-        Gun::Turret,
-    ] {
+    for gun in Gun::ALL {
         let mount = Mount::new(Vec2::Y * FORT, Vec2::Y, Some(gun));
         let allowed: Vec<_> = target_candidates(&battle, mount, Target::Closest, 320., 0., None)
             .map(|(index, _)| battle.enemies[index].kind)
             .collect();
-        assert_eq!(allowed.contains(&Kind::FireWasp), gun.can_hit_air());
+        assert_eq!(
+            allowed.contains(&Kind::FireWasp),
+            matches!(gun, Gun::HeavyMachineGun | Gun::Turret),
+            "{gun:?}",
+        );
     }
     let mut mount = Mount::new(Vec2::Y * FORT, Vec2::Y, Some(gun));
     assert_eq!(mount.anti_air_mode, AntiAirMode::Airborne);
     let spec = battle.gun_spec(gun);
     for (mode, eligible, damage, speed) in [
-        (AntiAirMode::Airborne, vec![1], 1.8, 7. / 1.6),
-        (AntiAirMode::Ground, vec![0], 0.55, 5. / 1.6),
-        (AntiAirMode::All, vec![0, 1], 0.55, 4. / 1.6),
+        (AntiAirMode::Airborne, vec![1], 1.8, 4.5),
+        (AntiAirMode::Ground, vec![0], 0.55, 3.),
+        (AntiAirMode::All, vec![0, 1], 0.55, 2.5),
     ] {
         mount.cooldown = 0.;
-        mount.set_anti_air_mode(mode);
+        mount.set_anti_air_mode(mode, &spec);
         let candidates: Vec<_> =
             target_candidates(&battle, mount, Target::Closest, spec.range, 0., None)
                 .map(|(index, _)| index)
@@ -5275,7 +6298,7 @@ fn targeting_modes_and_weapon_damage_distinguish_ground_and_air() {
     mount.cooldown = 0.;
     battle.fire_mount(&mut mount, gun, 0., 0.05);
     assert_eq!(battle.shots.last().unwrap().damage, spec.damage * 1.8);
-    assert!((mount.cooldown.recip() - 4. / 1.6).abs() < 0.001);
+    assert!((mount.cooldown.recip() - 2.5).abs() < 0.001);
 
     mount.rate = Rate::Hold;
     mount.cooldown = 0.;
@@ -5380,27 +6403,28 @@ fn tunnelers_cross_the_moat_and_fence_but_stop_at_the_fort_wall() {
 
 #[test]
 fn large_brood_step_over_field_barriers_and_fences_then_attack_the_wall() {
-    for kind in [TrapKind::Stakes, TrapKind::MetalBarrier] {
+    for (brood, boss, kind) in [
+        (Kind::RhinoBeetle, false, TrapKind::Stakes),
+        (Kind::CrownTarantula, true, TrapKind::MetalBarrier),
+    ] {
         let mut battle = Battle::new(true);
         if kind == TrapKind::MetalBarrier {
             battle.research_upgrades.push(Research::MetalBarriers);
         }
-        let barrier = Vec2::Y * (FORT + 70.);
+        let barrier = Vec2::Y * (FORT + 88.);
         assert!(battle.place_trap(kind, barrier));
         battle.build_fence();
         battle.start_night();
-        battle.spawn_enemy(
-            Kind::RhinoBeetle,
-            false,
-            Vec2::Y * (FENCE + 29.),
-            EnemyState::Advance,
-        );
-        for _ in 0..70 {
+        battle.spawn_enemy(brood, boss, Vec2::Y * (FENCE + 29.), EnemyState::Advance);
+        let wall_before = battle.wall;
+        for _ in 0..100 {
             battle.move_enemies(0.05);
-            if matches!(battle.enemies[0].state, EnemyState::Attack { .. }) {
+            assert!(battle.enemies[0].pos.y > FORT);
+            if battle.wall < wall_before {
                 break;
             }
         }
+        assert!(battle.wall < wall_before);
         assert!(battle.enemies[0].pos.y < barrier.y);
         assert!(matches!(
             battle.enemies[0].state,
@@ -5447,7 +6471,7 @@ fn crown_tarantulas_empower_nearby_brood_and_other_bosses_grant_haste() {
 }
 
 #[test]
-fn mortarbacks_launch_an_acid_lob_from_beyond_venom_range() {
+fn mortarbacks_lob_corrosive_acid_at_barriers_from_beyond_venom_range() {
     let mut battle = Battle::new(true);
     battle.start_night();
     battle.spawn_enemy(
@@ -5476,7 +6500,14 @@ fn mortarbacks_launch_an_acid_lob_from_beyond_venom_range() {
         battle
             .effects
             .iter()
-            .any(|fx| matches!(fx.kind, FxKind::AcidLob))
+            .any(|fx| matches!(fx.kind, FxKind::EtchingSpit))
+    );
+    battle.move_enemies(Kind::Bombardier.spec().interval * (ATTACK_IMPACT - SPIT_RELEASE));
+    assert!(
+        battle
+            .effects
+            .iter()
+            .any(|fx| matches!(fx.kind, FxKind::Corrosion))
     );
 }
 

@@ -118,7 +118,7 @@ const SPIT: AttackRig = AttackRig {
 
 // The rows follow Kind::HIVE in the game.
 #[allow(clippy::approx_constant)] // The joint coordinates are traced from the source art.
-pub const RIGS: [Rig; 19] = [
+pub const RIGS: [Rig; 20] = [
     Rig {
         name: "Bark ripper",
         legs: &[[0.45, 0.16], [0.56, 0.48], [0.69, 0.66], [0.8, 0.93]],
@@ -585,5 +585,38 @@ pub const RIGS: [Rig; 19] = [
         fast: true,
         accent: ([133.0, 129.0, 100.0], [0.08, 0.74], [0.25, 0.33]),
         eyes: Some([0.055, 0.234]),
+    },
+    Rig {
+        name: "Flintwing",
+        legs: &[[0.32, 0.24], [0.37, 0.28], [0.43, 0.34]],
+        hips: 0.125,
+        palette: [1.01, 0.98, 0.96],
+        stride: 0.95,
+        jaw: 0.25,
+        attack: Some(AttackRig {
+            thrust: 0.052,
+            wing_tuck: 0.8,
+            ..FLIGHT
+        }),
+        wings: Some(WingRig {
+            flutter: [0.34, 0.67, 0.10],
+            outline: &[
+                [0.10, 0.43],
+                [0.15, 0.45],
+                [0.20, 0.51],
+                [0.26, 0.57],
+                [0.33, 0.61],
+                [0.46, 0.59],
+                [0.46, 0.53],
+                [0.39, 0.46],
+                [0.32, 0.40],
+                [0.22, 0.37],
+                [0.16, 0.40],
+            ],
+        }),
+        joints: None,
+        fast: false,
+        accent: ([166., 125., 96.], [0.32, 0.48], [0.25, 0.17]),
+        eyes: None,
     },
 ];

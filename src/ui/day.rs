@@ -1,20 +1,24 @@
 use crate::combat::orders::FortOrder;
-use std::sync::Arc;
+use std::{borrow::Cow, ops::RangeInclusive, sync::Arc};
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Id, RichText, Stroke, StrokeKind};
 
 use crate::{
-    combat::{Battle, EngineeringBlocker, FENCE_FUEL_PER_SECOND, Job, Material, Phase, TrapKind},
+    combat::{
+        BarrierLineStatus, Battle, EngineeringBlocker, FENCE_FUEL_PER_SECOND, Job, Material, Phase,
+        TrapKind,
+    },
     outposts::research::Research,
     ui::{
         assets::EngineeringArt,
         hud::{
-            CURRENCY_ICON_WIDTH, Glyph, WALL_DANGER, currency_amount, glyph,
+            CURRENCY_ICON_WIDTH, Glyph, WALL_DANGER, currency_amount, glyph, glyph_widget,
             purchase::{BlockedStyle, PurchaseBlocker},
             trap_trigger,
         },
         interface::{
-            ACCENT, BORDER, INK, Interface, MUTED, action, shelter_portrait_uv, window_frame,
+            ACCENT, BORDER, INK, Interface, MUTED, action, action_surface, shelter_portrait_uv,
+            window_frame,
         },
         mobile,
     },
@@ -31,8 +35,8 @@ pub fn engineering(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface,
         }
         _ => traps(view, battle, &art),
     };
-    if let Some(placement) = placement {
-        ui.start_placement(placement);
+    if let Some(kind) = placement {
+        ui.start_placement(kind);
     }
 }
 
@@ -119,6 +123,7 @@ struct PurchaseCards<'a> {
 }
 
 const CARD_SPACING: egui::Vec2 = egui::vec2(14., 8.);
+const SECTION_TOP_GAP: f32 = 10.;
 const TWO_COLUMN_MIN_WIDTH: f32 = 540.;
 const CARD_ART_SIZE: f32 = 76.;
 const CARD_PAD: f32 = 10.;
@@ -131,48 +136,14 @@ struct PurchaseCard {
     blocked_style: Option<BlockedStyle>,
     title_color: Color32,
     title: Arc<egui::Galley>,
-    description: Arc<egui::Galley>,
-    status: Option<Arc<egui::Galley>>,
-    description_top: f32,
-    status_top: f32,
+    lines: [Option<PurchaseCardLine>; 3],
     height: f32,
 }
 
-fn purchase_grid<T>(
-    view: &mut egui::Ui,
-    art: &Icons,
-    prepare: impl FnOnce(&egui::Ui, &PurchaseCards) -> Vec<(T, PurchaseCard)>,
-) -> Option<T> {
-    let available = view.available_width();
-    let columns = if available >= TWO_COLUMN_MIN_WIDTH {
-        2.
-    } else {
-        1.
-    };
-    let cards = PurchaseCards {
-        art,
-        width: ((available - CARD_SPACING.x * (columns - 1.)) / columns).floor(),
-    };
-    let entries = prepare(view, &cards);
-    if entries.is_empty() {
-        return None;
-    }
-    let height = entries
-        .iter()
-        .map(|(_, card)| card.height)
-        .fold(0., f32::max);
-    let mut selected = None;
-    view.scope(|view| {
-        view.spacing_mut().item_spacing = CARD_SPACING;
-        view.horizontal_wrapped(|view| {
-            for (choice, card) in entries {
-                if cards.show(view, card, height).clicked() {
-                    selected = Some(choice);
-                }
-            }
-        });
-    });
-    selected
+struct PurchaseCardLine {
+    galley: Arc<egui::Galley>,
+    color: Color32,
+    top: f32,
 }
 
 impl PurchaseCards<'_> {
@@ -184,7 +155,19 @@ impl PurchaseCards<'_> {
         summary: &str,
         price: Price,
     ) -> egui::Response {
-        let card = self.prepare(view, icon, label, summary, price);
+        self.button_with_status(view, icon, label, summary, price, None)
+    }
+
+    fn button_with_status(
+        &self,
+        view: &mut egui::Ui,
+        icon: EngineeringArt,
+        label: &str,
+        summary: &str,
+        price: Price,
+        status: Option<&str>,
+    ) -> egui::Response {
+        let card = self.prepare(view, icon, label, summary, price, status);
         let height = card.height;
         self.show(view, card, height)
     }
@@ -196,9 +179,12 @@ impl PurchaseCards<'_> {
         label: &str,
         summary: &str,
         price: Price,
+        status: Option<&str>,
     ) -> PurchaseCard {
+        const DESCRIPTION_SIZE: f32 = 13.;
         const DESCRIPTION_GAP: f32 = 8.;
-        const STATUS_GAP: f32 = 4.;
+        const STATUS_GAP: f32 = 12.;
+        const BLOCKER_GAP: f32 = 4.;
 
         let enabled = price.blocker.is_none();
         let short_on_supplies = matches!(price.blocker, Some(PurchaseBlocker::Resources(_)));
@@ -224,39 +210,33 @@ impl PurchaseCards<'_> {
             title_color,
             (text_width - cost_width).max(1.),
         );
-        let description = painter.layout(
-            summary.to_owned(),
-            FontId::proportional(13.),
-            MUTED,
-            text_width,
-        );
-        let status = price
+        let blocker = price
             .blocker
             .as_ref()
             .zip(blocked_style.as_ref())
-            .map(|(blocker, style)| {
-                painter.layout(
-                    blocker.reason().into(),
-                    FontId::proportional(12.),
-                    style.text,
-                    text_width,
-                )
-            });
-        let description_top = title.size().y + DESCRIPTION_GAP;
-        let status_top = description_top + description.size().y + STATUS_GAP;
-        let content_height = status
-            .as_ref()
-            .map_or(status_top - STATUS_GAP, |text| status_top + text.size().y);
+            .filter(|(blocker, _)| status != Some(blocker.reason()));
+        let mut content_height = title.size().y;
+        let lines = [
+            Some((summary, DESCRIPTION_SIZE, MUTED, DESCRIPTION_GAP)),
+            status.map(|status| (status, DESCRIPTION_SIZE, ENGINEERING_ACCENT, STATUS_GAP)),
+            blocker.map(|(blocker, style)| (blocker.reason(), 12., style.text, BLOCKER_GAP)),
+        ]
+        .map(|line| {
+            line.map(|(text, size, color, gap)| {
+                let top = content_height + gap;
+                let galley =
+                    painter.layout(text.into(), FontId::proportional(size), color, text_width);
+                content_height = top + galley.size().y;
+                PurchaseCardLine { galley, color, top }
+            })
+        });
         PurchaseCard {
             icon,
             price,
             blocked_style,
             title_color,
             title,
-            description,
-            status,
-            description_top,
-            status_top,
+            lines,
             height: content_height.max(CARD_ART_SIZE) + 2. * CARD_PAD,
         }
     }
@@ -268,10 +248,7 @@ impl PurchaseCards<'_> {
             blocked_style,
             title_color,
             title,
-            description,
-            status,
-            description_top,
-            status_top,
+            lines,
             ..
         } = card;
         let enabled = price.blocker.is_none();
@@ -294,11 +271,9 @@ impl PurchaseCards<'_> {
                 spoken.push_str(" \u{b7} ");
                 spoken.push_str(&cost);
             }
-            spoken.push_str(" \u{b7} ");
-            spoken.push_str(description.text());
-            if let Some(blocker) = &price.blocker {
-                spoken.push_str(" · ");
-                spoken.push_str(blocker.reason());
+            for line in lines.iter().flatten() {
+                spoken.push_str(" \u{b7} ");
+                spoken.push_str(line.galley.text());
             }
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, spoken)
         });
@@ -321,18 +296,11 @@ impl PurchaseCards<'_> {
         );
         painter.rect_filled(well, 5, Color32::from_rgb(24, 31, 28));
         if let Some(texture) = self.art[icon as usize] {
-            let [u0, v0, u1, v1] = match icon {
-                EngineeringArt::Wood => [0.14, 0., 0.54, 1.],
-                EngineeringArt::Metal | EngineeringArt::Stone => [0.24, 0., 0.49, 1.],
-                _ => [0., 0., 1., 1.],
-            };
-            let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
-            let source_size = texture.size * uv.size();
-            let fit = ((well.size() - egui::Vec2::splat(4.)) / source_size).min_elem();
+            let fit = ((well.size() - egui::Vec2::splat(4.)) / texture.size).min_elem();
             painter.image(
                 texture.id,
-                egui::Rect::from_center_size(well.center(), source_size * fit),
-                uv,
+                egui::Rect::from_center_size(well.center(), texture.size * fit),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 if enabled || short_on_supplies {
                     Color32::WHITE
                 } else {
@@ -355,9 +323,8 @@ impl PurchaseCards<'_> {
                 currency_amount(painter, right, resource, amount, color, COST_SIZE) - COST_GAP;
         }
         painter.galley(egui::pos2(left, top), title, title_color);
-        painter.galley(egui::pos2(left, top + description_top), description, MUTED);
-        if let (Some(status), Some(style)) = (status, blocked_style) {
-            painter.galley(egui::pos2(left, top + status_top), status, style.text);
+        for line in lines.into_iter().flatten() {
+            painter.galley(egui::pos2(left, top + line.top), line.galley, line.color);
         }
 
         if enabled {
@@ -371,7 +338,7 @@ impl PurchaseCards<'_> {
 fn perimeter(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
     view.scope(|view| {
         view.spacing_mut().item_spacing = CARD_SPACING;
-        view.add_space(10.);
+        view.add_space(SECTION_TOP_GAP);
         if view.available_width() >= TWO_COLUMN_MIN_WIDTH {
             view.columns_const(|[wall, outer]| {
                 wall_cards(wall, battle, art);
@@ -406,14 +373,19 @@ fn wall_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
         Material::Stone => (EngineeringArt::StoneWall, EngineeringArt::StoneWall),
     };
     let repair_cost = battle.wall_repair_cost();
-    let repair = (repair_cost == 0).then_some(PurchaseBlocker::NotNeeded("Wall at full health"));
+    let repair_status = (repair_cost == 0).then_some("Wall at full health.");
     if cards
-        .button(
+        .button_with_status(
             view,
             repair_art,
             "Repair wall",
             "Restores every damaged wall section to full health.",
-            Price::new(battle, [repair_cost, 0, 0], repair),
+            Price::new(
+                battle,
+                [repair_cost, 0, 0],
+                repair_status.map(PurchaseBlocker::NotNeeded),
+            ),
+            repair_status,
         )
         .clicked()
     {
@@ -421,17 +393,13 @@ fn wall_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
     }
     let cost = battle.wall_level * 32;
     if cards
-        .button(
+        .button_with_status(
             view,
             reinforce_art,
             "Reinforce wall",
-            &format!(
-                "Wall health {:.0} / {:.0}\nAdds {} max wall health.",
-                battle.wall,
-                battle.wall_max,
-                Battle::WALL_REINFORCE_HEALTH,
-            ),
+            &format!("Adds {} max wall health.", Battle::WALL_REINFORCE_HEALTH),
             Price::scrap(battle, cost),
+            Some(&format!("Current max wall health: {:.0}", battle.wall_max)),
         )
         .clicked()
     {
@@ -571,6 +539,10 @@ fn engineering_perimeter_cards_follow_wall_and_fence_upgrades() {
             |view| perimeter(view, &mut battle, &art),
         );
         output.textures_delta.clear();
+        let max_health = format!("Current max wall health: {:.0}", battle.wall_max);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == max_health)
+        }));
         for (label, icon) in [
             ("Repair wall", repair),
             ("Reinforce wall", reinforce),
@@ -600,31 +572,79 @@ fn engineering_perimeter_cards_follow_wall_and_fence_upgrades() {
 }
 
 fn traps(view: &mut egui::Ui, battle: &Battle, art: &Icons) -> Option<TrapKind> {
-    purchase_grid(view, art, |view, cards| {
-        battle
-            .trap_choices()
-            .into_iter()
-            .map(|kind| {
-                let card = cards.prepare(
-                    view,
-                    kind.into(),
-                    kind.name(),
-                    kind.description(),
-                    Price::engineering(battle, kind.cost(), battle.trap_build_blocker(kind)),
-                );
-                (kind, card)
-            })
-            .collect()
+    view.scope(|view| {
+        view.spacing_mut().item_spacing = CARD_SPACING;
+        view.add_space(SECTION_TOP_GAP);
+        let traps =
+            |view: &mut egui::Ui| trap_cards(view, battle, art, "Traps", &Battle::FIELD_TRAPS);
+        let barriers =
+            |view: &mut egui::Ui| trap_cards(view, battle, art, "Barriers", &TrapKind::BARRIERS);
+        if view.available_width() >= TWO_COLUMN_MIN_WIDTH {
+            view.columns_const(|[left, right]| traps(left).or(barriers(right)))
+        } else {
+            let selected = traps(view);
+            view.add_space(6.);
+            selected.or(barriers(view))
+        }
     })
+    .inner
+}
+
+fn trap_cards(
+    view: &mut egui::Ui,
+    battle: &Battle,
+    art: &Icons,
+    title: &str,
+    kinds: &[TrapKind],
+) -> Option<TrapKind> {
+    let cards = perimeter_section(view, art, title);
+    let mut selected = None;
+    for &kind in kinds {
+        let (cost, blocker, description) = if kind.is_barrier() {
+            (
+                [kind.barrier_segment_cost(), 0, 0],
+                battle.barrier_build_blocker(kind),
+                Cow::Borrowed(kind.description()),
+            )
+        } else {
+            let uses = kind.charges();
+            let unit = if uses == 1 { "use" } else { "uses" };
+            (
+                kind.cost(),
+                battle.trap_build_blocker(kind),
+                Cow::Owned(format!("{} {uses} {unit}.", kind.description())),
+            )
+        };
+        if cards
+            .button(
+                view,
+                kind.into(),
+                kind.name(),
+                &description,
+                Price::engineering(battle, cost, blocker),
+            )
+            .clicked()
+        {
+            selected = Some(kind);
+        }
+    }
+    selected
 }
 
 pub fn placement_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interface) {
-    let Some(trap) = ui.placement else {
+    if ui.barrier_sale.is_some() {
+        barrier_sale_hint(ctx, battle, ui);
+        return;
+    }
+    let Some(kind) = ui.placement else {
         return;
     };
-    let kind = battle.trap_for_construction(trap);
-    let remaining = battle.trap_build_count(kind).unwrap_or_default();
-    let title = format!("{} · {remaining} left", kind.name());
+    let title = if kind.is_barrier() {
+        kind.name().to_owned()
+    } else {
+        let remaining = battle.trap_build_count(kind).unwrap_or_default();
+        format!("{} · {remaining} left", kind.name())
+    };
     let vp = ctx.content_rect();
     let touch_input = mobile::compact(vp) || ui.touch_input;
     let height = if touch_input { mobile::TAP_HEIGHT } else { 34. };
@@ -640,10 +660,38 @@ pub fn placement_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interfa
                             view.set_max_width((vp.width() - 126.).clamp(100., 340.));
                             view.label(RichText::new(title).color(ENGINEERING_ACCENT).strong());
                             view.label(RichText::new(ui.placement_hint).size(13.).color(MUTED));
+                            if let Some(line) = &ui.barrier_preview {
+                                let count = line.segments.len();
+                                let label = format!(
+                                    "{count} {} · {} scrap · {} trap {}",
+                                    if count == 1 { "segment" } else { "segments" },
+                                    line.scrap,
+                                    line.slots,
+                                    if line.slots == 1 { "slot" } else { "slots" },
+                                );
+                                use BarrierLineStatus::*;
+                                let status = match line.status {
+                                    Clear => None,
+                                    Blocked => Some("Needs clear, visible ground"),
+                                    Occupied => Some("No open segments on this route"),
+                                    Capacity => Some("Not enough trap slots"),
+                                    Supplies => Some("Not enough scrap"),
+                                    Unavailable => Some("Construction unavailable"),
+                                };
+                                view.label(RichText::new(label).size(13.).color(
+                                    if status.is_none() {
+                                        ENGINEERING_ACCENT
+                                    } else {
+                                        WALL_DANGER
+                                    },
+                                ));
+                                if let Some(status) = status {
+                                    view.label(RichText::new(status).size(13.).color(WALL_DANGER));
+                                }
+                            }
                         });
                         if action(view, "Finish", true, false, 78., height, 15.) {
-                            ui.placement = None;
-                            ui.placement_preview = None;
+                            ui.cancel_placement();
                         }
                     });
                     if battle.trap_trigger(kind).is_some() {
@@ -655,6 +703,102 @@ pub fn placement_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interfa
                     }
                 });
         });
+}
+
+fn barrier_sale_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interface) {
+    let Some(selection) = &ui.barrier_sale else {
+        return;
+    };
+    let count = selection.quote.ids.len();
+    let refund = selection.quote.scrap;
+    let (start, end, locked) = (selection.start, selection.end, selection.locked);
+    let touch = ui.touch_input;
+    let height = if touch || mobile::compact(ctx.content_rect()) {
+        mobile::TAP_HEIGHT
+    } else {
+        34.
+    };
+    let instruction = if touch {
+        "Tap another barrier to extend the selection."
+    } else {
+        "Hover another barrier and click to lock the range."
+    };
+    egui::Area::new(Id::new("barrier-sale"))
+        .anchor(Align2::CENTER_BOTTOM, [0., -18.])
+        .fade_in(false)
+        .show(ctx, |view| {
+            window_frame()
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(view, |view| {
+                    let noun = if count == 1 { "barrier" } else { "barriers" };
+                    view.horizontal(|view| {
+                        glyph_widget(view, Glyph::Trap, ENGINEERING_ACCENT, 18.);
+                        view.label(
+                            RichText::new(format!("{count} {noun} selected"))
+                                .color(ENGINEERING_ACCENT)
+                                .strong(),
+                        );
+                    });
+                    if !locked {
+                        view.label(RichText::new(instruction).size(13.).color(MUTED));
+                    }
+                    view.add_space(5.);
+                    view.horizontal(|view| {
+                        if barrier_sell_button(view, refund, height)
+                            && battle.issue_fort(FortOrder::SellBarriers(start, end))
+                        {
+                            crate::ui::audio::set_ui_click(view.ctx(), false);
+                            ui.cancel_placement();
+                        }
+                        if action(view, "Cancel", true, false, 86., height, 15.) {
+                            ui.cancel_placement();
+                        }
+                    });
+                });
+        });
+}
+
+fn barrier_sell_button(view: &mut egui::Ui, refund: u32, height: f32) -> bool {
+    let amount = refund.to_string();
+    let refund_size = 13.5;
+    let amount_width = view
+        .painter()
+        .layout_no_wrap(amount.clone(), FontId::monospace(refund_size), INK)
+        .size()
+        .x;
+    let (rect, response, color) =
+        action_surface(view, true, true, (84. + amount_width).max(108.), height);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("Sell for {refund} scrap"),
+        )
+    });
+    let painter = view.painter();
+    glyph(
+        painter,
+        egui::pos2(rect.left() + 14., rect.center().y),
+        Glyph::Sell,
+        ACCENT,
+        0.75,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 28., rect.center().y),
+        Align2::LEFT_CENTER,
+        "Sell",
+        FontId::proportional(15.),
+        color,
+    );
+    currency_amount(
+        painter,
+        rect.right_center() - egui::vec2(11., 0.),
+        Glyph::Scrap,
+        amount,
+        color,
+        refund_size,
+    );
+    response.clicked()
 }
 
 const SHELTER_READOUT_ICON_SIZE: f32 = 18.;
@@ -698,7 +842,7 @@ pub fn shelter(
             (
                 icon,
                 format!("+{amount}"),
-                format!("+{amount} {description}"),
+                format!("+{amount} {description} next day"),
             )
         };
         let readouts = match job {
@@ -718,17 +862,13 @@ pub fn shelter(
         };
         rows.row(view, name, portrait, soldiers, readouts, |view| {
             if soldiers {
-                view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-                    view.label(
-                        RichText::new(count.to_string())
-                            .color(ACCENT)
-                            .size(26.)
-                            .strong(),
-                    )
-                    .on_hover_text(format!(
+                rows.fixed_count(
+                    view,
+                    count,
+                    format!(
                         "Survivors without a specialist assignment become {troops}. Keep two per guard tower and at least one on patrol. You lose when the last patroller falls."
-                    ));
-                });
+                    ),
+                );
             } else if let Some(next) = rows.assign(
                 view,
                 name,
@@ -766,10 +906,6 @@ impl WorkforceRows {
             .fonts_mut(|fonts| fonts.row_height(&FontId::proportional(SHELTER_READOUT_FONT_SIZE)))
             .max(SHELTER_READOUT_ICON_SIZE);
         view.spacing_mut().item_spacing.y = ROW_GAP;
-        let style = view.style_mut();
-        if let Some(font) = style.text_styles.get_mut(&style.drag_value_text_style) {
-            font.size = 17.;
-        }
         Self {
             narrow,
             control_size: if narrow { mobile::TAP_HEIGHT } else { 36. },
@@ -830,6 +966,18 @@ impl WorkforceRows {
             });
     }
 
+    pub(super) fn fixed_count(&self, view: &mut egui::Ui, count: u32, hint: impl Into<String>) {
+        view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+            view.label(
+                RichText::new(count.to_string())
+                    .color(ACCENT)
+                    .size(26.)
+                    .strong(),
+            )
+            .on_hover_text(hint.into());
+        });
+    }
+
     pub(super) fn assign(
         &self,
         view: &mut egui::Ui,
@@ -839,37 +987,71 @@ impl WorkforceRows {
         increase_hint: &str,
         decrease_hint: &str,
     ) -> Option<u32> {
-        let mut next = count;
-        view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-            let size = egui::Vec2::splat(self.control_size);
-            let increase = view
-                .add_enabled(
-                    count < limit,
-                    egui::Button::new(RichText::new("+").size(19.)).min_size(size),
-                )
-                .on_hover_text(increase_hint)
-                .on_disabled_hover_text(increase_hint)
-                .clicked();
-            view.add_sized(
-                [54., self.control_size],
-                egui::DragValue::new(&mut next).range(0..=limit),
-            )
-            .on_hover_text(format!("{name} on duty"));
-            let decrease = view
-                .add_enabled(
-                    count > 0,
-                    egui::Button::new(RichText::new("−").size(19.)).min_size(size),
-                )
-                .on_hover_text(decrease_hint)
-                .clicked();
-            if increase {
-                next = (next + 1).min(limit);
-            } else if decrease {
-                next = next.saturating_sub(1);
-            }
-        });
-        (next != count).then_some(next)
+        quantity_control(
+            view,
+            self.control_size,
+            count,
+            0..=limit,
+            [&format!("{name} on duty"), increase_hint, decrease_hint],
+        )
     }
+}
+
+const QUANTITY_VALUE_WIDTH: f32 = 54.;
+const QUANTITY_GAP: f32 = 6.;
+
+pub(super) fn quantity_control_width(size: f32) -> f32 {
+    2. * size + QUANTITY_VALUE_WIDTH + 2. * QUANTITY_GAP
+}
+
+pub(super) fn quantity_control(
+    view: &mut egui::Ui,
+    size: f32,
+    count: u32,
+    range: RangeInclusive<u32>,
+    [value_hint, increase_hint, decrease_hint]: [&str; 3],
+) -> Option<u32> {
+    let mut next = count;
+    let (min, max) = (*range.start(), *range.end());
+    let step = if view.input(|input| input.modifiers.shift) {
+        5
+    } else {
+        1
+    };
+    view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+        view.spacing_mut().item_spacing.x = QUANTITY_GAP;
+        let style = view.style_mut();
+        if let Some(font) = style.text_styles.get_mut(&style.drag_value_text_style) {
+            font.size = 17.;
+        }
+        let increase = view
+            .add_enabled(
+                count < max,
+                egui::Button::new(RichText::new("+").size(19.)).min_size(egui::Vec2::splat(size)),
+            )
+            .on_hover_text(format!("{increase_hint} · Shift-click for five"))
+            .on_disabled_hover_text(increase_hint)
+            .clicked();
+        view.add_sized(
+            [QUANTITY_VALUE_WIDTH, size],
+            egui::DragValue::new(&mut next).range(range),
+        )
+        .on_hover_text(value_hint);
+        let decrease = view
+            .add_enabled(
+                count > min,
+                egui::Button::new(RichText::new("−").size(19.)).min_size(egui::Vec2::splat(size)),
+            )
+            .on_hover_text(format!("{decrease_hint} · Shift-click for five"))
+            .on_disabled_hover_text(decrease_hint)
+            .clicked();
+        if increase {
+            next = count.saturating_add(step).min(max);
+        } else if decrease {
+            next = count.saturating_sub(step).max(min);
+        }
+    });
+    (next != count).then_some(next)
 }
 
 fn shelter_readout(view: &mut egui::Ui, icon: Glyph, value: String, description: String) {

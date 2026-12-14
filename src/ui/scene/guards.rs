@@ -6,7 +6,7 @@ use crate::{
     ui::assets::Art,
 };
 
-use super::{Painter, lighting, north_angle, rect};
+use super::{Painter, brood_abilities::web, lighting, north_angle, rect};
 
 const ARMORY_INTERIOR_DEPTH: f32 = 1.05;
 const ARMORY_EXIT_DEPTH: f32 = 1.10;
@@ -125,30 +125,33 @@ fn draw_door_leaves(
 
 pub(super) fn draw(p: &mut Painter, art: &Art, battle: &Battle) {
     let uniforms = lighting(battle.light, 0.88, 1.);
-    for (id, &guard) in battle.guards.iter().enumerate() {
-        draw_guard(
-            p,
-            art,
-            id,
-            guard,
-            uniforms,
-            battle.guard_tower_height(guard),
-        );
+    let positions = battle.guard_draw_positions();
+    for (id, (&guard, position)) in battle.guards.iter().zip(positions).enumerate() {
+        draw_guard(p, art, battle, id, guard, position, uniforms);
     }
 }
 
 fn draw_guard(
     p: &mut Painter,
     art: &Art,
+    battle: &Battle,
     id: usize,
     guard: Guard,
+    position: Vec2,
     color: Color,
-    tower: Option<f32>,
 ) {
     let id = id as u64;
     if guard.inside_armory() {
         return;
     }
+    let tower = battle.guard_tower_height(guard);
+    let web = guard.webbed_by().and_then(|source| {
+        battle
+            .enemies
+            .iter()
+            .find(|enemy| enemy.id == source)?
+            .web_attack()
+    });
     let layer = if guard.in_armory_doorway() {
         ARMORY_EXIT_DEPTH
     } else if let Some(height) = tower {
@@ -156,9 +159,9 @@ fn draw_guard(
     } else {
         5.2
     };
-    let depth = layer - guard.pos.y * 0.0001;
+    let depth = layer - position.y * 0.0001;
     let scale = GROUND_SCALE + (43. - GROUND_SCALE) * tower.unwrap_or(0.);
-    let angle = north_angle(guard.facing);
+    let mut angle = north_angle(guard.facing);
     // Match shoulder width and helmet-to-boot length across the atlases.
     let (image, proportions) = match (guard.marine, guard.weapon) {
         (false, GuardWeapon::Rifle) => (&art.guard, Vec2::new(0.82, 0.91)),
@@ -166,18 +169,26 @@ fn draw_guard(
         (true, GuardWeapon::Rifle) => (&art.rifle_marine, Vec2::ONE),
         (true, GuardWeapon::Bazooka) => (&art.bazooka_marine, Vec2::new(0.88, 0.97)),
     };
-    let size = RIFLE_MARINE_SIZE * proportions * (scale / GROUND_SCALE);
+    let mut size = RIFLE_MARINE_SIZE * proportions * (scale / GROUND_SCALE);
     let sway = guard.walk_phase().map_or(0., |phase| {
         -(phase * std::f32::consts::TAU).sin() * scale * 0.025
     });
     let right = Vec2::new(guard.facing.y, -guard.facing.x);
-    let body_pos = guard.pos + guard.facing * (scale * 0.075) + right * sway;
+    let mut body_pos = position + guard.facing * (scale * 0.075) + right * sway;
+    let frame = if let Some(attack) = web {
+        angle += web::struggle(attack, position);
+        size *= web::victim_scale(attack) * Vec2::new(0.90, 0.91);
+        body_pos = position + web::victim_lift(attack);
+        1 + ((attack.time * 17.) as usize + id as usize) % 2
+    } else {
+        guard.frame()
+    };
     p.image(
         41,
         id,
         &art.shadow,
-        Vec2::new(28., 27.),
-        guard.pos - Vec2::new(1.5, 2.),
+        Vec2::new(28., 27.) * web.map_or(1., web::victim_scale),
+        position - Vec2::new(1.5, 2.),
         depth - 0.15,
         angle,
         Color::srgba(0., 0., 0., 0.63),
@@ -187,7 +198,7 @@ fn draw_guard(
         id,
         Sprite {
             image: image.clone(),
-            rect: Some(rect(GUARD_FRAME_SIDE, GUARD_FRAME_SIDE, 4, guard.frame())),
+            rect: Some(rect(GUARD_FRAME_SIDE, GUARD_FRAME_SIDE, 4, frame)),
             custom_size: Some(size),
             color,
             ..default()
@@ -197,8 +208,8 @@ fn draw_guard(
         angle,
     );
     let health = guard.health_fraction();
-    if health < 1. {
-        let bar = guard.pos + Vec2::Y * 26.;
+    if health < 1. && web.is_none() {
+        let bar = position + Vec2::Y * 26.;
         let width = 25.;
         p.solid(
             74,

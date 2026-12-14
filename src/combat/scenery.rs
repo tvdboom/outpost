@@ -1,10 +1,51 @@
+use std::sync::LazyLock;
+
 use bevy::prelude::*;
 
 use super::{FORT_SCALE, MOAT_INNER, MOAT_OUTER};
 
-// The original clearing is blended over the wider terrain.
 pub(crate) const CLEARING_HALF: f32 = 800.;
 pub(crate) const CLEARING_CENTER: Vec2 = Vec2::new(0., -40.);
+pub(crate) const CLEARING_ART_SCALE: f32 = 1.10;
+pub(crate) const CLEARING_GAP: f32 = 240.;
+const CLEARING_START: f32 = 440.;
+const CLEARING_FULL: f32 = 590.;
+const CLEARING_RELEASE: f32 = 1450.;
+const CLEARING_END: f32 = 3650.;
+pub(crate) const CLEARING_REMAP: Vec4 = Vec4::new(
+    CLEARING_START,
+    CLEARING_FULL + CLEARING_GAP,
+    CLEARING_RELEASE + CLEARING_GAP,
+    CLEARING_END,
+);
+
+pub(crate) const fn clearing_distance(pos: Vec2) -> f32 {
+    let (x, y) = (pos.x.abs(), pos.y.abs());
+    let (near, far) = (x.min(y), x.max(y));
+    let fraction = near / far.max(1.);
+    far + 0.19 * near * fraction * fraction
+}
+
+// Spread the old woodland away from the moat and return to the original scale
+// before reaching the edge of the map. The shader uses the inverse transform.
+pub(crate) const fn widen_clearing(pos: Vec2) -> Vec2 {
+    let distance = clearing_distance(pos);
+    let push = CLEARING_GAP
+        * (((distance - CLEARING_START) / (CLEARING_FULL - CLEARING_START)).clamp(0., 1.)
+            - ((distance - CLEARING_RELEASE) / (CLEARING_END - CLEARING_RELEASE)).clamp(0., 1.));
+    let scale = 1. + push / distance.max(1.);
+    Vec2::new(pos.x * scale, pos.y * scale)
+}
+
+#[cfg(test)]
+fn clearing_art_position(pos: Vec2) -> Vec2 {
+    let distance = clearing_distance(pos);
+    let remap = CLEARING_REMAP;
+    let push = CLEARING_GAP
+        * (((distance - remap.x) / (remap.y - remap.x)).clamp(0., 1.)
+            - ((distance - remap.z) / (remap.w - remap.z)).clamp(0., 1.));
+    pos * (1. - push / distance.max(1.))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum PropKind {
@@ -24,9 +65,15 @@ pub(crate) struct Prop {
 
 impl Prop {
     const fn new(kind: PropKind, x: f32, y: f32, width: f32, radius: f32, angle: f32) -> Self {
+        let pos = Vec2::new(x * FORT_SCALE, y * FORT_SCALE);
+        let pos = if pos.x.abs().max(pos.y.abs()) > MOAT_OUTER + 16. {
+            widen_clearing(pos)
+        } else {
+            pos
+        };
         Self {
             kind,
-            pos: Vec2::new(x * FORT_SCALE, y * FORT_SCALE),
+            pos,
             width,
             radius,
             angle,
@@ -91,6 +138,10 @@ pub(crate) fn props(hidden: u64) -> impl Iterator<Item = (usize, &'static Prop)>
 // Ground footprints for the old fence, wrecks, and trees painted into the clearing.
 // The fence corners use overlapping circles to cover the continuous rails.
 const CLEARING_OBSTACLES: &[(f32, f32, f32)] = &[
+    (-716., 110., 40.),
+    (-691., 146., 38.),
+    (690., 174., 38.),
+    (714., 205., 39.),
     (-715., 363., 53.),
     (-656., 409., 48.),
     (-615., 470., 48.),
@@ -127,15 +178,24 @@ const CLEARING_OBSTACLES: &[(f32, f32, f32)] = &[
     (360., -723., 61.),
 ];
 
+static CLEARING_FOOTPRINTS: LazyLock<Vec<(Vec2, f32)>> = LazyLock::new(|| {
+    CLEARING_OBSTACLES
+        .iter()
+        .map(|&(x, y, radius)| {
+            let original =
+                CLEARING_CENTER + (Vec2::new(x, y) - CLEARING_CENTER) * CLEARING_ART_SCALE;
+            let center = widen_clearing(original);
+            let width_scale = center.length() / original.length();
+            (center, radius * CLEARING_ART_SCALE * width_scale)
+        })
+        .collect()
+});
+
 pub(super) fn footprints(hidden: u64) -> impl Iterator<Item = (Vec2, f32)> {
     props(hidden)
         .filter(|(_, prop)| prop.radius > 0.)
         .map(|(_, prop)| (prop.pos, prop.radius))
-        .chain(
-            CLEARING_OBSTACLES
-                .iter()
-                .map(|&(x, y, radius)| (Vec2::new(x, y), radius)),
-        )
+        .chain(CLEARING_FOOTPRINTS.iter().copied())
 }
 
 pub(crate) fn overlaps(hidden: u64, pos: Vec2, clearance: f32) -> bool {
@@ -235,7 +295,8 @@ mod tests {
         let mut detoured = 0;
         for side in WALL_SIDES {
             let tangent = side.perp();
-            for lane in [-112., -100., 0., 100., 112.] {
+            for artwork_lane in [-112., -100., 0., 100., 112.] {
+                let lane = widen_clearing(side * 690. + tangent * artwork_lane).dot(tangent);
                 for kind in [Kind::WoodAnt, Kind::RedScorpion, Kind::RhinoBeetle] {
                     let spec = kind.spec();
                     let clearance = spec.size * 1.16 * 0.21;
@@ -265,8 +326,23 @@ mod tests {
 
     #[test]
     fn a_legacy_trap_keeps_its_ground_clear() {
-        let pos = Vec2::new(124., 583.) * FORT_SCALE;
+        let pos = widen_clearing(Vec2::new(124., 583.) * FORT_SCALE);
         assert!(overlaps(0, pos, 24.));
         assert!(!overlaps(hide_at(0, pos, 24.), pos, 24.));
+    }
+
+    #[test]
+    fn enlarged_clearing_aligns_art_and_obstacles() {
+        for bearing in [Vec2::X, Vec2::NEG_Y, Vec2::new(0.8, 0.6)] {
+            for distance in [300., 640., 800., 1600., 2600., 3800.] {
+                let original = bearing * distance;
+                let world = widen_clearing(original);
+                assert!(clearing_art_position(world).abs_diff_eq(original, 0.001));
+            }
+        }
+        assert_eq!(widen_clearing(Vec2::X * 400.), Vec2::X * 400.);
+        assert_eq!(PROPS[0].pos, Vec2::new(-379., 243.) * FORT_SCALE);
+        assert_eq!(widen_clearing(Vec2::X * 600.).x, 600. + CLEARING_GAP);
+        assert_eq!(widen_clearing(Vec2::X * 800.).x, 800. + CLEARING_GAP);
     }
 }

@@ -4,9 +4,9 @@ use bevy_egui::egui::{
 };
 
 use super::{
-    Glyph, icon_button, row_surface,
+    Glyph, day_panel_transform, icon_button, row_surface, scaled_panel,
     status::{StatusIcon, status_icon},
-    within_popover,
+    within_popover, within_popover_path,
 };
 use crate::{
     combat::{Battle, BroadcastPower},
@@ -25,10 +25,16 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
     let selected = ui.selected == Some(target);
     let offset = (ANTENNA_POS - ui.map_center) / ui.map_scale;
     let anchor = vp.center() + vec2(offset.x, -offset.y);
-    let bridge_height = ANTENNA_SIZE.y * 0.5 / ui.map_scale;
+    let half_size = ANTENNA_SIZE * 0.5 / ui.map_scale;
     let over_panel = ui.antenna_popover.is_some_and(|panel| {
-        ctx.pointer_hover_pos()
-            .is_some_and(|pointer| within_popover(pointer, anchor, panel, bridge_height))
+        ctx.pointer_hover_pos().is_some_and(|pointer| {
+            within_popover(pointer, anchor, panel, half_size.y)
+                || within_popover_path(
+                    pointer,
+                    Rect::from_center_size(anchor, vec2(half_size.x, half_size.y) * 2.),
+                    panel,
+                )
+        })
     });
     let hovered = !ui.touch_input && (ui.hovered == Some(target) || over_panel);
     if !target.accessible(battle)
@@ -39,17 +45,19 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         return;
     }
 
-    let width = (vp.width() - 2. * mobile::INSET).min(328.);
+    let transform = day_panel_transform(vp, battle.phase, ui.touch_input);
+    let local_vp = transform.inverse() * vp;
+    let anchor = transform.inverse() * anchor;
+    let width = (local_vp.width() - 2. * mobile::INSET).min(328.);
     let area = egui::Area::new(Id::new("antenna-popover"))
         .order(egui::Order::Foreground)
-        .constrain_to(vp.shrink(5.))
-        .default_size([width, 290.])
-        .fade_in(false);
+        .default_size([width, 290.]);
+    let area = scaled_panel(ctx, area, transform, vp.shrink(5. * transform.scaling));
     let area = if ui.touch_input {
         area.anchor(Align2::CENTER_BOTTOM, [0., -80.])
     } else {
-        let gap = ANTENNA_SIZE.x * 0.5 / ui.map_scale + 4.;
-        let x = if anchor.x + gap + width <= vp.right() {
+        let gap = half_size.x / transform.scaling + 4.;
+        let x = if anchor.x + gap + width <= local_vp.right() {
             anchor.x + gap
         } else {
             anchor.x - gap - width
@@ -62,7 +70,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
             .show(view, |view| {
                 view.set_width(width - 26.);
                 // Allow the scroll area to grow when the viewport gets taller.
-                view.set_max_height(vp.height());
+                view.set_max_height(local_vp.height());
                 view.spacing_mut().item_spacing.y = 5.;
                 let close = header(view, ui, selected);
                 let (row_height, reserved_height) = if ui.touch_input {
@@ -72,7 +80,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
                 };
                 let scroll = egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height((vp.height() - reserved_height).max(56.))
+                    .max_height((local_vp.height() - reserved_height).max(56.))
                     .show(view, |view| settings(view, battle, row_height));
                 scrollbar_cursor(view, scroll);
                 close
@@ -83,7 +91,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         ui.selected = None;
         ui.antenna_popover = None;
     } else {
-        ui.antenna_popover = Some(response.response.rect);
+        ui.antenna_popover = Some(transform * response.response.rect);
     }
 }
 
@@ -330,6 +338,29 @@ fn hover_panel_stays_open_to_select_power_and_closes_away_from_the_antenna() {
         vec![Event::PointerMoved(gap)],
     );
     assert!(ui.antenna_popover.is_some());
+    let high_near_edge = Pos2::new(panel.left() + 15., high.y);
+    let far_corner = anchor + vec2(-0.4 * ANTENNA_SIZE.x, 0.45 * ANTENNA_SIZE.y);
+    for start in [anchor, far_corner] {
+        ui.hovered = Some(FortTarget::Antenna);
+        frame(
+            viewport,
+            &mut battle,
+            &mut ui,
+            vec![Event::PointerMoved(start)],
+        );
+        ui.hovered = None;
+        for progress in [0.15, 0.45, 0.6] {
+            let pointer = start.lerp(high_near_edge, progress);
+            assert!(!panel.contains(pointer));
+            frame(
+                viewport,
+                &mut battle,
+                &mut ui,
+                vec![Event::PointerMoved(pointer)],
+            );
+            assert!(ui.antenna_popover.is_some(), "{start:?} to {pointer:?}");
+        }
+    }
     frame(
         viewport,
         &mut battle,

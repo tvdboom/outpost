@@ -7,14 +7,16 @@ use crate::outposts::fort::{ARMORY_DOORS, DOOR_TRAVEL_TIME, Site, armory_door_po
 
 use super::{
     ATTACK_IMPACT, Battle, DamageKind, Enemy, EnemyState, FORT, FxKind, Gun, Job, Phase, Research,
-    Shot, Sound, WALL_SIDES, WALL_TILE_WIDTH, WallTile, WeaponSource, report::NightHistory,
+    Shot, Sound, Trait, WALL_SIDES, WALL_TILE_WIDTH, WallTile, WeaponSource, report::NightHistory,
 };
 
 mod navigation;
 mod patrol;
 mod tower;
+mod web;
 use navigation::Yard;
 use tower::{TowerAccess, TowerPost};
+pub(crate) use web::WebAttack;
 
 pub(crate) const TOWER_CAPACITY: u32 = 2;
 pub(crate) const TOWER_FIRE_RANGE_BONUS: f32 = 95.;
@@ -45,6 +47,7 @@ const WALK_CYCLE_LENGTH: f32 = 40.;
 const RECOIL_TIME: f32 = 0.13;
 const DOOR_WALK_SPEED: f32 = 135.;
 const DEPLOY_SPEED: f32 = 182.;
+const GUARD_DRAW_SPACING: f32 = 25.;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct GuardDefense {
@@ -94,6 +97,8 @@ pub(crate) struct Guard {
     recoil: f32,
     cooldown: f32,
     #[serde(default)]
+    suppressed: f32,
+    #[serde(default)]
     post_time: f32,
     #[serde(default)]
     patrol_stop: u8,
@@ -115,6 +120,8 @@ pub(crate) struct Guard {
     pub(crate) marine: bool,
     #[serde(default = "full_guard_health")]
     health: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web: Option<web::WebbedGuard>,
 }
 
 fn full_guard_health() -> f32 {
@@ -129,18 +136,40 @@ pub(crate) enum GuardWeapon {
 }
 
 impl GuardWeapon {
-    const fn ammo(self) -> u32 {
+    pub(crate) const fn ammo(self) -> u32 {
         match self {
             Self::Rifle => 1,
             Self::Bazooka => BAZOOKA_AMMO,
         }
     }
 
-    fn range(self, in_tower: bool) -> f32 {
+    pub(crate) fn range(self, in_tower: bool) -> f32 {
         let tower_bonus = if in_tower { TOWER_FIRE_RANGE_BONUS } else { 0. };
         match self {
             Self::Rifle => RIFLE_RANGE + tower_bonus,
             Self::Bazooka => BAZOOKA_RANGE + tower_bonus,
+        }
+    }
+
+    pub(crate) fn damage(self, marine: bool) -> f32 {
+        let base = match self {
+            Self::Rifle => 23.,
+            Self::Bazooka => 82.,
+        };
+        base * if marine { MARINE_DAMAGE_MULTIPLIER } else { 1. }
+    }
+
+    pub(crate) const fn shot_interval(self) -> f32 {
+        match self {
+            Self::Rifle => 0.91,
+            Self::Bazooka => 2.8,
+        }
+    }
+
+    pub(crate) const fn splash(self) -> f32 {
+        match self {
+            Self::Rifle => 0.,
+            Self::Bazooka => 62.,
         }
     }
 }
@@ -154,6 +183,7 @@ impl Guard {
             moving: false,
             recoil: 0.,
             cooldown: 0.,
+            suppressed: 0.,
             post_time: 0.,
             patrol_stop: 0,
             rally: None,
@@ -165,6 +195,7 @@ impl Guard {
             weapon,
             marine: false,
             health: GUARD_HEALTH,
+            web: None,
         }
     }
 
@@ -218,14 +249,6 @@ impl Guard {
             let fraction = self.health_fraction();
             self.marine = marine;
             self.health = fraction * self.max_health();
-        }
-    }
-
-    fn damage_multiplier(self) -> f32 {
-        if self.marine {
-            MARINE_DAMAGE_MULTIPLIER
-        } else {
-            1.
         }
     }
 
@@ -299,6 +322,7 @@ impl Enemy {
         guards: &mut [Guard],
         dt: f32,
         night_history: &mut NightHistory,
+        effects: &mut Vec<(FxKind, Vec2, Vec2, f32, f32)>,
     ) -> bool {
         let tile = WallTile::at_position(self.approach * FORT);
         let attacking = match self.state {
@@ -306,14 +330,35 @@ impl Enemy {
             _ => None,
         };
         let entering = self.pos.abs().max_element() > FORT - 38.;
-        let target = if entering {
-            None
-        } else {
-            guards
-                .iter_mut()
-                .filter(|guard| guard.alive())
-                .min_by_key(|guard| FloatOrd(self.pos.distance_squared(guard.pos)))
-        };
+        let needles = self.kind.has_special_ability(Trait::Needles);
+        let range = self.stand_off();
+        let tower_target = needles
+            .then(|| {
+                guards
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, guard)| {
+                        guard.alive()
+                            && guard.tower.is_some()
+                            && guard.pos.distance_squared(self.pos) <= range.powi(2)
+                    })
+                    .min_by_key(|(_, guard)| FloatOrd(self.pos.distance_squared(guard.pos)))
+                    .map(|(index, _)| index)
+            })
+            .flatten();
+        let target = tower_target
+            .or_else(|| {
+                if entering {
+                    return None;
+                }
+                guards
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, guard)| guard.alive())
+                    .min_by_key(|(_, guard)| FloatOrd(self.pos.distance_squared(guard.pos)))
+                    .map(|(index, _)| index)
+            })
+            .map(|index| &mut guards[index]);
         if !entering && target.is_none() {
             return true;
         }
@@ -326,9 +371,24 @@ impl Enemy {
             let interval = self.kind.spec().interval;
             let impact = interval * ATTACK_IMPACT;
             let time = attacking.unwrap_or(0.);
+            if self.releases_spit(time, dt) {
+                effects.push(self.spit_effect(guard.pos, false));
+            }
             if time < impact && time + dt >= impact {
-                guard.health = (guard.health - self.strike_damage()).max(0.);
-                night_history.soldier_kills(self.spawn_night, self.kind, u32::from(!guard.alive()));
+                if needles && guard.tower.is_some() {
+                    if guard.suppressed <= 0. {
+                        effects.push((
+                            FxKind::NeedleSuppression,
+                            guard.pos,
+                            self.facing,
+                            0.55,
+                            22.,
+                        ));
+                    }
+                    guard.suppressed = 2.4;
+                    guard.cooldown = guard.cooldown.max(0.24);
+                }
+                self.strike_soldier(guard, night_history);
             }
             self.state = EnemyState::Assault {
                 tile,
@@ -336,7 +396,15 @@ impl Enemy {
             };
         } else {
             let speed = self.movement_speed(false);
-            self.pos += self.facing * (speed * dt).min(direction.length());
+            let distance = direction.length();
+            if self.kind.has_special_ability(Trait::Bank) {
+                self.ability_state.flight_time += dt;
+            }
+            let bank = self.flight_bank()
+                * 440.
+                * dt
+                * ((distance - self.stand_off()) / 70.).clamp(0., 1.);
+            self.pos += self.facing * (speed * dt).min(distance) + self.facing.perp() * bank;
             self.stride = (self.stride + dt * 3.4).fract();
             if !entering {
                 self.state = EnemyState::Assault { tile, attack: None };
@@ -356,6 +424,12 @@ impl Enemy {
         let EnemyState::Assault { tile, attack } = self.state else {
             return None;
         };
+        if self.kind.has_special_ability(Trait::Web)
+            && self.cast_web(guards, yard, dt, night_history)
+        {
+            self.state = EnemyState::Assault { tile, attack: None };
+            return None;
+        }
         let Some(guard) = guards
             .iter_mut()
             .filter(|guard| guard.alive() && guard.on_patrol() && !guard.leaving_armory())
@@ -375,8 +449,7 @@ impl Enemy {
             let impact = interval * ATTACK_IMPACT;
             let time = attack.unwrap_or(0.);
             if time < impact && time + dt >= impact {
-                guard.health = (guard.health - self.strike_damage()).max(0.);
-                night_history.soldier_kills(self.spawn_night, self.kind, u32::from(!guard.alive()));
+                self.strike_soldier(guard, night_history);
             }
             self.state = EnemyState::Assault {
                 tile,
@@ -403,6 +476,12 @@ impl Enemy {
             None
         }
     }
+
+    fn strike_soldier(&self, guard: &mut Guard, night_history: &mut NightHistory) {
+        let before = guard.health;
+        guard.health = (before - self.strike_damage()).max(0.);
+        night_history.soldier_hit(self.spawn_night, self.kind, before, guard.health);
+    }
 }
 
 fn patrol_edge(index: usize) -> f32 {
@@ -418,6 +497,32 @@ fn armory_interior(index: usize) -> Vec2 {
 fn armory_exit_y() -> f32 {
     let (center, size) = Site::Armory.layout();
     center.y - size.y * 0.5 - 16.
+}
+
+fn guard_draw_step(yard: &Yard, anchor: Vec2, position: Vec2, step: Vec2) -> Vec2 {
+    let limit = anchor.abs().max(Vec2::splat(GUARD_EDGE));
+    let place = |step: Vec2| {
+        let offset = (position + step - anchor).clamp_length_max(GUARD_DRAW_SPACING * 0.5);
+        (anchor + offset).clamp(-limit, limit)
+    };
+    let direct = place(step);
+    if direct.distance_squared(position) >= step.length_squared() * 0.5
+        && yard.clear(anchor, direct)
+    {
+        return direct;
+    }
+    // Let the sprite slide along a prop when there is no room for the full offset.
+    [
+        step.perp(),
+        -step.perp(),
+        Vec2::new(step.x, 0.),
+        Vec2::new(0., step.y),
+        step,
+    ]
+    .into_iter()
+    .map(place)
+    .find(|&candidate| candidate != position && yard.clear(anchor, candidate))
+    .unwrap_or(position)
 }
 
 fn breach_post(
@@ -837,6 +942,55 @@ impl Battle {
         Yard::new(self, parked, moving, avoid_camp_props)
     }
 
+    pub(crate) fn guard_draw_positions(&self) -> Vec<Vec2> {
+        let mut positions: Vec<_> = self.guards.iter().map(|guard| guard.pos).collect();
+        let on_ground = |guard: &Guard| {
+            guard.tower.is_none() && !guard.in_armory_doorway() && guard.web.is_none()
+        };
+        let heading = |guard: &Guard| {
+            if guard.moving {
+                guard.facing
+            } else {
+                Vec2::ZERO
+            }
+        };
+        let mut yard = None;
+        for (index, first) in self
+            .guards
+            .iter()
+            .enumerate()
+            .filter(|(_, guard)| on_ground(guard))
+        {
+            for (other_index, other) in self
+                .guards
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .filter(|(_, guard)| on_ground(guard))
+            {
+                let offset = positions[other_index] - positions[index];
+                if offset.length_squared() < GUARD_DRAW_SPACING.powi(2) {
+                    let travel = (heading(first) - heading(other)).normalize_or_zero();
+                    let across = travel.perp();
+                    let away = offset.normalize_or(across.normalize_or(Vec2::Y));
+                    let side = if away.dot(across) < 0. {
+                        -across
+                    } else {
+                        across
+                    };
+                    // Offset head-on crossings sideways so the sprites pass smoothly.
+                    let direction = away.lerp(side, away.dot(travel).abs()).normalize_or_zero();
+                    let step = direction * ((GUARD_DRAW_SPACING - offset.length()) * 0.5);
+                    let yard = yard.get_or_insert_with(|| self.guard_yard());
+                    positions[index] = guard_draw_step(yard, first.pos, positions[index], -step);
+                    positions[other_index] =
+                        guard_draw_step(yard, other.pos, positions[other_index], step);
+                }
+            }
+        }
+        positions
+    }
+
     pub(super) fn tick_guards(&mut self, dt: f32) {
         let opening = self.guards.iter().any(|guard| guard.deployment.is_some());
         self.move_armory_doors(opening, dt);
@@ -873,7 +1027,12 @@ impl Battle {
         let mut occupied = Vec::new();
         for index in 0..self.guards.len() {
             let mut guard = self.guards[index];
-            guard.cooldown = (guard.cooldown - dt).max(0.);
+            if guard.web.is_some() {
+                continue;
+            }
+            let suppressed = dt.min(guard.suppressed);
+            guard.suppressed = (guard.suppressed - dt).max(0.);
+            guard.cooldown = (guard.cooldown - dt + suppressed * 0.58).max(0.);
             guard.recoil = (guard.recoil - dt).max(0.);
             let breach = guard.breach.and_then(|tile| {
                 guard.rally = None;
@@ -1021,7 +1180,7 @@ impl Battle {
                 let offset = enemy.pos - guard.pos;
                 let distance = offset.dot(guard.facing);
                 let width = offset.perp_dot(guard.facing).abs();
-                (distance > 0. && distance <= reach && width <= enemy.size() * 0.28)
+                (distance > 0. && distance <= reach && width <= enemy.direct_hit_width(guard.pos))
                     .then_some((index, distance))
             })
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -1040,7 +1199,7 @@ impl Battle {
     }
 
     fn fire_rifle(&mut self, guard: &mut Guard, reach: f32) {
-        guard.cooldown = 0.91;
+        guard.cooldown = guard.weapon.shot_interval();
         guard.recoil = RECOIL_TIME;
         let hit = self.guard_hit(guard, reach);
         let muzzle = hit.map_or(19., |(_, distance)| (distance * 0.5).min(19.));
@@ -1049,7 +1208,7 @@ impl Battle {
         if let Some((index, _)) = hit {
             let pos = self.enemies[index].pos;
             let damage =
-                23. * guard.damage_multiplier() * self.weapon_damage_bonus(DamageKind::Bullet);
+                guard.weapon.damage(guard.marine) * self.weapon_damage_bonus(DamageKind::Bullet);
             let enemy = &mut self.enemies[index];
             let damage = damage * enemy.kind.damage_multiplier(DamageKind::Bullet, enemy.boss);
             let source = WeaponSource::infantry(guard.weapon, guard.marine);
@@ -1057,7 +1216,12 @@ impl Battle {
                 self.kills += 1;
                 self.night_kills += 1;
             }
-            self.effect(FxKind::Hit, pos, guard.facing, 0.15, 20.);
+            let (kind, size) = if enemy.shell_faces(start) {
+                (FxKind::ShellImpact, 74.)
+            } else {
+                (FxKind::Hit, 20.)
+            };
+            self.effect(kind, pos, guard.facing, 0.15, size);
         }
         self.effect(
             FxKind::Muzzle(Gun::MachineGun),
@@ -1074,7 +1238,7 @@ impl Battle {
     }
 
     fn fire_bazooka(&mut self, guard: &mut Guard, reach: f32) {
-        guard.cooldown = 2.8;
+        guard.cooldown = guard.weapon.shot_interval();
         guard.recoil = 0.24;
         let hit = self.guard_hit(guard, reach);
         let distance = hit.map_or(reach, |(_, distance)| distance);
@@ -1095,9 +1259,9 @@ impl Battle {
             elapsed: 0.,
             launch_ammo: None,
             duration: (start.distance(end) / 610.).max(0.06),
-            damage: 82. * guard.damage_multiplier() * self.weapon_damage_bonus(gun.damage_kind()),
+            damage: guard.weapon.damage(guard.marine) * self.weapon_damage_bonus(gun.damage_kind()),
             penetration: None,
-            splash: 62. * self.weapon_splash_bonus(gun.damage_kind()),
+            splash: guard.weapon.splash() * self.weapon_splash_bonus(gun.damage_kind()),
             target: hit.map_or(0, |(index, _)| self.enemies[index].id),
             arc: 0.,
         });
@@ -1114,6 +1278,29 @@ mod tests {
         combat::{EnemySize, Kind, SPIT_RELEASE, WALL_COLLAPSE_TIME, WallEquipment},
         outposts::{fort::CAMP_PROPS, research::ResearchBlocker},
     };
+
+    #[test]
+    fn cinder_lance_prefers_a_tower_crew_while_outside_the_wall() {
+        let mut battle = Battle::new(false);
+        let pos = Vec2::new(0., FORT + 70.);
+        battle.spawn_enemy(Kind::FireWasp, false, pos, EnemyState::Advance);
+        let mut guards = [
+            Guard::new(pos - Vec2::Y * 52., Vec2::Y, GuardWeapon::Rifle),
+            Guard::new(pos - Vec2::Y * 100., Vec2::Y, GuardWeapon::Rifle),
+        ];
+        guards[1].tower = Some(WallTile::at_position(pos));
+        let mut effects = Vec::new();
+        assert!(!battle.enemies[0].fly_to_garrison(
+            &mut guards,
+            1.,
+            &mut battle.night_history,
+            &mut effects,
+        ));
+        assert_eq!(guards[0].suppressed, 0.);
+        assert!(guards[1].suppressed > 0.);
+        assert!(matches!(effects[0].0, FxKind::NeedleVolley));
+        assert!(matches!(effects[1].0, FxKind::NeedleSuppression));
+    }
 
     fn unlock_bazookas(battle: &mut Battle) {
         battle.research_points = 30;
@@ -1269,6 +1456,7 @@ mod tests {
     fn tower_crews_hold_their_posts_while_patrollers_split_between_breaches() {
         let mut battle = Battle::new(true);
         let tower = WallEquipment::Watchtower;
+        battle.mark_researched(Research::GuardTowers);
         assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
         battle.start_night();
         finish_guard_deployment(&mut battle);
@@ -1406,7 +1594,8 @@ mod tests {
         assert!(spit.size < source.distance(target));
 
         battle.move_enemies(interval * (ATTACK_IMPACT - SPIT_RELEASE));
-        assert!(battle.guards[0].health < health);
+        let wound = health - battle.guards[0].health;
+        assert!(wound > 0.);
 
         battle.guards[0].health = 1.;
         battle.enemies[0].state = EnemyState::Assault {
@@ -1420,6 +1609,8 @@ mod tests {
             panic!("expected one enemy type in the report");
         };
         assert_eq!(*kind, Kind::VenomTick);
+        assert_eq!(tally.spawned, 1);
+        assert_eq!(tally.soldier_damage, wound + 1.);
         assert_eq!(tally.soldiers_killed, 1);
         assert_eq!(tally.structure_damage, 0.);
     }
@@ -1491,6 +1682,7 @@ mod tests {
 
         let mut battle = Battle::siege(Side::Hive);
         let tower = WallEquipment::Watchtower;
+        battle.mark_researched(Research::GuardTowers);
         assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
         battle.start_night();
         finish_guard_deployment(&mut battle);
@@ -1531,6 +1723,52 @@ mod tests {
         assert_eq!(battle.phase, Phase::Lost);
         assert_eq!(battle.guards.len(), 2);
         assert_eq!(battle.hive.as_ref().unwrap().soldier_kills, 2);
+    }
+
+    #[test]
+    fn soldiers_passing_head_on_draw_side_by_side() {
+        let mut battle = Battle::new(true);
+        let yard = battle.guard_yard();
+        let south = Vec2::NEG_Y * 38.;
+        let north = Vec2::Y * 38.;
+        battle.guards = vec![
+            Guard::new(south, Vec2::Y, GuardWeapon::Rifle),
+            Guard::new(north, Vec2::NEG_Y, GuardWeapon::Rifle),
+        ];
+        assert!(yard.clear(south, north));
+        for _ in 0..40 {
+            for (guard, post) in battle.guards.iter_mut().zip([north, south]) {
+                guard.walk_to(&yard, post, 3.2);
+            }
+            let positions = battle.guard_draw_positions();
+            assert!(positions[0].distance(positions[1]) > 15.);
+        }
+        assert_eq!(battle.guards[0].pos, north);
+        assert_eq!(battle.guards[1].pos, south);
+    }
+
+    #[test]
+    fn stacked_soldiers_draw_apart_between_the_wall_and_a_prop() {
+        let mut battle = Battle::new(false);
+        let prop = &CAMP_PROPS[3];
+        let position = Vec2::new(prop.footprint().min.x - 2., prop.pos.y);
+        // The wall blocks one soldier from moving left and the prop blocks the other from moving right.
+        battle.guards = vec![
+            Guard::new(
+                Vec2::new(-GUARD_EDGE, position.y),
+                Vec2::Y,
+                GuardWeapon::Rifle,
+            ),
+            Guard::new(position, Vec2::Y, GuardWeapon::Rifle),
+        ];
+
+        let positions = battle.guard_draw_positions();
+        let yard = battle.guard_yard();
+        assert!(positions[0].distance(positions[1]) > 17.);
+        for (guard, draw_position) in battle.guards.iter().zip(positions) {
+            assert!(yard.clear(guard.pos, draw_position));
+            assert!(draw_position.abs().max_element() <= GUARD_EDGE);
+        }
     }
 
     #[test]

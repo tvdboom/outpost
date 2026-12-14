@@ -1,10 +1,10 @@
 use bevy::{math::bounding::Aabb2d, prelude::*};
 
-use super::{Painter, north_angle};
+use super::{Painter, north_angle, terrain::south_road_x};
 use crate::{
     combat::{
         Battle, FIELD, FORT_SCALE, LAND_HALF, MOAT_BRIDGE_CENTER, MOAT_BRIDGE_SIZE, Material,
-        WALL_TILE_WIDTH, scenery::CLEARING_HALF,
+        WALL_TILE_WIDTH,
     },
     outposts::{
         expeditions::ExpeditionMovement,
@@ -524,16 +524,15 @@ fn jeep_position(time: f32, returning: bool) -> Vec2 {
         .clamp(0., 1.);
     let approach = GATE_POS + Vec2::Y * (19. * FORT_SCALE);
     let distance = road * (0.34 + 0.66 * road.powi(2));
-    let mut x = JEEP_POS.x.lerp(approach.x, ease);
+    let x = JEEP_POS.x.lerp(approach.x, ease);
     let mut y = JEEP_POS
         .y
         .lerp(approach.y, turn)
         .lerp(JEEP_FIELD_END, distance);
     if !returning {
         y -= (time - ExpeditionAnimation::JEEP_DRIVE_DURATION).max(0.) * JEEP_EXIT_SPEED;
-        x += south_road_x(y) - GATE_POS.x;
     }
-    Vec2::new(x, y)
+    Vec2::new(x + (south_road_x(y) - GATE_POS.x), y)
 }
 
 fn garage_walk_start() -> Vec2 {
@@ -551,15 +550,18 @@ fn scout_x(y: f32) -> f32 {
     garage_walk_start().x.lerp(south_road_x(y), from_garage)
 }
 
-fn south_road_x(y: f32) -> f32 {
-    let distance = -y;
-    let blend = ((distance - CLEARING_HALF) / (FIELD - CLEARING_HALF)).clamp(0., 1.);
-    // Match the southern track in terrain.wgsl after leaving the painted clearing.
-    let wander = (distance / 240.).sin() * 23.;
-    let bend = ((distance - FIELD).max(0.) / 540.).sin() * 108.;
-    GATE_POS
-        .x
-        .lerp(wander + bend, blend * blend * (3. - 2. * blend))
+#[test]
+fn the_jeep_and_scouts_follow_the_same_road_beyond_the_bridge() {
+    for time in [4.8, ExpeditionAnimation::JEEP_DRIVE_DURATION] {
+        for returning in [false, true] {
+            let jeep = jeep_position(time, returning);
+            assert!(jeep.y < -800.);
+            assert!((jeep.x - scout_x(jeep.y)).abs() < 0.01);
+        }
+    }
+    let bend = jeep_position(ExpeditionAnimation::JEEP_DRIVE_DURATION + 0.5, false);
+    assert!(bend.x < -200.);
+    assert!((bend.x - scout_x(bend.y)).abs() < 0.01);
 }
 
 #[test]
@@ -665,6 +667,7 @@ fn jeep_fits_through_both_gates_on_departure_and_return() {
             jeep: true,
             crew: 2,
             lost: 0,
+            ammo_spent: Route::Scout.spec().ammo,
             fuel_spent: Some(Route::Scout.spec().fuel),
             recruits: 0,
             resources: [0; 3],
@@ -724,6 +727,7 @@ fn surviving_scouts_walk_north_through_both_gates_before_the_return_ends() {
         jeep: false,
         crew: 6,
         lost: 1,
+        ammo_spent: Route::Recon.spec().ammo,
         fuel_spent: Some(Route::Recon.spec().fuel),
         recruits: 0,
         resources: [0; 3],

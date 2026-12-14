@@ -1,10 +1,9 @@
 use bevy_egui::egui::{
-    self, Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, epaint::Vertex, load::SizedTexture,
-    pos2, vec2,
+    self, Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, load::SizedTexture, pos2, vec2,
 };
 
 use super::{
-    Map, Stage, UV, grid,
+    Chamber, Map, Stage, UV, grid,
     paths::{ART_SIZE, Floor, Path},
 };
 use crate::{
@@ -13,6 +12,9 @@ use crate::{
     utils::math::smoothstep,
 };
 
+mod fermentation;
+mod queen;
+mod spacing;
 mod traffic;
 mod work;
 
@@ -36,46 +38,82 @@ pub(super) fn draw(
         (map.to, smoothstep(map.mix * 2. - 1.))
     };
     let floor = stage.floor();
+    let queen_width = queen::animated_width(painter.ctx(), hive.breeding_capacity());
     let (laying_spot, age) = work::laying_egg(stage, time);
+    let queen = queen::Queen::new(floor, queen_width, scale(map), time, age);
     let mut workers = Vec::new();
+    let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
+    if fermentation_visible {
+        fermentation::surface(painter, map, time, opened);
+    }
     if ui.hive_worker.is_some() {
-        work::chambers(painter, map, &mut workers, stage, hive, time, opacity);
-        traffic::workers(&mut workers, stage, hive, time);
-        if ui.hive_fermentation.is_some() {
+        work::chambers(&mut workers, stage, hive, time);
+        traffic::workers(&mut workers, stage, time);
+        if fermentation_visible {
             work::fermentation(painter, map, &mut workers, stage, time, (opened, opacity));
         }
     }
+    let remaining = hive.assigned(crate::hive::WorkerRole::Queen) as usize;
+    let (attendants, departures) = if let Some((sent_on, start)) = ui.scavenge_sent_at
+        && let Some(trip) = hive.scavenging.filter(|trip| trip.sent_on == sent_on)
+        && time - start < work::SCAVENGE_ANIMATION_SECS
+    {
+        let crew = trip.crew as usize;
+        let attendants = work::attendants_during_departure(remaining, crew);
+        (
+            attendants,
+            work::departing_scavengers(stage, attendants, crew, start, time, &queen),
+        )
+    } else {
+        (remaining, Vec::new())
+    };
+    workers.extend(departures);
     if let Some(egg) = ui.hive_egg {
         draw_nest(painter, map, floor.nest, opacity);
         work::brood(painter, map, egg, &mut workers, stage, time, opacity);
     }
-    let roaming_brood = if ui.hive_brood.iter().any(Option::is_some) {
+    let roaming_brood = if ui.hive_brood.is_some() {
         traffic::brood(stage, hive, time)
     } else {
         Vec::new()
     };
     let mut residents: Vec<_> = workers
         .into_iter()
+        .filter(|_| ui.hive_worker.is_some())
         .map(Resident::Worker)
+        .chain(
+            work::attendants(stage, attendants, time, &queen)
+                .filter(|_| ui.hive_worker.is_some() && ui.hive_queen.is_some())
+                .map(|worker| Resident::Attendant(worker, floor.queen_anchor.y)),
+        )
         .chain(roaming_brood.into_iter().map(Resident::Brood))
+        .map(|resident| (resident, Vec2::ZERO))
         .collect();
-    residents.sort_by(|a, b| a.depth().total_cmp(&b.depth()));
-    let foreground = residents.partition_point(|resident| resident.depth() < floor.queen.y);
-    let paint_residents = |residents: &[Resident]| {
-        for resident in residents {
+    spacing::arrange(&mut residents, map, stage, ui.hive_worker);
+    let vertical_scale = scale(map).y;
+    let depth = |(resident, offset): &(Resident, Vec2)| resident.depth(offset.y / vertical_scale);
+    residents.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
+    let foreground = residents.partition_point(|pose| depth(pose) < floor.queen_anchor.y);
+    let paint_residents = |residents: &[(Resident, Vec2)]| {
+        for (resident, offset) in residents {
             match resident {
-                Resident::Worker(worker) => {
+                Resident::Worker(worker) | Resident::Attendant(worker, _) => {
                     if let Some(texture) = ui.hive_worker {
-                        draw_worker(painter, map, texture, ui.hive_egg, worker, opacity);
+                        let feet = project(map, worker.ground) + *offset;
+                        draw_worker(painter, map, texture, ui.hive_egg, worker, feet, opacity);
                     }
                 }
-                Resident::Brood(brood) => brood.draw(painter, map, ui, opacity),
+                Resident::Brood(brood) => {
+                    if let Some(texture) = ui.hive_brood {
+                        brood.draw(painter, map, texture, *offset, opacity);
+                    }
+                }
             }
         }
     };
     paint_residents(&residents[..foreground]);
-    if let Some(queen) = ui.hive_queen {
-        let outlet = draw_queen(painter, map, floor, queen, time, age, opacity);
+    if let Some(texture) = ui.hive_queen {
+        let outlet = queen.draw(painter, map, texture, opacity);
         if let Some(egg) = ui.hive_egg {
             let laid_egg = (laying_spot, work::EGG_SIZE);
             draw_dropping_egg(painter, map, egg, outlet, laid_egg, age, opacity);
@@ -92,6 +130,10 @@ fn scale(map: &Map) -> Vec2 {
     map.rect.size() / ART_SIZE
 }
 
+fn floor_perspective(ground: Pos2) -> f32 {
+    egui::lerp(0.73..=1.12, ground.y / ART_SIZE.y)
+}
+
 struct Worker {
     ground: Pos2,
     heading: Vec2,
@@ -100,18 +142,29 @@ struct Worker {
     visibility: f32,
     size: f32,
     cargo: Option<work::Cargo>,
+    chamber: Option<Chamber>,
+}
+
+impl Worker {
+    fn sprite_bounds(&self, feet: Pos2, scale: f32, texture: SizedTexture) -> Rect {
+        let width = 46. * self.size * floor_perspective(self.ground) * scale;
+        let height = width * (texture.size.y / 6.) / (texture.size.x / WORKER_WALK_FRAMES as f32);
+        Rect::from_min_size(feet - vec2(width * 0.5, height * 0.76), vec2(width, height))
+    }
 }
 
 enum Resident {
     Worker(Worker),
+    Attendant(Worker, f32),
     Brood(traffic::Brood),
 }
 
 impl Resident {
-    fn depth(&self) -> f32 {
+    fn depth(&self, offset: f32) -> f32 {
         match self {
-            Self::Worker(worker) => worker.ground.y,
-            Self::Brood(brood) => brood.ground().y,
+            Self::Worker(worker) => worker.ground.y + offset,
+            Self::Attendant(worker, queen_depth) => (worker.ground.y + offset).max(*queen_depth),
+            Self::Brood(brood) => brood.ground().y + offset,
         }
     }
 }
@@ -133,6 +186,7 @@ fn draw_worker(
     texture: SizedTexture,
     egg: Option<SizedTexture>,
     worker: &Worker,
+    feet: Pos2,
     opacity: f32,
 ) {
     let (tunnel_scale, tunnel_opacity) = tunnel_appearance(worker.tunnel_distance);
@@ -140,12 +194,11 @@ fn draw_worker(
     if alpha <= 0. {
         return;
     }
-    let feet = project(map, worker.ground);
-    let perspective = egui::lerp(0.73..=1.12, worker.ground.y / ART_SIZE.y);
-    let width = 46. * scale(map).x * worker.size * perspective * tunnel_scale;
+    let bounds = worker.sprite_bounds(feet, scale(map).x * tunnel_scale, texture);
+    let width = bounds.width();
+    let height = bounds.height();
     let rows = 6.;
     let columns = WORKER_WALK_FRAMES as f32;
-    let height = width * (texture.size.y / rows) / (texture.size.x / columns);
     let vertical = worker.heading.x.abs() * 0.67;
     let row = if worker.heading.y > vertical {
         1.
@@ -171,7 +224,6 @@ fn draw_worker(
         pos2(left, row / rows + texel.y),
         pos2(right, (row + 1.) / rows - texel.y),
     );
-    let bounds = Rect::from_min_size(feet - vec2(width * 0.5, height * 0.76), vec2(width, height));
     shadow(
         painter,
         feet,
@@ -202,44 +254,6 @@ fn draw_worker(
             alpha,
         );
     }
-}
-
-fn draw_queen(
-    painter: &Painter,
-    map: &Map,
-    floor: &Floor,
-    queen: SizedTexture,
-    time: f32,
-    age: f32,
-    opacity: f32,
-) -> Pos2 {
-    let feet = project(map, floor.queen);
-    let width = floor.queen_width * scale(map).x;
-    let height = width * queen.size.y / queen.size.x;
-    let body = Rect::from_min_size(feet - vec2(width * 0.5, height), vec2(width, height));
-    let contraction =
-        smoothstep((age - (DROP_AT - 0.64)) / 0.64) * (1. - smoothstep((age - DROP_AT) / 0.74));
-    let breathe = (time * 1.47).sin();
-    let bend = |uv: Pos2| {
-        let abdomen = smoothstep((uv.x - 0.47) / 0.47);
-        let lift = (1. - uv.y).powi(2) * (0.009 + abdomen * 0.02) * breathe;
-        let strain = abdomen * (0.62 + uv.y * 0.38) * contraction;
-        body.lerp_inside(uv.to_vec2())
-            + vec2(width * strain * 0.018, height * (strain * 0.065 - lift))
-    };
-    shadow(
-        painter,
-        feet - vec2(width * 0.014, height * 0.09),
-        vec2(width * 0.51, height * 0.22),
-        0.78 * opacity,
-    );
-    let mesh = grid(queen.id, [12, 8], |uv| Vertex {
-        pos: bend(uv),
-        uv,
-        color: Color32::from_rgb(224, 205, 185).gamma_multiply(opacity),
-    });
-    painter.add(egui::Shape::mesh(mesh));
-    bend(pos2(0.953, 0.892))
 }
 
 fn draw_nest(painter: &Painter, map: &Map, nest: Pos2, opacity: f32) {
@@ -371,6 +385,216 @@ fn shadow(painter: &Painter, center: Pos2, radius: Vec2, opacity: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        combat::Kind,
+        hive::{Evolution, Order, WorkerRole},
+        ui::hive::Chamber,
+    };
+
+    #[test]
+    fn colony_sprites_have_room_to_pass_at_each_stage() {
+        let residents = [
+            SizedTexture::new(egui::TextureId::User(1), [2304., 768.]),
+            brood_texture(egui::TextureId::User(2)),
+        ];
+        let mut ui = Interface::default();
+        ui.hive_worker = Some(residents[0]);
+        ui.hive_brood = Some(residents[1]);
+        ui.hive_queen = Some(SizedTexture::new(egui::TextureId::User(4), [900., 450.]));
+        ui.hive_egg = Some(SizedTexture::new(egui::TextureId::User(5), [96., 114.]));
+        ui.hive_fermentation = Some(egui::TextureId::User(6));
+
+        let mut hive = Hive::default();
+        for _ in 0..10 {
+            hive.apply_cheat(true);
+        }
+        hive.nests = 7;
+        for kind in crate::ui::assets::COLONY_BROOD_KINDS {
+            assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
+        }
+        for role in [WorkerRole::Evolution, WorkerRole::Biomass] {
+            assert!(hive.apply(
+                Order::Assign {
+                    chamber: role as usize,
+                    workers: 10,
+                },
+                false,
+                0.,
+            ));
+        }
+
+        for size in [ART_SIZE, vec2(390., 740.)] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, size);
+            for stage in Stage::ALL {
+                let map = Map::new(vp, stage as usize as f32);
+                let mut seen = [false; 2];
+                let mut close_pass = false;
+                for step in 0..400 {
+                    let time = step as f32 * 0.23;
+                    let mut output = ctx.run_ui(Default::default(), |view| {
+                        draw(view.painter(), &map, &ui, &hive, time, 1.);
+                    });
+                    output.textures_delta.clear();
+                    let sprites: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| {
+                            let egui::Shape::Mesh(mesh) = &clipped.shape else {
+                                return None;
+                            };
+                            let index = residents
+                                .iter()
+                                .position(|texture| texture.id == mesh.texture_id)?;
+                            let [a, b, c, _] = mesh.vertices.as_slice() else {
+                                return None;
+                            };
+                            if a.color.a() < 64 {
+                                return None;
+                            }
+                            seen[index] = true;
+                            let extent = a.pos.distance(b.pos).max(a.pos.distance(c.pos));
+                            Some((mesh.calc_bounds().center(), extent, index))
+                        })
+                        .collect();
+                    for (i, &(center, extent, kind)) in sprites.iter().enumerate() {
+                        for &(other, other_extent, other_kind) in &sprites[i + 1..] {
+                            let gap = center.distance(other) / (extent + other_extent);
+                            assert!(
+                                gap >= 0.20,
+                                "{stage:?} at {time} in {size:?}: {center:?} and {other:?}",
+                            );
+                            close_pass |= kind != other_kind && gap < 0.43;
+                        }
+                    }
+                }
+                assert!(seen.into_iter().all(|visible| visible), "{stage:?}");
+                assert!(close_pass, "{stage:?} at {size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn evolution_assignments_paint_workers_on_the_pool_ledges() {
+        let ctx = egui::Context::default();
+        let vp = Rect::from_min_size(Pos2::ZERO, ART_SIZE);
+        let texture = SizedTexture::new(egui::TextureId::User(10), [1536., 576.]);
+        let mut ui = Interface::default();
+        ui.hive_worker = Some(texture);
+        for stage in Stage::ALL {
+            let map = Map::new(vp, stage as usize as f32);
+            let floor = stage.room_bounds(Chamber::Evolution).expand(0.025);
+            let bounds = Rect::from_min_max(map.position(floor.min), map.position(floor.max));
+            for workers in [1, 0, 10] {
+                let mut hive = Hive::default();
+                for _ in 0..3 {
+                    hive.apply_cheat(false);
+                }
+                let biomass = hive.population()
+                    - workers
+                    - hive.assigned(WorkerRole::Resin)
+                    - hive.assigned(WorkerRole::Essence);
+                for (role, workers) in [
+                    (WorkerRole::Evolution, workers),
+                    (WorkerRole::Biomass, biomass),
+                ] {
+                    if hive.assigned(role) != workers {
+                        assert!(hive.apply(
+                            Order::Assign {
+                                chamber: role as usize,
+                                workers,
+                            },
+                            false,
+                            0.,
+                        ));
+                    }
+                }
+                for time in [0., 2., 4., 6.] {
+                    let mut output = ctx.run_ui(Default::default(), |view| {
+                        draw(view.painter(), &map, &ui, &hive, time, 0.);
+                    });
+                    output.textures_delta.clear();
+                    let visible = output.shapes.iter().filter(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Mesh(mesh)
+                            if mesh.texture_id == texture.id && bounds.contains(mesh.calc_bounds().center()))
+                    });
+                    assert_eq!(visible.count(), workers as usize, "{stage:?} at {time}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn queen_grows_linearly_with_breeding_capacity_in_every_cavern() {
+        let queen = SizedTexture::new(egui::TextureId::User(1), [900., 450.]);
+        let mut ui = Interface::default();
+        ui.hive_queen = Some(queen);
+        for size in [ART_SIZE, vec2(390., 740.)] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, size);
+            let maps = Stage::ALL.map(|stage| Map::new(vp, stage as usize as f32));
+            let starter = &maps[Stage::Starter as usize];
+            let queen_width = |map: &Map, hive: &Hive, time| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(vp),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |view| draw(view.painter(), map, &ui, hive, 0., 0.),
+                );
+                output.textures_delta.clear();
+                let bounds = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Mesh(mesh) if mesh.texture_id == queen.id => {
+                            Some(mesh.calc_bounds())
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(map.rect.contains_rect(bounds), "{size:?} at {time}");
+                bounds.width() / scale(map).x
+            };
+            let mut hive = Hive::default();
+            hive.apply_cheat(false);
+            let base_width = queen_width(starter, &hive, 0.);
+            for map in &maps {
+                assert!((queen_width(map, &hive, 0.1) - base_width).abs() < 0.001);
+            }
+
+            let mut widths = [base_width; 4];
+            for (index, project) in [
+                Evolution::IncubationBeds,
+                Evolution::NurseryExpansion,
+                Evolution::DeepNurseries,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert!(hive.apply(Order::Research(project), false, 0.));
+                let time = 1. + 2. * index as f64;
+                queen_width(starter, &hive, time);
+                let growing_width = queen_width(starter, &hive, time + 0.3);
+                let settled_width = queen_width(starter, &hive, time + 1.);
+                assert!(widths[index] < growing_width && growing_width < settled_width);
+                for map in &maps {
+                    assert!((queen_width(map, &hive, time + 1.) - settled_width).abs() < 0.001);
+                }
+                widths[index + 1] = settled_width;
+            }
+            let [base, incubation, nursery, capped] = widths;
+            let width_per_capacity = (capped - base) / 11.;
+            assert!((incubation - base - 3. * width_per_capacity).abs() < 0.001);
+            assert!((nursery - base - 7. * width_per_capacity).abs() < 0.001);
+
+            hive.nests = 7;
+            assert_eq!(queen_width(starter, &hive, 8.), capped);
+            assert_eq!(queen_width(starter, &hive, 9.), capped);
+            assert_eq!(queen_width(starter, &Hive::default(), 10.), base_width);
+        }
+    }
 
     #[test]
     fn workers_keep_their_size_until_the_tunnel_entrance() {
@@ -409,25 +633,81 @@ mod tests {
         assert!(!draws_egg(LAND_AT));
     }
 
+    fn brood_texture(id: egui::TextureId) -> SizedTexture {
+        use crate::{
+            hive::animation::{
+                COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_ROWS_PER_KIND,
+                COLONY_BROOD_VIEWS_PER_ROW, COLONY_BROOD_WIDTH,
+            },
+            ui::assets::COLONY_BROOD_KINDS,
+        };
+        SizedTexture::new(
+            id,
+            [
+                (COLONY_BROOD_WIDTH * COLONY_BROOD_FRAMES * COLONY_BROOD_VIEWS_PER_ROW) as f32,
+                (COLONY_BROOD_HEIGHT * COLONY_BROOD_ROWS_PER_KIND * COLONY_BROOD_KINDS.len() as u32)
+                    as f32,
+            ],
+        )
+    }
+
     #[test]
-    fn mature_colony_draws_roaming_brood_from_the_motion_atlas() {
+    fn starting_colony_draws_owned_small_brood_at_species_scale() {
+        use crate::{
+            hive::animation::{
+                COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_ROWS_PER_KIND,
+                COLONY_BROOD_VIEWS_PER_ROW, COLONY_BROOD_WIDTH,
+            },
+            ui::assets::COLONY_BROOD_KINDS,
+        };
+
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(Pos2::ZERO, ART_SIZE);
-        let hive = Hive::default();
-        let id = egui::TextureId::User(11);
+        let map = Map::new(vp, Stage::Starter as usize as f32);
+        let mut hive = Hive::default();
+        let cell = vec2(COLONY_BROOD_WIDTH as f32, COLONY_BROOD_HEIGHT as f32);
+        let texture = brood_texture(egui::TextureId::User(11));
         let mut ui = Interface::default();
-        ui.hive_brood[0] = Some(SizedTexture::new(id, [1536., 1216.]));
-        let draws_brood = |stage: Stage| {
-            let map = Map::new(vp, stage as usize as f32);
+        ui.hive_brood = Some(texture);
+        let kinds = [Kind::SandSpider, Kind::DustMite];
+        hive.apply_cheat(true);
+        for kind in kinds {
+            assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
+        }
+
+        let mut frames = [
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        ];
+        let mut facings = frames.clone();
+        let mut largest = [0_f32; 2];
+        for step in 0..100 {
             let mut output = ctx.run_ui(Default::default(), |view| {
-                draw(view.painter(), &map, &ui, &hive, 3.2, 0.);
+                draw(view.painter(), &map, &ui, &hive, step as f32 * 0.2, 0.);
             });
             output.textures_delta.clear();
-            output.shapes.iter().any(
-                |shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id),
-            )
-        };
-        assert!(!draws_brood(Stage::Starter));
-        assert!(draws_brood(Stage::Mature));
+            for shape in output.shapes {
+                if let egui::Shape::Mesh(mesh) = shape.shape
+                    && mesh.texture_id == texture.id
+                {
+                    let frame = mesh.vertices[0].uv.to_vec2() * texture.size / cell;
+                    let row = frame.y as u32 / COLONY_BROOD_ROWS_PER_KIND;
+                    let kind = kinds
+                        .iter()
+                        .position(|kind| *kind == COLONY_BROOD_KINDS[row as usize])
+                        .expect("only owned brood should be visible");
+                    frames[kind].insert(frame.x as u32 % COLONY_BROOD_FRAMES);
+                    facings[kind].insert(
+                        (frame.y as u32 % COLONY_BROOD_ROWS_PER_KIND) * COLONY_BROOD_VIEWS_PER_ROW
+                            + frame.x as u32 / COLONY_BROOD_FRAMES,
+                    );
+                    let bounds = mesh.calc_bounds();
+                    largest[kind] = largest[kind].max(bounds.width());
+                }
+            }
+        }
+        assert!(frames.iter().all(|frames| frames.len() > 1));
+        assert!(facings.iter().all(|facings| facings.len() > 1));
+        assert!(largest[1] < largest[0] * 0.5);
     }
 }

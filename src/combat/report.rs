@@ -48,8 +48,12 @@ impl WeaponDamage {
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct EnemyTally {
+    #[serde(default)]
+    pub(crate) spawned: u32,
     pub(crate) killed: u32,
     pub(crate) structure_damage: f32,
+    #[serde(default)]
+    pub(crate) soldier_damage: f32,
     pub(crate) soldiers_killed: u32,
 }
 
@@ -58,6 +62,9 @@ pub(crate) struct NightReport {
     pub(crate) night: u32,
     pub(crate) weapons: Vec<WeaponDamage>,
     pub(crate) enemies: Vec<(Kind, EnemyTally)>,
+    // Older reports did not track deployments or damage to soldiers.
+    #[serde(default)]
+    pub(crate) has_brood_stats: bool,
 }
 
 impl NightReport {
@@ -66,6 +73,7 @@ impl NightReport {
             night: battle.night,
             weapons: Vec::new(),
             enemies: Vec::new(),
+            has_brood_stats: true,
         };
         let mounts = battle
             .mounts
@@ -119,6 +127,19 @@ pub(super) struct NightHistory {
 }
 
 impl NightHistory {
+    pub(super) fn merge_brood_tallies(&mut self) {
+        for report in self.current.iter_mut().chain(&mut self.completed) {
+            for (kind, tally) in std::mem::take(&mut report.enemies) {
+                let row = report.enemy(kind);
+                row.spawned = row.spawned.saturating_add(tally.spawned);
+                row.killed = row.killed.saturating_add(tally.killed);
+                row.structure_damage += tally.structure_damage;
+                row.soldier_damage += tally.soldier_damage;
+                row.soldiers_killed = row.soldiers_killed.saturating_add(tally.soldiers_killed);
+            }
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.current.is_none() && self.completed.is_empty()
     }
@@ -131,7 +152,7 @@ impl NightHistory {
 
     pub(super) fn enemy_spawned(&mut self, kind: Kind) {
         if let Some(report) = &mut self.current {
-            report.enemy(kind);
+            report.enemy(kind).spawned += 1;
         }
     }
 
@@ -166,6 +187,16 @@ impl NightHistory {
             && let Some(report) = self.report(night)
         {
             report.enemy(kind).soldiers_killed += kills;
+        }
+    }
+
+    pub(super) fn soldier_hit(&mut self, night: u32, kind: Kind, before: f32, after: f32) {
+        if before > after
+            && let Some(report) = self.report(night)
+        {
+            let tally = report.enemy(kind);
+            tally.soldier_damage += before - after;
+            tally.soldiers_killed += u32::from(after == 0.);
         }
     }
 

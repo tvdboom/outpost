@@ -111,6 +111,23 @@ pub(crate) const FLIGHT_WINGS_OPEN: f32 = 0.66;
 pub(crate) const FLIGHT_LIFTOFF: f32 = 0.83;
 pub(crate) const WORKER_WALK_FRAMES: usize = 16;
 
+// Twelve views around the ground plane, arranged in blocks of three per species.
+pub(crate) const COLONY_BROOD_FACINGS: u32 = 12;
+pub(crate) const COLONY_BROOD_FRAMES: u32 = 12;
+pub(crate) const COLONY_BROOD_VIEWS_PER_ROW: u32 = 3;
+pub(crate) const COLONY_BROOD_ROWS_PER_KIND: u32 =
+    COLONY_BROOD_FACINGS / COLONY_BROOD_VIEWS_PER_ROW;
+pub(crate) const COLONY_BROOD_WIDTH: u32 = 104;
+pub(crate) const COLONY_BROOD_HEIGHT: u32 = 88;
+pub(crate) const COLONY_BROOD_FOOT_Y: f32 = 57.;
+pub(crate) const COLONY_BROOD_FLOOR_TILT: f32 = 0.56;
+
+pub(crate) const fn colony_brood_cel(kind: u32, facing: u32, frame: u32) -> (u32, u32) {
+    let column = (facing % COLONY_BROOD_VIEWS_PER_ROW) * COLONY_BROOD_FRAMES + frame;
+    let row = kind * COLONY_BROOD_ROWS_PER_KIND + facing / COLONY_BROOD_VIEWS_PER_ROW;
+    (column * COLONY_BROOD_WIDTH, row * COLONY_BROOD_HEIGHT)
+}
+
 pub(crate) fn flying_brood_rise(progress: f32) -> f32 {
     if progress <= BROOD_BREAKS_SURFACE {
         return progress;

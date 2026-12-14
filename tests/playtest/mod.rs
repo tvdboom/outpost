@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    combat::{Battle, Gun, MAX_STEP, Phase, WallTile},
+    combat::{Battle, EnemyState, Gun, MAX_STEP, Phase, WallTile},
     hive::Side,
     outposts::{expeditions::ExpeditionMovement, research::Research},
     ui::{
@@ -30,7 +30,8 @@ const HELP: &str = "+Outpost headless solo playtester
   --seed N               first wave seed, increasing by one per game (default 1)
   --workers N            parallel workers (default up to 12)
   --strategy NAME        stock, starter, perimeter, gunline, infantry, combined, fortress,
-                         electric, logistics, salvage, or all (default)
+                         electric, logistics, salvage, all (default), variants, variant-N,
+                         expeditions, combined-scout, combined-convoy, or combined-recon
   --hz N                 fixed combat frequency, at least 20 (default 20)
   --out DIRECTORY        output directory for CSVs (default target/playtest)
   --help                 print this help";
@@ -75,13 +76,32 @@ impl Options {
                     }
                 }
                 "--strategy" if value == "all" => options.strategies = Strategy::ALL.to_vec(),
+                "--strategy" if value == "variants" => {
+                    options.strategies = (0..Strategy::VARIANT_COUNT)
+                        .map(Strategy::Variant)
+                        .collect();
+                }
+                "--strategy" if value == "expeditions" => {
+                    options.strategies = Strategy::EXPEDITIONS.to_vec();
+                }
                 "--strategy" => {
-                    options.strategies = vec![
+                    let strategy = if let Some(value) = value.strip_prefix("variant-") {
+                        let index: u16 = number(&flag, value)?;
+                        if index >= Strategy::VARIANT_COUNT {
+                            return Err(format!(
+                                "variant ID must be less than {}",
+                                Strategy::VARIANT_COUNT
+                            ));
+                        }
+                        Strategy::Variant(index)
+                    } else {
                         Strategy::ALL
                             .into_iter()
+                            .chain(Strategy::EXPEDITIONS)
                             .find(|strategy| strategy.name() == value)
-                            .ok_or_else(|| format!("unknown strategy {value}"))?,
-                    ];
+                            .ok_or_else(|| format!("unknown strategy {value}"))?
+                    };
+                    options.strategies = vec![strategy];
                 }
                 _ => return Err(format!("unknown option {flag}")),
             }
@@ -258,6 +278,26 @@ fn play(strategy: Strategy, seed: u64, options: &Options) -> Game {
             options.step,
         );
         let finished = night.outcome != Outcome::Cleared;
+        if night.outcome == Outcome::Timeout && options.games == 1 && options.strategies.len() == 1
+        {
+            for enemy in &battle.enemies {
+                let state = match enemy.state {
+                    EnemyState::Dead(_) if enemy.passenger_count() == 0 => continue,
+                    EnemyState::Dead(_) => "carrying passengers after death",
+                    EnemyState::Emerging(_) => "emerging",
+                    EnemyState::Advance => "advancing",
+                    EnemyState::Attack { .. } => "attacking",
+                    EnemyState::Breach { .. } => "breaching",
+                    EnemyState::Assault { .. } => "assaulting",
+                    EnemyState::Leap(_) => "leaping",
+                    EnemyState::Burrowing(_) => "burrowing",
+                };
+                eprintln!(
+                    "Night {number}: {:?} {state} at {:?}, {:.1} HP",
+                    enemy.kind, enemy.pos, enemy.life
+                );
+            }
+        }
         nights.push(night);
         if finished {
             break;
@@ -388,4 +428,21 @@ fn play_night(
         wall_fraction: battle.wall / battle.wall_max,
         guns,
     }
+}
+
+#[test]
+fn the_stock_outpost_can_finish_a_wave_from_the_woodland_corners() {
+    let options = Options::parse(
+        ["--games", "1", "--nights", "4"]
+            .map(str::to_owned)
+            .into_iter(),
+    )
+    .unwrap();
+    let game = play(Strategy::Stock, 320123, &options);
+    assert_eq!(game.nights.len(), 4);
+    assert!(
+        game.nights
+            .iter()
+            .all(|night| night.outcome != Outcome::Timeout)
+    );
 }

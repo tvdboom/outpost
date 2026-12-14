@@ -2,11 +2,16 @@ use bevy_egui::egui::{self, Color32, Id, Rect, RichText, TextureId};
 #[cfg(test)]
 use egui::Pos2;
 
-use super::{Glyph, glyph_widget, icon_button, inspector_panel, stat_with_icon};
+use super::{
+    Glyph, day_panel_transform, glyph, glyph_widget, hud_transform, icon_button, inspector_panel,
+};
 use crate::{
-    combat::{Enemy, EnemySpec, Kind, world_to_meters},
+    combat::{Battle, Enemy, EnemySpec, Kind, Phase, world_to_meters},
+    hive::{Side, Trait},
     ui::{
-        interface::{ACCENT, Interface, brood_portrait_uv, scrollbar_cursor, window_frame},
+        interface::{
+            ACCENT, INK, Interface, MUTED, brood_portrait_uv, scrollbar_cursor, window_frame,
+        },
         mobile,
     },
 };
@@ -14,244 +19,389 @@ use crate::{
 const WIDTH: f32 = 284.;
 pub(super) const OVERVIEW_MAX_WIDTH: f32 = 920.;
 pub(super) const OVERVIEW_MARGIN: i8 = 13;
-const PORTRAIT_SIZE: f32 = 84.;
-const COUNTER: Color32 = Color32::from_rgb(167, 193, 128);
+pub(super) const PORTRAIT_SIZE: f32 = 84.;
+const TACTICAL_GREEN: Color32 = Color32::from_rgb(167, 193, 128);
+pub(super) const STAT_FONT: f32 = 12.;
 
-pub(super) fn overview(ctx: &egui::Context, vp: Rect, ui: &mut Interface, solo_night: Option<u32>) {
+pub(super) fn overview(
+    ctx: &egui::Context,
+    vp: Rect,
+    ui: &mut Interface,
+    battle: &Battle,
+) -> egui::Response {
+    let phase = battle.phase;
+    let side = battle.local_side;
+    let solo_night = (battle.solo_opponent() == Some(Side::Hive)).then_some(battle.night);
     let id = Id::new("enemy-overview");
-    inspector_panel(ctx, vp, id, OVERVIEW_MAX_WIDTH, OVERVIEW_MARGIN, |view| {
-        view.horizontal(|view| {
-            glyph_widget(view, Glyph::Ant, ACCENT, 25.);
-            view.label(RichText::new("Enemies").size(22.).strong());
-            if let Some(night) = solo_night {
-                view.label(RichText::new(format!("Night {night} stats")).size(13.));
+    let transform = if phase == Phase::Night && !mobile::compact(vp) && !ui.touch_input {
+        hud_transform(vp)
+    } else {
+        day_panel_transform(vp, phase, ui.touch_input)
+    };
+    inspector_panel(
+        ctx,
+        vp,
+        transform,
+        id,
+        OVERVIEW_MAX_WIDTH,
+        OVERVIEW_MARGIN,
+        |view| {
+            if overview_heading(view, vp, "Enemies", Glyph::Ant) {
+                ui.enemy_overview_open = false;
             }
+            let output = egui::ScrollArea::vertical()
+                .id_salt("enemy-list")
+                .max_height(view.available_height())
+                .auto_shrink([false, false])
+                .show(view, |view| {
+                    view.style_mut().interaction.selectable_labels = false;
+                    view.spacing_mut().item_spacing = egui::vec2(12., 6.);
+                    let mut kinds = Kind::HIVE;
+                    kinds.sort_by_key(|kind| kind.difficulty_level());
+                    let mut level = None;
+                    for kind in kinds {
+                        let enemy_level = kind.difficulty_level();
+                        if level != Some(enemy_level) {
+                            view.add_space(5.);
+                            view.label(
+                                RichText::new(format!("Level {enemy_level}"))
+                                    .size(15.)
+                                    .strong()
+                                    .color(ACCENT),
+                            );
+                            level = Some(enemy_level);
+                        }
+                        overview_entry(view, kind, ui.brood_texture, side, solo_night);
+                        view.separator();
+                    }
+                });
+            scrollbar_cursor(view, output);
+        },
+    )
+}
+
+pub(super) fn overview_heading(view: &mut egui::Ui, vp: Rect, title: &str, icon: Glyph) -> bool {
+    let close = view
+        .horizontal(|view| {
+            glyph_widget(view, icon, ACCENT, 25.);
+            view.label(RichText::new(title).size(22.).strong());
             view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
                 let size = if mobile::compact(vp) {
                     mobile::TAP_HEIGHT
                 } else {
                     30.
                 };
-                if icon_button(view, Glyph::Close, "Close  [E / S / Esc]", size) {
-                    ui.enemy_overview_open = false;
-                }
-            });
-        });
-        view.add_space(3.);
-        view.separator();
-        let output = egui::ScrollArea::vertical()
-            .id_salt("enemy-list")
-            .max_height(view.available_height())
-            .auto_shrink([false, false])
-            .show(view, |view| {
-                view.style_mut().interaction.selectable_labels = false;
-                view.spacing_mut().item_spacing = egui::vec2(12., 6.);
-                let mut kinds = Kind::HIVE;
-                kinds.sort_by_key(|kind| kind.difficulty_level());
-                let mut level = None;
-                for kind in kinds {
-                    let enemy_level = kind.difficulty_level();
-                    if level != Some(enemy_level) {
-                        view.add_space(5.);
-                        view.label(
-                            RichText::new(format!("Level {enemy_level}"))
-                                .size(15.)
-                                .strong()
-                                .color(ACCENT),
-                        );
-                        level = Some(enemy_level);
-                    }
-                    overview_entry(view, kind, ui.brood_texture, solo_night);
-                    view.separator();
-                }
-            });
-        scrollbar_cursor(view, output);
-    });
+                icon_button(view, Glyph::Close, "Close  [E / S / Esc]", size)
+            })
+            .inner
+        })
+        .inner;
+    view.add_space(3.);
+    view.separator();
+    close
 }
 
 fn overview_entry(
     view: &mut egui::Ui,
     kind: Kind,
     texture: Option<TextureId>,
+    side: Side,
     solo_night: Option<u32>,
 ) {
     let spec = kind.spec();
     let boss = kind == Kind::CrownTarantula;
-    let stats = kind.stats(boss);
-    let (health, damage) = solo_night.map_or((stats.health, stats.damage), |night| {
-        crate::hive::solo::brood_health_and_damage(kind, boss, night)
-    });
-    let identity = |view: &mut egui::Ui| {
-        view.horizontal_top(|view| {
-            portrait(view, kind, texture);
-            view.vertical(|view| {
-                view.label(RichText::new(spec.name).size(20.).strong());
-                view.horizontal_wrapped(|view| {
-                    combat_stats(view, &spec, health, damage, stats.armor);
-                });
-            });
-        });
-    };
-    if view.available_width() >= 710. {
-        view.columns_const(|[left, right]| {
-            identity(left);
-            tactical_notes(right, kind, boss);
-        });
-    } else {
-        identity(view);
-        tactical_notes(view, kind, boss);
-    }
-}
-
-pub(super) fn draw(ctx: &egui::Context, enemy: &Enemy, texture: Option<TextureId>, touch: bool) {
-    let spec = enemy.kind.spec();
-    let contents = |view: &mut egui::Ui| {
-        view.style_mut().interaction.selectable_labels = false;
-        view.spacing_mut().item_spacing = egui::vec2(12., 6.);
-
-        view.horizontal(|view| {
-            portrait(view, enemy.kind, texture);
-            view.vertical(|view| {
-                if enemy.boss {
-                    view.label(caption("Boss", ACCENT));
-                }
-                view.label(RichText::new(spec.name).size(20.).strong());
-                let level = enemy.kind.difficulty_level();
-                view.label(
-                    RichText::new(format!("Level {level}"))
-                        .size(13.)
-                        .color(ACCENT),
-                );
-                let health = enemy.life.ceil();
-                let max_health = enemy.max_life.ceil();
-                view.add(
-                    egui::ProgressBar::new(enemy.life / enemy.max_life)
-                        .desired_height(19.)
-                        .corner_radius(2)
-                        .fill(Color32::from_rgb(170, 53, 49))
-                        .text(
-                            RichText::new(format!("{health:.0} / {max_health:.0}"))
-                                .size(12.)
-                                .strong()
-                                .color(Color32::WHITE),
-                        ),
-                );
-                if enemy.mutation > 1 {
-                    view.label(
-                        RichText::new(format!("Mutation level {}", enemy.mutation)).size(13.),
-                    );
-                }
-            });
-        });
-
-        view.separator();
+    let stats = solo_night.map_or_else(|| kind.stats(boss), |night| kind.solo_stats(boss, night));
+    profile(view, kind, boss, texture, side, |view| {
         view.horizontal_wrapped(|view| {
             combat_stats(
                 view,
                 &spec,
-                enemy.max_life,
-                enemy.strike_damage(),
-                enemy.kind.armor(enemy.boss),
+                stats.health,
+                stats.damage,
+                stats.armor,
+                STAT_FONT,
             );
         });
-        view.separator();
-        tactical_notes(view, enemy.kind, enemy.boss);
-    };
-    if touch {
-        super::touch_details(ctx, "touch-enemy-details", WIDTH, contents);
-    } else {
-        egui::Popup::new(
-            Id::new("enemy-details"),
-            ctx.clone(),
-            egui::PopupAnchor::Pointer,
-            egui::LayerId::background(),
-        )
-        .kind(egui::PopupKind::Tooltip)
-        .interactable(false)
-        .sense(egui::Sense::hover())
-        .gap(14.)
-        .width(WIDTH)
-        .frame(window_frame().inner_margin(egui::Margin::same(12)))
-        .show(|view| {
-            view.set_width(WIDTH);
-            contents(view);
+    });
+}
+
+fn profile(
+    view: &mut egui::Ui,
+    kind: Kind,
+    boss: bool,
+    texture: Option<TextureId>,
+    side: Side,
+    stats: impl FnOnce(&mut egui::Ui),
+) {
+    let brood = kind.brood();
+    let identity = |view: &mut egui::Ui| {
+        view.horizontal_top(|view| {
+            portrait(view, kind, texture);
+            view.vertical(|view| {
+                view.label(RichText::new(brood.name).size(20.).strong());
+                view.add(
+                    egui::Label::new(RichText::new(brood.description).size(14.).color(MUTED))
+                        .wrap(),
+                );
+            });
         });
+    };
+    let statistics = |view: &mut egui::Ui| {
+        view.label(RichText::new("Statistics").size(12.).strong().color(MUTED));
+        stats(view);
+    };
+    let notes = |view: &mut egui::Ui| tactical_notes(view, kind, boss, side);
+    let width = view.available_width();
+    if width >= 665. {
+        let stats_width = 184.;
+        let notes_width = (width * 0.26).clamp(170., 216.);
+        let gap = view.spacing().item_spacing.x;
+        view.horizontal_top(|view| {
+            let identity_width = width - stats_width - notes_width - 2. * gap;
+            view.allocate_ui_with_layout(
+                egui::vec2(identity_width, 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |view| {
+                    view.set_width(identity_width);
+                    identity(view);
+                },
+            );
+            view.allocate_ui_with_layout(
+                egui::vec2(stats_width, 0.),
+                egui::Layout::top_down(egui::Align::Min),
+                |view| {
+                    view.set_width(stats_width);
+                    statistics(view);
+                },
+            );
+            view.vertical(notes);
+        });
+    } else {
+        identity(view);
+        view.add_space(4.);
+        statistics(view);
+        view.add_space(4.);
+        notes(view);
     }
+}
+
+pub(super) fn draw_selected(
+    ctx: &egui::Context,
+    enemy: &Enemy,
+    texture: Option<TextureId>,
+    side: Side,
+) {
+    super::bottom_details(ctx, "selected-enemy-details", 790., |view| {
+        view.style_mut().interaction.selectable_labels = false;
+        view.spacing_mut().item_spacing = egui::vec2(12., 6.);
+        profile(view, enemy.kind, enemy.boss, texture, side, |view| {
+            level(view, enemy);
+            health(view, enemy);
+            view.horizontal_wrapped(|view| live_stats(view, enemy));
+        });
+    });
+}
+
+fn level(view: &mut egui::Ui, enemy: &Enemy) {
+    if enemy.boss {
+        view.label(caption("Boss", ACCENT));
+    }
+    view.label(
+        RichText::new(format!("Level {}", enemy.kind.difficulty_level()))
+            .size(13.)
+            .color(ACCENT),
+    );
+}
+
+fn health(view: &mut egui::Ui, enemy: &Enemy) {
+    let health = enemy.life.ceil();
+    let max_health = enemy.max_life.ceil();
+    view.add(
+        egui::ProgressBar::new(enemy.life / enemy.max_life)
+            .desired_height(19.)
+            .corner_radius(2)
+            .fill(Color32::from_rgb(170, 53, 49))
+            .text(
+                RichText::new(format!("{health:.0} / {max_health:.0}"))
+                    .size(12.)
+                    .strong()
+                    .color(Color32::WHITE),
+            ),
+    );
+    if enemy.mutation > 1 {
+        view.label(RichText::new(format!("Mutation level {}", enemy.mutation)).size(13.));
+    }
+}
+
+fn live_stats(view: &mut egui::Ui, enemy: &Enemy) {
+    let spec = enemy.kind.spec();
+    combat_stats(
+        view,
+        &spec,
+        enemy.max_life,
+        enemy.strike_damage(),
+        enemy.kind.armor(enemy.boss),
+        STAT_FONT,
+    );
+}
+
+pub(super) fn draw(ctx: &egui::Context, enemy: &Enemy, texture: Option<TextureId>, side: Side) {
+    egui::Popup::new(
+        Id::new("enemy-details"),
+        ctx.clone(),
+        egui::PopupAnchor::Pointer,
+        egui::LayerId::background(),
+    )
+    .kind(egui::PopupKind::Tooltip)
+    .interactable(false)
+    .sense(egui::Sense::hover())
+    .gap(14.)
+    .width(WIDTH)
+    .frame(window_frame().inner_margin(egui::Margin::same(12)))
+    .show(|view| {
+        view.set_width(WIDTH);
+        view.style_mut().interaction.selectable_labels = false;
+        view.spacing_mut().item_spacing = egui::vec2(12., 6.);
+        view.horizontal(|view| {
+            portrait(view, enemy.kind, texture);
+            view.vertical(|view| {
+                view.label(RichText::new(enemy.kind.brood().name).size(20.).strong());
+                level(view, enemy);
+                health(view, enemy);
+            });
+        });
+        view.separator();
+        view.horizontal_wrapped(|view| live_stats(view, enemy));
+        view.separator();
+        tactical_notes(view, enemy.kind, enemy.boss, side);
+    });
 }
 
 fn portrait(view: &mut egui::Ui, kind: Kind, texture: Option<TextureId>) {
     if let Some(texture) = texture {
         view.add(
             egui::Image::new((texture, egui::Vec2::splat(PORTRAIT_SIZE)))
-                .uv(brood_portrait_uv(kind.brood_index()))
+                .uv(brood_portrait_uv(kind))
                 .corner_radius(5),
         );
     }
 }
 
-fn stat(view: &mut egui::Ui, icon: Glyph, value: &str, description: &str) {
-    view.scope(|view| {
-        view.spacing_mut().item_spacing.x = 2.;
-        stat_with_icon(view, icon, value).on_hover_text(description);
+pub(crate) fn stat(
+    view: &mut egui::Ui,
+    icon: Glyph,
+    value: &str,
+    description: &str,
+    font_size: f32,
+) {
+    let icon_size = font_size + 4.;
+    let text_offset = icon_size + 2.;
+    let text =
+        view.painter()
+            .layout_no_wrap(value.to_owned(), egui::FontId::proportional(font_size), INK);
+    let (rect, response) = view.allocate_exact_size(
+        egui::vec2(text_offset + text.size().x, icon_size.max(text.size().y)),
+        egui::Sense::hover(),
+    );
+    let left = rect.left_center();
+    glyph(
+        view.painter(),
+        left + egui::vec2(icon_size / 2., 0.),
+        icon,
+        ACCENT,
+        icon_size / 21.,
+    );
+    let text_pos = left + egui::vec2(text_offset, -text.size().y * 0.5);
+    view.painter().galley(text_pos, text, INK);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            format!("{description} {value}"),
+        )
     });
+    response.on_hover_text(description);
 }
 
-fn combat_stats(
+pub(crate) fn combat_stats(
     view: &mut egui::Ui,
     spec: &EnemySpec,
     health: f32,
     strike_damage: f32,
     armor: f32,
+    font_size: f32,
 ) {
     let health = health.ceil();
     let damage_per_second = strike_damage / spec.interval;
     let armor_percent = armor * 100.;
     let meters_per_second = world_to_meters(spec.speed);
-    stat(view, Glyph::Health, &format!("{health:.0}"), "Health");
+    stat(
+        view,
+        Glyph::Health,
+        &format!("{health:.0}"),
+        "Health",
+        font_size,
+    );
     stat(
         view,
         Glyph::Damage,
         &format!("{damage_per_second:.0}"),
         "Damage per second",
+        font_size,
     );
     stat(
         view,
         Glyph::Shield,
         &format!("{armor_percent:.0}%"),
         "Armor",
+        font_size,
     );
     stat(
         view,
         Glyph::Speed,
         &format!("{meters_per_second:.1}"),
         "Base movement speed",
+        font_size,
     );
 }
 
-fn tactical_notes(view: &mut egui::Ui, kind: Kind, boss: bool) {
-    note(view, "Size", ACCENT, kind.size_class(boss).name());
-    if kind.hatch_count() > 1 {
-        note(view, "Threat", ACCENT, "Often hatches in groups");
-    } else {
-        note(view, "Threat", ACCENT, kind.ability().name());
-    }
-    if !kind.flies() && kind.size_class(boss) >= crate::combat::EnemySize::Large {
-        note(
-            view,
-            "Crossing",
-            ACCENT,
-            "Steps over outer fences and field barriers",
-        );
-    }
-    if boss && kind.ability() != crate::hive::Trait::Queen {
-        note(view, "Aura", ACCENT, "Speeds up nearby brood");
-    }
-    let tip = if kind.flies() {
-        "Use anti-air or garrison fire."
-    } else {
-        "Use ground defenses and focus nearby support units."
+pub(crate) fn tactical_notes(view: &mut egui::Ui, kind: Kind, boss: bool, side: Side) {
+    let (threat_color, counter_color) = match side {
+        Side::Hive => (TACTICAL_GREEN, ACCENT),
+        Side::Outpost => (ACCENT, TACTICAL_GREEN),
     };
-    note(view, "Counter", COUNTER, tip);
+    let threat = match kind.ability() {
+        Trait::Ground if kind.hatch_count() > 1 => "Swarm attacker",
+        Trait::Ground if boss => Trait::Rally.name(),
+        ability => ability.name(),
+    };
+    let counter = match kind.ability() {
+        Trait::Carapace => "Rear attacks and traps bypass the shell.",
+        Trait::Mortar => "The acid coating wears off after a few seconds.",
+        Trait::Venom => "Long-range attacks can hit from beyond venom range.",
+        Trait::Split => "Area-of-effect attacks can hit the brood it releases.",
+        Trait::Rally => "Its speed boost ends when the chanter falls.",
+        Trait::Winged if kind.has_special_ability(Trait::Transport) => {
+            "An early takedown leaves its passengers injured."
+        }
+        _ if kind.has_special_ability(Trait::Bank) => {
+            "It is easier to hit when it steadies to strike."
+        }
+        _ if kind.has_special_ability(Trait::Passage) => "Burrowers are exposed as they surface.",
+        _ if kind.flies() => "Anti-air attacks can reach flying brood.",
+        _ if boss || kind.armor(boss) >= 0.30 => "Armor-piercing attacks cut through heavy armor.",
+        _ if kind.hatch_count() > 1 => "Area-of-effect attacks are effective against dense groups.",
+        _ => "Ranged attacks can hit it before it closes in.",
+    };
+    view.scope(|view| {
+        view.spacing_mut().item_spacing = egui::vec2(6., 2.);
+        note(view, "Size", ACCENT, kind.size_class(boss).name());
+        note(view, "Threat", threat_color, threat);
+        if kind.has_special_ability(Trait::Web) {
+            note(view, "Web", threat_color, Trait::Web.name());
+        }
+        note(view, "Counter", counter_color, counter);
+    });
 }
 
 fn caption(text: &str, color: Color32) -> RichText {
@@ -261,9 +411,9 @@ fn caption(text: &str, color: Color32) -> RichText {
         .color(color)
 }
 
-fn note(view: &mut egui::Ui, label: &str, color: Color32, text: impl Into<RichText>) {
+fn note(view: &mut egui::Ui, label: &str, color: Color32, text: &str) {
     view.horizontal_top(|view| {
-        let caption_size = egui::vec2(58., 17.);
+        let caption_size = egui::vec2(50., 17.);
         view.allocate_ui_with_layout(
             caption_size,
             egui::Layout::left_to_right(egui::Align::Center),
@@ -272,7 +422,7 @@ fn note(view: &mut egui::Ui, label: &str, color: Color32, text: impl Into<RichTe
                 view.add(egui::Label::new(caption(label, color)).extend());
             },
         );
-        view.add(egui::Label::new(text.into().size(13.)).wrap());
+        view.add(egui::Label::new(RichText::new(text).size(13.)).wrap());
     });
 }
 
@@ -280,7 +430,7 @@ fn note(view: &mut egui::Ui, label: &str, color: Color32, text: impl Into<RichTe
 #[test]
 fn enemy_overview_scrolls_through_all_brood_tiers() {
     let ctx = egui::Context::default();
-    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 850.));
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(2040., 1275.));
     let texture = TextureId::User(1);
     let mut ui = Interface::default();
     ui.enemy_overview_open = true;
@@ -292,7 +442,11 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
                 events,
                 ..Default::default()
             },
-            |root| overview(root.ctx(), viewport, &mut ui, None),
+            |root| {
+                let mut battle = Battle::new(false);
+                battle.phase = Phase::Night;
+                overview(root.ctx(), viewport, &mut ui, &battle);
+            },
         );
         output.textures_delta.clear();
         output
@@ -307,17 +461,21 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
 
     frame(vec![]);
     let top = frame(vec![egui::Event::PointerMoved(viewport.center())]);
-    let panel = ctx
-        .memory(|memory| memory.area_rect(Id::new("enemy-overview")))
+    let id = Id::new("enemy-overview");
+    let transform = ctx
+        .layer_transform_to_global(egui::LayerId::new(egui::Order::Middle, id))
         .unwrap();
+    let panel = transform * ctx.memory(|memory| memory.area_rect(id)).unwrap();
     assert_eq!(
         panel,
-        Rect::from_center_size(viewport.center(), egui::vec2(920., 600.))
+        Rect::from_center_size(viewport.center(), egui::vec2(1380., 900.))
     );
     for label in [
         "Enemies",
         "Level 1",
         "Bark ripper",
+        Kind::WoodAnt.brood().description,
+        "Statistics",
         "51",
         "8",
         "2%",
@@ -326,9 +484,27 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
         "Small",
         "THREAT",
         "COUNTER",
+        "Ranged attacks can hit it before it closes in.",
+        "Area-of-effect attacks are effective against dense groups.",
     ] {
         assert!(visible(&top.shapes, label), "missing {label}");
     }
+    let position = |label| {
+        top.shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let name = position("Bark ripper");
+    let description = position(Kind::WoodAnt.brood().description);
+    let stats = position("Statistics");
+    let size = position("SIZE");
+    assert_eq!(name.x, description.x);
+    assert!(name.y < description.y);
+    assert!(description.x < stats.x && stats.x < size.x);
     for label in [
         "7.0 dmg / 1.18 s",
         "0% armor",
@@ -336,6 +512,10 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
         "75 units/s",
         "+2 scrap",
         "Strength ×1.00",
+        "Night 1 stats",
+        "CROSSING",
+        "ABILITY",
+        "AURA",
         "Crown tarantula",
     ] {
         assert!(!visible(&top.shapes, label), "unexpected {label}");
@@ -363,31 +543,46 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
     assert!(!visible(&bottom.shapes, "Strength ×10.00"));
     assert!(visible(&bottom.shapes, "Ash shroud"));
     assert!(!visible(&bottom.shapes, "Bark ripper"));
+
+    let close = panel.right_top() + egui::vec2(-29., 29.) * transform.scaling;
+    frame(vec![egui::Event::PointerMoved(close)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos: close,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert!(!ui.enemy_overview_open);
 }
 
 #[cfg(test)]
 #[test]
-fn all_enemies_use_the_same_threat_label() {
-    for kind in [Kind::PulseCicada, Kind::RhinoBeetle] {
+fn tactical_notes_align_wrapped_counters_in_both_factions() {
+    let counter = "Area-of-effect attacks are effective against dense groups.";
+    for side in Side::ALL {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |view| {
-            tactical_notes(view, kind, false);
+            view.set_width(160.);
+            tactical_notes(view, Kind::DustMite, false, side);
         });
         output.textures_delta.clear();
-        let label_left = |label| {
+        let text_shape = |label| {
             output
                 .shapes
                 .iter()
                 .find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text),
                     _ => None,
                 })
         };
-        let left = label_left("THREAT").unwrap();
-        assert_eq!(label_left("COUNTER"), Some(left));
-        assert_eq!(label_left("SPECIAL ABILITY"), None);
-        assert_eq!(label_left("RESISTS"), None);
-        assert_eq!(label_left("ILLUMINATED"), None);
+        let left = |label| text_shape(label).unwrap().pos.x;
+        assert_eq!(left("SIZE"), left("THREAT"));
+        assert_eq!(left("THREAT"), left("COUNTER"));
+        assert_eq!(left("Tiny"), left("Swarm attacker"));
+        assert_eq!(left("Swarm attacker"), left(counter));
+        assert!(text_shape(counter).unwrap().galley.rows.len() > 1);
     }
 }
 
@@ -400,6 +595,7 @@ fn armored_boss_card_wraps_near_the_window_edge() {
     let boss = Enemy {
         id: 1,
         spawn_night: 0,
+        solo_damage: None,
         pos: Vec2::ZERO,
         facing: Vec2::Y,
         life: 13657.,
@@ -407,15 +603,17 @@ fn armored_boss_card_wraps_near_the_window_edge() {
         kind: Kind::CrownTarantula,
         mutation: 1,
         adaptations: Default::default(),
+        assault_bonus: Default::default(),
+        ability_state: Default::default(),
         shielded: false,
         empowered: false,
         haste: false,
         split_released: false,
-        solo_damage: None,
         boss: true,
         stride: 0.,
         approach: Vec2::NEG_Y,
         detour: None,
+        barrier_detour: None,
         damage_flash: 0.,
         slow: 0.,
         burn: 0.,
@@ -435,7 +633,7 @@ fn armored_boss_card_wraps_near_the_window_edge() {
                 events: vec![egui::Event::PointerMoved(pointer)],
                 ..Default::default()
             },
-            |ui| draw(ui.ctx(), &boss, Some(texture), false),
+            |ui| draw(ui.ctx(), &boss, Some(texture), Side::Outpost),
         );
         output.textures_delta.clear();
         if frame == 2 {
@@ -466,19 +664,18 @@ fn armored_boss_card_wraps_near_the_window_edge() {
                     .iter()
                     .any(|(label, _)| label.starts_with("Strength"))
             );
-            for label in ["20000", "1134", "70%", "8.3"] {
+            for label in ["20000", "1134", "78%", "8.3"] {
                 assert!((health_y..size_y).contains(&label_y(label)), "{label}");
             }
             assert!(label_y("Crown tarantula") < level_y);
             assert!(size_y < label_y("THREAT") && label_y("THREAT") < label_y("COUNTER"));
             assert!(label_y("Huge") < label_y("THREAT"));
-            assert!(
-                labels
-                    .iter()
-                    .any(|(label, _)| label.contains("nearby support units"))
-            );
+            assert!(label_y("THREAT") < label_y("Armor-piercing attacks cut through heavy armor."));
             assert!(!labels.iter().any(|(label, _)| label.contains("m/s")));
             assert!(!labels.iter().any(|(label, _)| *label == "ILLUMINATED"));
+            assert!(!labels.iter().any(|(label, _)| {
+                *label == "ABILITY" || *label == boss.kind.brood().description
+            }));
             assert!(
                 ctx.tessellate(output.shapes, output.pixels_per_point)
                     .iter()

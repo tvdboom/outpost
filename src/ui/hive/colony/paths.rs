@@ -6,22 +6,24 @@ use super::Stage;
 
 // Coordinates in the 1200 x 800 reference view of each painted map.
 pub(super) const ART_SIZE: Vec2 = vec2(1200., 800.);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Passage {
     Queen,
     Hatchery,
     LowerAssault,
     UpperAssault,
+    Scavenger,
+    Rear,
 }
 
-const PASSAGES: usize = 4;
+const PASSAGES: usize = 6;
 
 #[derive(Clone, Copy)]
 pub(super) struct Floor {
-    pub queen: Pos2,
-    pub queen_width: f32,
+    pub queen_anchor: Pos2,
     pub nest: Pos2,
     junction: Pos2,
+    west_approach: &'static [Pos2],
     // Passage centerlines continue into the shadows behind each entrance.
     arms: [&'static [Pos2]; PASSAGES],
 }
@@ -41,10 +43,15 @@ impl Stage {
 #[rustfmt::skip]
 const FLOORS: [Floor; Stage::ALL.len()] = [
     Floor {
-        queen: pos2(520., 387.),
-        queen_width: 212.,
+        queen_anchor: pos2(567., 387.),
         nest: pos2(644., 403.),
         junction: pos2(602., 555.),
+        west_approach: &[
+            pos2(540., 570.), pos2(478., 564.), pos2(421., 542.), pos2(361., 498.),
+            pos2(321., 450.), pos2(276., 416.), pos2(233., 374.), pos2(203., 337.),
+            pos2(211., 301.), pos2(240., 261.), pos2(271., 233.), pos2(320., 204.),
+            pos2(375., 175.),
+        ],
         arms: [
             &[pos2(612., 520.), pos2(623., 477.), pos2(632., 437.), pos2(635., 391.),
               pos2(614., 351.), pos2(604., 319.), pos2(610., 292.), pos2(615., 272.)],
@@ -56,13 +63,20 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
               pos2(958., 590.), pos2(1002., 561.), pos2(1045., 533.), pos2(1082., 496.), pos2(1104., 463.),
               pos2(1122., 446.), pos2(1138., 436.)],
             &[],
+            &[pos2(350., 150.), pos2(311., 140.), pos2(283., 123.), pos2(272., 106.), pos2(269., 91.)],
+            &[pos2(419., 165.), pos2(467., 167.), pos2(526., 178.), pos2(574., 177.),
+              pos2(604., 161.), pos2(614., 145.)],
         ],
     },
     Floor {
-        queen: pos2(484., 411.),
-        queen_width: 320.,
+        queen_anchor: pos2(554., 411.),
         nest: pos2(648., 427.),
         junction: pos2(605., 550.),
+        west_approach: &[
+            pos2(548., 551.), pos2(492., 533.), pos2(431., 509.), pos2(371., 479.),
+            pos2(308., 444.), pos2(260., 403.), pos2(229., 363.), pos2(218., 321.),
+            pos2(233., 284.), pos2(273., 244.), pos2(326., 216.), pos2(381., 187.),
+        ],
         arms: [
             &[pos2(628., 520.), pos2(661., 467.), pos2(673., 423.), pos2(674., 386.),
               pos2(647., 343.), pos2(623., 314.), pos2(610., 288.), pos2(614., 265.)],
@@ -74,11 +88,13 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
               pos2(984., 541.), pos2(1039., 505.), pos2(1087., 468.), pos2(1119., 443.),
               pos2(1140., 428.), pos2(1156., 418.)],
             &[],
+            &[pos2(340., 169.), pos2(306., 150.), pos2(283., 127.), pos2(275., 107.), pos2(273., 91.)],
+            &[pos2(435., 168.), pos2(486., 171.), pos2(540., 179.), pos2(584., 176.),
+              pos2(608., 162.), pos2(619., 145.)],
         ],
     },
     Floor {
-        queen: pos2(475., 419.),
-        queen_width: 344.,
+        queen_anchor: pos2(551., 419.),
         nest: pos2(651., 437.),
         ..MATURE_FLOOR
     },
@@ -87,10 +103,14 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
 
 #[rustfmt::skip]
 const MATURE_FLOOR: Floor = Floor {
-    queen: pos2(467., 426.),
-    queen_width: 370.,
+    queen_anchor: pos2(548., 426.),
     nest: pos2(655., 445.),
     junction: pos2(602., 540.),
+    west_approach: &[
+        pos2(549., 539.), pos2(485., 526.), pos2(420., 504.), pos2(361., 474.),
+        pos2(305., 436.), pos2(252., 397.), pos2(209., 354.), pos2(169., 310.),
+        pos2(153., 268.), pos2(173., 231.), pos2(211., 198.), pos2(260., 176.), pos2(314., 153.),
+    ],
     arms: [
         &[pos2(623., 511.), pos2(661., 469.), pos2(688., 430.), pos2(704., 389.),
           pos2(679., 344.), pos2(647., 315.), pos2(617., 286.), pos2(606., 245.)],
@@ -104,6 +124,9 @@ const MATURE_FLOOR: Floor = Floor {
         &[pos2(667., 560.), pos2(729., 583.), pos2(801., 596.), pos2(877., 588.), pos2(947., 568.),
           pos2(973., 522.), pos2(1011., 476.), pos2(1049., 436.), pos2(1080., 413.),
           pos2(1113., 397.), pos2(1142., 383.), pos2(1161., 373.)],
+        &[pos2(294., 130.), pos2(275., 112.), pos2(265., 98.), pos2(263., 86.)],
+        &[pos2(364., 144.), pos2(421., 148.), pos2(474., 158.), pos2(526., 173.),
+          pos2(574., 171.), pos2(607., 160.), pos2(615., 146.)],
     ],
 };
 
@@ -113,6 +136,19 @@ pub(super) struct Routes {
 
 impl Routes {
     fn new(floor: &Floor) -> Self {
+        let arms = std::array::from_fn::<_, PASSAGES, _>(|index| {
+            let approach =
+                if index == Passage::Scavenger as usize || index == Passage::Rear as usize {
+                    floor.west_approach
+                } else {
+                    &[]
+                };
+            approach
+                .iter()
+                .chain(floor.arms[index])
+                .copied()
+                .collect::<Vec<_>>()
+        });
         let join = |from: &[Pos2], to: &[Pos2]| {
             // Adjacent entrances can share the same approach until the first fork.
             let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
@@ -129,7 +165,7 @@ impl Routes {
         };
         Self {
             traffic: std::array::from_fn(|from| {
-                std::array::from_fn(|to| join(floor.arms[from], floor.arms[to]))
+                std::array::from_fn(|to| join(&arms[from], &arms[to]))
             }),
         }
     }

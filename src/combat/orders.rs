@@ -34,8 +34,10 @@ pub(crate) enum FortOrder {
     FencePower,
     TrapTrigger(TrapKind, TrapTrigger),
     Resupply(Resupply),
-    Firing(Option<usize>, Gun, FiringSetting),
+    Firing(Gun, FiringSetting),
     SellTrap(u64),
+    PlaceBarrierLine(TrapKind, Vec2, Vec2),
+    SellBarriers(u64, u64),
 }
 
 impl Battle {
@@ -80,9 +82,28 @@ impl Battle {
             PlayerOrder::Hive(order)
                 if side == Side::Hive && self.solo_opponent() != Some(Side::Hive) =>
             {
-                self.hive
+                if let crate::hive::Order::Scavenge(route) = order {
+                    return self.launch_scavenging(route);
+                }
+                let changed = self
+                    .hive
                     .as_mut()
-                    .is_some_and(|hive| hive.apply(order, self.phase == Phase::Night, self.time))
+                    .is_some_and(|hive| hive.apply(order, self.phase == Phase::Night, self.time));
+                if changed && matches!(order, crate::hive::Order::BarrierTactic(_)) {
+                    for enemy in &mut self.enemies {
+                        enemy.barrier_detour = None;
+                        if matches!(
+                            enemy.state,
+                            EnemyState::Attack {
+                                barrier: Barrier::Stakes(_),
+                                ..
+                            }
+                        ) {
+                            enemy.state = EnemyState::Advance;
+                        }
+                    }
+                }
+                changed
             }
             PlayerOrder::Outpost(order) if side == Side::Outpost => {
                 let before = self
@@ -130,7 +151,11 @@ impl Battle {
             FortOrder::PlaceTrap(kind, pos) if day && pos.is_finite() => {
                 return self.place_trap(kind, pos);
             }
+            FortOrder::PlaceBarrierLine(kind, start, end) if day => {
+                return self.place_barrier_line(kind, start, end);
+            }
             FortOrder::SellTrap(id) => return self.sell_trap(id),
+            FortOrder::SellBarriers(start, end) => return self.sell_barriers(start, end),
             FortOrder::Install(slot, gun) if day && slot < self.mounts.len() => {
                 return self.install(slot, gun);
             }
@@ -161,12 +186,14 @@ impl Battle {
                 _ => return false,
             },
             FortOrder::Resupply(supply) => return self.resupply(supply),
-            FortOrder::Firing(slot, gun, setting) if !day && setting.supports(gun) => {
+            FortOrder::Firing(gun, setting) if setting.supports(gun) => {
                 let spec = self.gun_spec(gun);
-                for (index, mount) in self.mounts.iter_mut().enumerate() {
-                    if mount.gun == Some(gun) && slot.is_none_or(|slot| index == slot) {
-                        setting.apply(mount, gun, &spec);
-                    }
+                for mount in self
+                    .mounts
+                    .iter_mut()
+                    .filter(|mount| mount.gun == Some(gun))
+                {
+                    setting.apply(mount, gun, &spec);
                 }
             }
             _ => return false,

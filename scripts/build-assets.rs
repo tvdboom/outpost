@@ -4,6 +4,8 @@
 mod animation;
 #[path = "assets/brood.rs"]
 mod brood;
+#[path = "assets/colony_brood.rs"]
+mod colony_brood;
 #[path = "assets/colony_worker.rs"]
 mod colony_worker;
 #[path = "assets/ground.rs"]
@@ -32,6 +34,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Options {
     check: bool,
     force: bool,
+    colony_brood_only: bool,
     review: Option<PathBuf>,
 }
 
@@ -53,11 +56,14 @@ fn run() -> Result<bool> {
         match arg.to_str() {
             Some("--check") => options.check = true,
             Some("--force") => options.force = true,
+            Some("--colony-brood-only") => options.colony_brood_only = true,
             Some("--review") => {
                 options.review = Some(args.next().ok_or("--review requires a directory")?.into());
             }
             Some("--help" | "-h") => {
-                println!("Usage: build-assets [--check | --force] [--review DIRECTORY]");
+                println!(
+                    "Usage: build-assets [--check | --force] [--colony-brood-only] [--review DIRECTORY]"
+                );
                 return Ok(true);
             }
             _ => return Err(format!("Unknown option: {}", arg.to_string_lossy()).into()),
@@ -68,10 +74,14 @@ fn run() -> Result<bool> {
     }
 
     let art = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/art");
+    let colony_brood_current = colony_brood::build(&art.join("hive"), &options)?;
+    if options.colony_brood_only {
+        return Ok(colony_brood_current);
+    }
     let brood_current = brood::build(&art.join("hive"), &options)?;
     let worker_current = colony_worker::build(&art.join("hive"), &options)?;
     let ground_current = ground::build(&art, &options)?;
-    Ok(brood_current && worker_current && ground_current)
+    Ok(colony_brood_current && brood_current && worker_current && ground_current)
 }
 
 fn update(image: &RgbaImage, path: &Path, options: &Options) -> Result<bool> {

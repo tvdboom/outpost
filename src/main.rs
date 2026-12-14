@@ -10,7 +10,7 @@ mod utils;
 mod playtest;
 
 use bevy::{
-    asset::AssetMetaCheck,
+    asset::{AssetMetaCheck, AssetTrackingSystems},
     prelude::*,
     window::{WindowResizeConstraints, WindowResolution},
 };
@@ -118,8 +118,14 @@ fn run() {
         .add_systems(OnEnter(Screen::Playing), scene::reset_camera)
         .add_systems(OnExit(Screen::Playing), scene::clear)
         .add_systems(
+            PreUpdate,
+            interface::update_loading
+                .after(AssetTrackingSystems)
+                .run_if(in_state(Screen::Loading)),
+        )
+        .add_systems(
             Update,
-            interface::update_loading.run_if(in_state(Screen::Loading)),
+            interface::prepare_hive_colony.run_if(in_state(Screen::Loading)),
         )
         .add_systems(
             Update,
@@ -182,7 +188,7 @@ fn run() {
 }
 
 fn simulate_battle(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
-    if battle.lan_guest || battle.winner().is_some() || ui.reveal > 0.18 {
+    if battle.lan_guest || battle.winner().is_some() || ui.loading_reveal_active() {
         return;
     }
     if battle.lan {

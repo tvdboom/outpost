@@ -8,9 +8,9 @@
 <br><br>
 </div>
 
-<img src="scenery/woodland-outpost.png" alt="The woodland outpost and its fortified perimeter by day">
-<img src="scenery/research-workshop.png" alt="The Outpost research workshop with the Weapons tree open">
-<img src="scenery/night-siege.png" alt="The illuminated fort and its northern wall during a night siege">
+<img src="scenery/woodland-outpost.png" alt="The Day 14 outpost with stone walls, a moat, and weapons on the walls and in the field">
+<img src="scenery/armory.png" alt="The Day 14 Armory showing level 5 weapon upgrades">
+<img src="scenery/night-siege.png" alt="The Night 14 siege with searchlights, weapons firing on the Hive, and all eight weapon types listed in the battle panel">
 
 <br>
 
@@ -43,8 +43,8 @@ and change combat speed in solo games. The browser version supports solo play on
 phones, and tablets.
 
 In solo Outpost, each assigned Armorer produces 43 ammo and each assigned Engineer
-produces 22 scrap at dawn before research bonuses. The Hive brings in larger groups
-and heavier brood as you survive.
+produces 26 scrap at dawn before research bonuses. The Hive hatches near the defenses
+and across the clearing. As nights advance, more low-level brood join the heavier units.
 
 1. For LAN play, both players open the desktop version and select **Multiplayer**.
 2. One player selects **Host Game**. The other enters the address shown in the host's lobby and
@@ -69,24 +69,35 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   opens upgrades for ammo, fuel, and scrap production. **Jeep** leads to **Route mapping** and
   then **Field recovery**, which improves expedition technology rewards. Utility also includes
   searchlights and survivor recruitment.
-- **Engineering depot.** Open **Perimeter** to repair damaged wall sections, reinforce the wall, or
-  upgrade it from wood to metal and then stone. Build or upgrade the outer fence, electrify it, or
-  dig a water moat to slow attackers. In **Traps**, choose a trap and place it on visible, dry
-  ground clear of other defenses. Inspect placed traps during the day to see their effects or
-  sell them for half their scrap cost.
-- **Traps.** Use stakes to hold brood where your weapons can reach them. Pits injure and slow
-  enemies for eight uses, shock traps damage and slow groups for three uses, and fire traps leave
-  a burn area for six seconds. **Salvage sorting** opens two Utility projects. **Trap capacity**
-  raises the limit from 24 to 36. **Metal barriers** replaces existing wooden stakes for free and
-  lets you place new metal barriers for 38 scrap each.
+- **Engineering depot.** Open **Wall & Defenses** to repair damaged wall sections, reinforce the
+  wall, or upgrade it from wood to metal and then stone. Build or upgrade the outer fence,
+  electrify it, or dig a water moat to slow attackers. In **Traps & Barriers**, choose a trap and
+  place it on visible, dry ground clear of other defenses. Inspect placed traps during the day to
+  see their effects or sell them for half their scrap cost.
+- **Traps.** Land mines detonate once, dealing up to 2,400 base damage to nearby ground enemies.
+  Pits injure and slow one enemy (30 uses), fire traps leave a burn area for 6s (12 uses), and
+  shock traps damage and slow groups (20 uses). Reusable traps rearm between uses, and traps
+  carry their remaining uses into the next night. **Trap capacity** raises the limit from 20 to
+  50. **Expanded trap capacity** raises it to 70.
+- **Barriers.** In **Traps & Barriers**, choose wood, stone, or metal from the Barriers column.
+  Click the start, move to preview the route and its cost, then click again to build. Routes turn
+  in eight directions, join existing ends, and trim segments at trap edges so brood can cross
+  through the opening. Right-click cancels. One trap slot covers up to two segments built together.
+  Click a placed barrier on the map to sell it. Hover another barrier along the line to
+  preview the range, click to lock it, then use **Sell** to collect the displayed scrap refund.
+  **Metal barriers** unlocks metal lines and upgrades older standalone stakes. Research
+  **Stone barriers** after **Metal barriers** to build stone lines. In **Hive orders**,
+  **Detour** sends brood around short obstructions and
+  **Break** tells them to attack barriers in their way.
 - **Guard towers and searchlights.** Inspect the circular wall markers to build them. Guard towers
   inherit the wall material, extend night vision, and increase mounted weapon range when active.
   Each tower needs a crew of two soldiers, who fire farther from its platform. You can sell a
-  tower during the day for half its build cost. Research **Searchlight design** to unlock
-  searchlights. Each wall has two marked positions for towers or lights. With two lights on a
-  wall, you can fit a guard tower alongside one of them.
+  tower during the day for half its build cost. **Searchlight design** unlocks searchlights and
+  leads to **Guard towers**, which unlocks tower construction. Each wall has two marked positions,
+  and each position holds one tower or light.
 - **Weapon mounts.** You start with one machine gun per wall. Inspect a mount during the day to
-  install or remove weapons. Machine guns, cannons, flamethrowers, and anti-air guns fit wall
+  install or remove weapons. Inspect an installed weapon during the day or night to tune it and
+  choose its targets. Machine guns, cannons, flamethrowers, and anti-air guns fit wall
   mounts. Artillery and turrets also fit camp emplacements, which are required for mortars and
   missile launchers. Research other weapons' blueprints before installing them. **Field
   emplacements**, unlocked after **Flamethrower**, adds two exterior mounts per side for machine
@@ -99,28 +110,30 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   5 shells per salvo at levels 1 through 5. Missile launchers gain range and fire rate while
   keeping the same damage per rocket. Their salvo limits by level are 3, 4, 6, 8, and 10 rockets.
 - **Expedition garage.** Send a road scout for 1–2 days, a salvage convoy for 2–3 days, or deep
-  recon for 3–4 days. Each trip uses available patrol soldiers, ammo, and fuel. Crews can return
-  with resources, technology, recruits, or casualties, and they can go missing. Only one crew can
-  be away at a time. Research **Jeep** to cut a day off every trip, to a minimum of one day.
+  recon for 3–4 days. Each trip uses available patrol soldiers. Each longer route triples the
+  ammo and fuel costs and quadruples the supply haul. Crews can return with resources, technology,
+  recruits, or casualties, and they can go missing. Only one crew can be away at a time. Research
+  **Jeep** to cut a day off every trip, to a minimum of one day.
   Returning crews arrive at dawn once the wave is clear.
 
 #### Manage the siege
 
-- **Match weapons to the brood.** Machine guns handle light ground brood. Use cannons and
-  flamethrowers where enemies bunch up, artillery against armored brood, and anti-air guns
-  against flyers. Anti-air defaults to **Airborne** for 1.8× base damage against flyers.
+- **Match weapons to the brood.** Use mortars and missile launchers against dense ground
+  swarms. Their blasts have low armor penetration and deal reduced damage to bosses. Use
+  artillery and turrets against armored brood. The anti-air gun defaults to **Airborne** for 1.8×
+  base damage against flyers. Turrets deal 30% damage to flyers.
   **Ground** targets ground brood only and **All** engages both. Shots against ground brood deal
   55% of base damage at 65% range. At level 5, the three modes fire 7, 5, and 4 shots per second,
-  respectively. Mounted machine guns and cannons target ground brood. The other weapon types
-  can engage both ground and air, subject to the selected anti-air mode.
-- **Manage ammo and fuel.** Inspect a mount to adjust its settings. Use the battle panel to
-  change settings for every installed weapon of a type or buy emergency ammo or fuel with scrap.
-  Every weapon can **Hold fire**. Ammo and fuel are charged when a shot fires. Upgrading to levels
-  2 through 5 adds 2, 2, 3, and 4 respectively to the previous level's base cost per shot. The Armory
-  shows the cost or range of costs at each level. At level 1, machine guns cost 1 to 5 ammo per shot
-  and artillery costs 3 to 5 as you raise the fire rate. Cannons trade accuracy for range. Anti-air
-  starts at 5 ammo per shot in every mode. A level 1 flamethrower costs 3 fuel per shot at 1× range,
-  12 at 2×, and 24 at 3×.
+  respectively. The other mounted weapons target ground brood.
+- **Manage ammo and fuel.** Use the battle panel to change settings for every installed weapon of
+  a type or buy emergency ammo or fuel with scrap.
+  Select **Hold fire** to pause a weapon and keep its slider setting. Choose a target to resume.
+  Weapons spend supplies as they fire. At every upgrade level, a machine gun at 1 shot per second
+  spends 1 ammo per shot. Settings from 2 to 5 shots per second spend 3, 6, 10, and 15 ammo per
+  shot. Artillery spends 3, 5, or 8 ammo per shot at 1, 2, or 3 shots per second. Longer cannon
+  range costs more ammo and reduces accuracy. Anti-air guns and turrets also spend more ammo per
+  shot at faster settings. The Armory shows the cost ranges.
+  Flamethrowers spend 1 fuel per burst at 1× range, 4 at 2×, and 8 at 3×.
 - **Set targets and salvos.** Turrets can target **Closest**, **Strongest** by maximum health,
   or **Density** to favor groups. Mortars and missile launchers fire their salvos simultaneously
   from separate tubes, up to the selected salvo size and available ammo. Mortars target enemies
@@ -150,18 +163,32 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 
 #### Grow the colony
 
-- **Foraging chamber.** Assign workers to gather Biomass, Resin, or Essence, or staff the
-  Evolution chamber to generate Evolution points at dawn. Spend Resin to grow nests,
-  which provide more workers and raise the daily hatching capacity.
-- **Evolution chamber.** Spend Evolution points and Resin on the Swarm and Colony trees.
-  Research unlocks brood families, combat upgrades, and colony improvements. Unlock the
-  **Fermentation chamber** to convert Resin into Biomass once per day.
-- **Hatchery.** Set how many of each creature to hatch each day and choose its approach.
-  Assignments carry over from day to day. A group uses one slot and may emerge in smaller
-  clusters. Check the forecast to see which hatches you can afford when Biomass runs short.
-  The Hive spends that Biomass at dusk. Spend Essence to raise each brood type up to level 5
-  and increase its health and damage.
-- **Assault tunnels.** Review where tonight's brood will emerge before committing to the night.
+- **Queen’s chamber.** Assign workers to forage for Biomass, Resin, or Essence, or to
+  sample the pools. All other workers automatically attend the queen and grow the colony
+  at dawn. Each worker sampling the pools produces 2 Evolution Points the next day,
+  or 3 with **Pool Sampling**.
+- **Scavenger tunnels.** Send 2, 4, or 6 workers on one of three missions.
+  Each route lists its Biomass and Resin costs, nights away, risks, and possible haul.
+  Each longer route triples the resource costs and quadruples the supply haul. Returning crews
+  recover supplies and can also discover one Evolution project with met prerequisites.
+  Surviving workers return to the Queen's chamber.
+- **Evolution chamber.** Spend Evolution Points and Essence in **Colony** to discover and
+  improve swarm, flying, and armored brood. In **Utility**, **Pool Sampling** leads to upgrades
+  for Biomass, Resin, and Essence foraging. Separate branches improve worker production and
+  daily breeding capacity. Use the mouse wheel to move sideways through each tree.
+  The **Fermentation chamber** converts Resin into Biomass once per day.
+- **Hatchery.** Browse all brood and filter by Swarm, Air, or Armor. Use + to buy one
+  creature and − to refund one bought that day. Hold Shift to buy or refund up to five at
+  once. Every creature uses Biomass and daily breeding capacity. Air, armored, and stronger
+  Swarm brood also cost Resin. New brood go to the
+  least populated tunnel. The entire army hatches at full health each night, including
+  brood lost during previous attacks. Unused breeding capacity expires each day.
+- **Assault tunnels.** Use the sliders or type exact counts to assign brood to Opening, Main,
+  and Reserve. Brood hatch gradually during their wave's time window from the directions you
+  select. In **Tactics**, spend 6 Essence to discover a formation or wave ability. Each wave
+  can use a formation and an ability together. Skirmish line is free, and clearing a prepared
+  tactic or leaving its wave empty returns the preparation cost.
+  Research Hatchery Tunnels to gain a third night order.
 
 #### Attack the outpost
 
@@ -169,14 +196,24 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   tunnel under moats and attack outer fences. Large brood step over outer fences, stakes, and
   metal barriers. The fort wall still stops ground attackers. Ditchvaults leap over moats and
   stakes. Bile drinkers spit venom, and mortarbacks lob acid from farther away. Hatchmothers
-  carry six grit gnawers that spill out when they die. Iron bastions protect nearby brood, war
-  chanters and bosses speed them up, and crown tarantulas boost nearby brood's speed, protection,
-  and damage. Cinder
-  lances, pike darters, and ash shrouds fly over the perimeter to attack soldiers.
+  carry six grit gnawers that spill out when they die. War chanters and bosses speed up nearby
+  brood, and crown tarantulas also improve their protection and damage.
+- **Build around specialist brood.** Iron bastions unfold a shell over up to four ground brood
+  from their wave and approach. The escorts match the bastion's pace and are safe from frontal
+  blasts. Undermaws lead up to three light brood through a tunnel, and mortarbacks coat the
+  barriers they hit so melee brood deal more damage to them.
+- **Time your airborne attack.** Pike darters bank to evade incoming shots. Cinder lances
+  slow watchtower crews with needle volleys. Ash shrouds shed scales to shorten a searchlight
+  beam and release three cinder lances over the wall, or scatter them injured if shot down early.
 - **Use your two night orders.** Brood hatch automatically. Spend an order to redirect the
   next hatch to another approach, use **Surge** to bring it out early, or use **Rally** to
   speed up the swarm for five seconds. Redirect toward an opening or rally when several
   hatches are already on the field.
+
+Open the **Night Report** next to **Weapons** during the day to review each completed assault.
+It shows damage dealt by brood type, damage taken by Outpost weapon, and casualties. Switch
+between totals and averages per deployed creature or weapon. The victory screen includes the
+final night and earlier reports.
 
 <br>
 
@@ -194,12 +231,13 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 | Hover | Inspect an enemy, weapon mount, or fortification. |
 | `Esc` | Exit placement, close a panel, or toggle the in-game menu. |
 | `Enter` | Start a solo night or toggle LAN readiness. |
-| `E` | Open the enemy overview, which pauses solo combat. Close it with `E`, `S`, or `Esc`. |
-| `R` | Open or close the Night Report during the Outpost day. |
+| `E` | Open **Enemies** as the Outpost or **Weapons** as the Hive. Both pause solo combat and close with `E`, `S`, or `Esc`. |
+| `B` | Hide or show the Outpost's weapon and resupply panel at night. |
+| `R` | Open or close the Night Report during the day or after a Hive victory. |
 | `Space` | Pause or resume solo combat. The timer's pause button does the same. |
 | `Ctrl` + `←` / `→` | Halve or double solo combat speed, from 0.25× to 8×. |
-| `Ctrl` + `↑` | Apply the resource cheat. |
-| `Ctrl` + `Shift` + `↑` | As the Outpost, add 10,000 each of ammo, fuel, scrap, and research points, recruit two survivors, complete all Workshop research, and upgrade every Armory weapon to level 5. As the Hive, gain resources and unlock all evolutions. Advance one day for either side, with the advance applied at dawn during combat. |
+| `Ctrl` + `↑` | Apply the resource cheat. As the Hive, also gain three workers. |
+| `Ctrl` + `Shift` + `↑` | As the Outpost, add 10,000 each of ammo, fuel, scrap, and research points, recruit two survivors, complete all Workshop research, and upgrade every Armory weapon to level 5. As the Hive, gain resources and three workers, unlock all evolutions, and add ten units of each brood type directly to the army. Advance one day for either side, with the advance applied at dawn during combat. |
 
 ### Touch controls
 

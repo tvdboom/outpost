@@ -1,25 +1,56 @@
 use bevy_egui::egui::{self, RichText};
 
-use super::{Glyph, defense_option_row, mount_option};
+use super::{Glyph, control_title, defense_option_row, mount_option};
 use crate::{
     combat::{Battle, EnemySize, TrapKind, TrapTrigger, orders::FortOrder},
     ui::{interface::INK, mobile},
 };
 
-pub(crate) fn draw(view: &mut egui::Ui, battle: &mut Battle, kind: TrapKind, touch_input: bool) {
-    let name = match kind {
+pub(super) fn group_name(kind: TrapKind) -> &'static str {
+    match kind {
         TrapKind::Mine => "Mines",
         TrapKind::Fire => "Fire traps",
         TrapKind::Shock => "Shock traps",
-        _ => return,
+        _ => kind.name(),
+    }
+}
+
+pub(crate) fn draw(view: &mut egui::Ui, battle: &mut Battle, kind: TrapKind, touch_input: bool) {
+    let Some(current) = battle.trap_trigger(kind) else {
+        return;
     };
-    let current = battle.trap_trigger(kind);
+    let name = group_name(kind);
     view.add(egui::Label::new(RichText::new(name).size(14.).strong().color(INK)).selectable(false))
         .on_hover_text("Applies to every trap of this type.");
+    if let Some(trigger) = options(view, current, touch_input, false) {
+        battle.issue_fort(FortOrder::TrapTrigger(kind, trigger));
+    }
+}
+
+pub(super) fn trigger_controls(
+    view: &mut egui::Ui,
+    current: TrapTrigger,
+    touch_input: bool,
+) -> Option<TrapTrigger> {
+    control_title(
+        view,
+        "Minimum trigger size",
+        "Sets the minimum ground enemy size for every trap of this type.",
+    );
+    options(view, current, touch_input, true)
+}
+
+fn options(
+    view: &mut egui::Ui,
+    current: TrapTrigger,
+    touch_input: bool,
+    show_labels: bool,
+) -> Option<TrapTrigger> {
     defense_option_row(view, |view| {
         if touch_input {
             view.spacing_mut().interact_size.y = mobile::TAP_HEIGHT;
         }
+        let mut setting = None;
         for trigger in TrapTrigger::ALL {
             let icon = match trigger {
                 TrapTrigger::Never => Glyph::Pause,
@@ -48,14 +79,16 @@ pub(crate) fn draw(view: &mut egui::Ui, battle: &mut Battle, kind: TrapKind, tou
                 trigger.name(),
                 description,
                 icon,
-                current == Some(trigger),
+                current == trigger,
+                show_labels,
             )
             .clicked()
             {
-                battle.issue_fort(FortOrder::TrapTrigger(kind, trigger));
+                setting = Some(trigger);
             }
         }
-    });
+        setting
+    })
 }
 
 #[cfg(test)]

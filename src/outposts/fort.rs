@@ -1,8 +1,11 @@
 use bevy::{math::bounding::Aabb2d, prelude::*};
 
-use crate::combat::{
-    Battle, FENCE, FORT, FORT_SCALE, FencePanel, Phase, Searchlight, WALL_DEPTH, WALL_TILE_WIDTH,
-    WallEquipment, WallTile, Watchtower,
+use crate::{
+    combat::{
+        Battle, FENCE, FORT, FORT_SCALE, FencePanel, Phase, Searchlight, WALL_DEPTH,
+        WALL_TILE_WIDTH, WallEquipment, WallTile, Watchtower,
+    },
+    hive::Side,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -183,7 +186,8 @@ impl FortTarget {
                         .is_some_and(|mount| mount.visible_in(battle))
             }
             Self::Trap(id) => {
-                battle.phase == Phase::Day
+                battle.local_side == Side::Outpost
+                    && battle.phase != Phase::Lost
                     && battle.trap(id).is_some_and(|trap| battle.can_see(trap.pos))
             }
             Self::Searchlight(tile) => {
@@ -197,10 +201,7 @@ impl FortTarget {
                     && battle.wall_section(tile).integrity > 0.
             }
             Self::WallBuild(tile) => {
-                battle.phase == Phase::Day
-                    && WallEquipment::ALL
-                        .into_iter()
-                        .any(|equipment| battle.wall_equipment_slot_open(equipment, tile))
+                battle.phase == Phase::Day && battle.wall_equipment_slot_open(tile)
             }
             Self::Site(site) => site.accessible(battle.phase),
             Self::Antenna => battle.phase == Phase::Day && battle.has_broadcast_antenna(),
@@ -216,6 +217,10 @@ impl FortTarget {
         if battle.phase == Phase::Lost {
             return None;
         }
+        let inspect_traps = battle.local_side == Side::Outpost;
+        if inspect_traps && let Some(id) = battle.barrier_at(point) {
+            return Some(Self::Trap(id));
+        }
         if Self::Antenna.accessible(battle)
             && Rect::from_center_size(ANTENNA_POS, ANTENNA_SIZE).contains(point)
         {
@@ -226,7 +231,7 @@ impl FortTarget {
         {
             return Some(target);
         }
-        if battle.phase == Phase::Day
+        if inspect_traps
             && let Some(target) = battle
                 .traps
                 .iter()
@@ -243,7 +248,7 @@ impl FortTarget {
         if battle.phase == Phase::Day
             && let Some(target) = WallEquipment::tiles()
                 .filter_map(|tile| {
-                    let distance = point.distance_squared(battle.wall_build_position(tile));
+                    let distance = point.distance_squared(tile.center());
                     (distance <= 25. * 25. && Self::WallBuild(tile).accessible(battle))
                         .then_some((Self::WallBuild(tile), distance))
                 })
@@ -284,7 +289,7 @@ impl FortTarget {
         battle
             .active_watchtowers()
             .filter_map(|tower| {
-                let offset = point - battle.watchtower_position(tower.tile);
+                let offset = point - WallEquipment::Watchtower.position(tower.tile);
                 (offset.dot(tower.tile.tangent()).abs() <= half_size.x
                     && offset.dot(tower.tile.outward()).abs() <= half_size.y)
                     .then_some((tower.tile, offset.length_squared()))
@@ -338,12 +343,13 @@ impl FortTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{combat::Gun, outposts::research::Research};
+    use crate::outposts::research::Research;
 
     #[test]
     fn wall_build_targets_follow_slot_occupancy_and_daylight() {
         let mut battle = Battle::new(true);
         let slots: Vec<_> = WallEquipment::tiles().collect();
+        let [tower, light] = [WallEquipment::Watchtower, WallEquipment::Searchlight];
         battle.scrap = 0;
         for &tile in &slots {
             assert_eq!(
@@ -353,29 +359,38 @@ mod tests {
         }
 
         battle.scrap = 1_000;
-        battle.research_points = 100;
-        battle.complete_research(Research::SearchlightDesign);
-        let [first, second] = [slots[0], slots[1]];
-        assert!(battle.place_wall_equipment(WallEquipment::Searchlight, first));
-        assert!(!FortTarget::WallBuild(first).accessible(&battle));
-        let light_pos = battle.searchlight(first).unwrap().position();
+        battle.mark_researched(Research::SearchlightDesign);
+        battle.mark_researched(Research::GuardTowers);
+        let corner = WallTile::at(Vec2::NEG_Y, GATE_POS + Vec2::X * (2. * WALL_TILE_WIDTH));
+        let other_south = slots
+            .iter()
+            .copied()
+            .find(|&tile| tile.outward() == Vec2::NEG_Y && tile != corner)
+            .unwrap();
+        assert!(battle.place_wall_equipment(light, other_south));
+        assert!(FortTarget::WallBuild(corner).accessible(&battle));
+        assert!(battle.place_wall_equipment(light, corner));
+        for tile in [corner, other_south] {
+            assert!(!FortTarget::WallBuild(tile).accessible(&battle));
+            let old_marker = tile.center() - tile.outward() * 34.;
+            assert!(!matches!(
+                FortTarget::at(&battle, old_marker, false),
+                Some(FortTarget::WallBuild(_))
+            ));
+        }
+        let light_pos = battle.searchlight(corner).unwrap().position();
         assert_eq!(
             FortTarget::at(&battle, light_pos, false),
-            Some(FortTarget::Searchlight(first))
+            Some(FortTarget::Searchlight(corner))
         );
-        assert!(battle.place_wall_equipment(WallEquipment::Searchlight, second));
-        let shared_slot = battle.wall_build_position(first);
-        assert_eq!(shared_slot, battle.watchtower_position(first));
+
+        let free_tile = slots[0];
+        assert!(battle.place_wall_equipment(tower, free_tile));
+        assert!(!FortTarget::WallBuild(free_tile).accessible(&battle));
+        let tower_pos = tower.position(free_tile);
         assert_eq!(
-            FortTarget::at(&battle, shared_slot, false),
-            Some(FortTarget::WallBuild(first))
-        );
-        assert!(battle.place_wall_equipment(WallEquipment::Watchtower, first));
-        assert!(!FortTarget::WallBuild(first).accessible(&battle));
-        assert!(!FortTarget::WallBuild(second).accessible(&battle));
-        assert_eq!(
-            FortTarget::at(&battle, shared_slot, false),
-            Some(FortTarget::Watchtower(first))
+            FortTarget::at(&battle, tower_pos, false),
+            Some(FortTarget::Watchtower(free_tile))
         );
 
         battle.start_night();
@@ -383,14 +398,14 @@ mod tests {
             assert!(!FortTarget::WallBuild(tile).accessible(&battle));
         }
         assert_eq!(
-            FortTarget::at(&battle, shared_slot, false),
-            Some(FortTarget::Watchtower(first))
+            FortTarget::at(&battle, tower_pos, false),
+            Some(FortTarget::Watchtower(free_tile))
         );
-        assert!(!battle.sell_watchtower(first));
-        assert!(battle.watchtower(first).is_some());
+        assert!(!battle.sell_watchtower(free_tile));
+        assert!(battle.watchtower(free_tile).is_some());
         assert_eq!(
             FortTarget::at(&battle, light_pos, false),
-            Some(FortTarget::Searchlight(first))
+            Some(FortTarget::Searchlight(corner))
         );
     }
 
@@ -440,7 +455,7 @@ mod tests {
         }
 
         let project = Research::FieldEmplacements;
-        battle.grant_blueprint_for_test(Gun::Flamethrower);
+        battle.mark_researched(Research::SurveyOptics);
         battle.research_points = project.spec().points;
         battle.complete_research(project);
         for (index, mount) in battle.mounts.iter().enumerate() {

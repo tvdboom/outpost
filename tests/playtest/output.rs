@@ -16,17 +16,17 @@ pub(super) fn write(options: &Options, games: &[Game]) -> io::Result<()> {
     let mut weapons = open("weapons.csv")?;
     writeln!(
         campaigns,
-        "strategy,seed,nights_cleared,last_night,outcome,hz"
+        "strategy,seed,variant,nights_cleared,last_night,outcome,hz"
     )?;
     write!(
         nights,
-        "strategy,seed,night,outcome,seconds,first_ammo_below_12,ammo_purchases,fuel_purchases,ammo_start,ammo_end,fuel_start,fuel_end_net_dawn_broadcast,scrap_start,scrap_end,population_start,recruits,casualties,soldiers,patrollers,kills,breaches,hostiles_left,wall_fraction,expedition_away,expedition_crew_returned,expedition_recruits,expedition_scrap"
+        "strategy,seed,variant,night,outcome,seconds,first_ammo_below_12,ammo_purchases,fuel_purchases,ammo_start,ammo_end,fuel_start,fuel_end_net_dawn_broadcast,scrap_start,scrap_end,population_start,recruits,casualties,soldiers,patrollers,kills,breaches,hostiles_left,wall_fraction,expedition_away,expedition_crew_returned,expedition_recruits,expedition_scrap"
     )?;
     for gun in Gun::ALL {
         write!(nights, ",{}", quoted(gun.spec().name))?;
     }
     writeln!(nights)?;
-    writeln!(research, "strategy,seed,project,first_night")?;
+    writeln!(research, "strategy,seed,variant,project,first_night")?;
     writeln!(
         enemies,
         "strategy,night,kind,games_present,killed,structure_damage,soldiers_killed"
@@ -41,10 +41,14 @@ pub(super) fn write(options: &Options, games: &[Game]) -> io::Result<()> {
         let last = game.nights.last().expect("at least one night is played");
         let strategy = game.strategy.name();
         let seed = game.seed;
+        let variant = game
+            .strategy
+            .variant()
+            .map_or_else(String::new, |index| index.to_string());
         let nights_cleared = last.number - u32::from(last.outcome != Outcome::Cleared);
         writeln!(
             campaigns,
-            "{strategy},{seed},{},{},{},{:.0}",
+            "{strategy},{seed},{variant},{},{},{},{:.0}",
             nights_cleared,
             last.number,
             last.outcome.name(),
@@ -56,7 +60,7 @@ pub(super) fn write(options: &Options, games: &[Game]) -> io::Result<()> {
                 .map_or(String::new(), |t| format!("{t:.3}"));
             writeln!(
                 nights,
-                "{strategy},{seed},{},{},{:.3},{first_low},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{},{},{},{}",
+                "{strategy},{seed},{variant},{},{},{:.3},{first_low},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{},{},{},{},{}",
                 night.number,
                 night.outcome.name(),
                 night.seconds,
@@ -85,7 +89,11 @@ pub(super) fn write(options: &Options, games: &[Game]) -> io::Result<()> {
             )?;
         }
         for &(name, number) in &game.research {
-            writeln!(research, "{strategy},{seed},{},{number}", quoted(name))?;
+            writeln!(
+                research,
+                "{strategy},{seed},{variant},{},{number}",
+                quoted(name)
+            )?;
         }
         reports.add(game);
     }

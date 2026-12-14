@@ -155,6 +155,7 @@ mod tests {
     fn a_tower_keeps_its_day_crew_at_dusk_and_leaves_one_soldier_on_patrol() {
         let mut battle = Battle::new(false);
         let tower = WallEquipment::Watchtower;
+        battle.mark_researched(Research::GuardTowers);
         assert!(battle.place_wall_equipment(tower, tower.legacy_tile()));
         battle.assign(Job::Research, u32::MAX);
         assert_eq!(battle.assigned(Job::Soldiers), 3);
