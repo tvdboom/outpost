@@ -189,11 +189,10 @@ impl Fog {
                     ((point.x, sample(point.x)), (point.y, sample(-point.y)))
                 })
                 .unzip();
-            for ((y, sy), row) in rows
-                .into_iter()
-                .zip(self.scaled_mask.chunks_exact_mut(MASK_SIZE * 4))
-            {
-                for (&(x, sx), pixel) in columns.iter().zip(row.chunks_exact_mut(4)) {
+            let (mask_rows, _) = self.scaled_mask.as_chunks_mut::<{ MASK_SIZE * 4 }>();
+            for ((y, sy), row) in rows.into_iter().zip(mask_rows) {
+                let (pixels, _) = row.as_chunks_mut::<4>();
+                for (&(x, sx), pixel) in columns.iter().zip(pixels) {
                     pixel[3] = match (sx, sy) {
                         (Some(sx), Some(sy)) => {
                             let ambient = original[(sy * MASK_SIZE + sx) * 4 + 3];

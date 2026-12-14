@@ -247,7 +247,8 @@ fn breach_apron(source: &Image, openings: &[bool; WallTile::COUNT]) -> Option<Im
     let height = image.height() as usize;
     let pixels = image.data.as_mut()?;
     // The concrete art includes a continuous border underneath the wall sprites.
-    for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+    let (rgba, _) = pixels.as_chunks_mut::<4>();
+    for (index, pixel) in rgba.iter_mut().enumerate() {
         let pos = Vec2::new(
             (index % width) as f32 / width as f32 - 0.5,
             0.5 - (index / width) as f32 / height as f32,
@@ -365,13 +366,8 @@ mod tests {
             let light = fracture(&source, material, 0, 0., 1. / 7.).unwrap();
             let critical = fracture(&source, material, 0, 0., 1.).unwrap();
             let count = |image: &Image| {
-                image
-                    .data
-                    .as_ref()
-                    .unwrap()
-                    .chunks_exact(4)
-                    .filter(|pixel| pixel[3] == 0)
-                    .count()
+                let (pixels, _) = image.data.as_ref().unwrap().as_chunks::<4>();
+                pixels.iter().filter(|pixel| pixel[3] == 0).count()
             };
             assert!(count(&light) > 0);
             assert!(count(&critical) > pixel_count / 6);
@@ -388,8 +384,12 @@ mod tests {
             let mut image = opaque_image(160, 72);
             cut_ends(&mut image, [true, false], profile);
             let pixels = image.data.unwrap();
-            let first_opaque = |row: &[u8]| row.chunks_exact(4).position(|pixel| pixel[3] == 255);
-            let mut rows = pixels.chunks_exact(160 * 4);
+            let first_opaque = |row: &[u8]| {
+                let (pixels, _) = row.as_chunks::<4>();
+                pixels.iter().position(|pixel| pixel[3] == 255)
+            };
+            let (rows, _) = pixels.as_chunks::<{ 160 * 4 }>();
+            let mut rows = rows.iter();
             for row in rows.clone() {
                 assert_eq!(row[3], 0);
                 assert_eq!(row[160 * 4 - 1], 255);

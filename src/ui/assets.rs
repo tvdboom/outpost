@@ -141,10 +141,9 @@ fn mipmapped_egui_image(source: &Image, mip_count: u32, mip_sharpening: f32) -> 
     let linear: [f32; 256] =
         std::array::from_fn(|value| LinearRgba::from(Srgba::gray(value as f32 / 255.)).red);
     // Egui blends premultiplied colors. Filter in linear light so transparent edges stay smooth.
-    let pixels = source
-        .data
-        .as_deref()?
-        .chunks_exact(4)
+    let (rgba, _) = source.data.as_deref()?.as_chunks::<4>();
+    let pixels = rgba
+        .iter()
         .flat_map(|pixel| {
             let alpha = f32::from(pixel[3]) / 255.;
             [
@@ -205,7 +204,9 @@ pub(crate) fn hive_sprite(source: &Image) -> Option<Image> {
 fn premultiply_sprite(data: &[u8]) -> Vec<u8> {
     let linear: [f32; 256] =
         std::array::from_fn(|value| LinearRgba::from(Srgba::gray(value as f32 / 255.)).red);
-    data.chunks_exact(4)
+    let (pixels, _) = data.as_chunks::<4>();
+    pixels
+        .iter()
         .flat_map(|pixel| {
             let alpha = f32::from(pixel[3]) / 255.;
             let [r, g, b] =

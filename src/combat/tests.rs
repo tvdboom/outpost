@@ -108,10 +108,9 @@ fn new_games_start_with_only_four_machine_guns() {
         let battle = Battle::new(practice);
         let spec = battle.gun_spec(gun);
         assert_eq!(battle.mounts.len(), MOUNT_COUNT);
-        for (outward, mounts) in WALL_SIDES
-            .into_iter()
-            .zip(battle.mounts[..WALL_MOUNT_COUNT].chunks_exact(WALL_MOUNTS_PER_SIDE))
-        {
+        let (wall_mounts, _) =
+            battle.mounts[..WALL_MOUNT_COUNT].as_chunks::<WALL_MOUNTS_PER_SIDE>();
+        for (outward, mounts) in WALL_SIDES.into_iter().zip(wall_mounts) {
             assert_eq!(mounts[1].pos, outward * FORT);
             assert_eq!(mounts[1].gun, Some(gun));
             assert_eq!(mounts[1].shot_interval(gun, &spec), Some(0.5));
