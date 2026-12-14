@@ -110,7 +110,7 @@ jobs:
   macos:
     name: Native macOS universal
     needs: quality
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
