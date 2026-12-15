@@ -1,7 +1,7 @@
 use bevy_egui::egui::{Painter, Pos2, Vec2, load::SizedTexture, pos2, vec2};
 
 use super::{
-    Chamber, Floor, LAND_AT, Map, Motion, Path, Stage, Worker, fermentation, paint_egg, project,
+    Floor, LAND_AT, Map, Motion, Path, ResidentId, Stage, Worker, fermentation, paint_egg, project,
     queen::Queen, scale, shadow, smoothstep,
 };
 use crate::hive::{Hive, WorkerRole};
@@ -71,11 +71,12 @@ impl BroodSchedule {
 }
 
 fn walking(path: &Path, distance: f32, forward: bool, size: f32, lane: f32) -> Worker {
-    let heading = path.heading(distance) * if forward { 1. } else { -1. };
+    let direction = if forward { 1. } else { -1. };
     let blend = smoothstep(distance.min(path.length - distance) / 34.);
+    let (ground, heading) = path.lane(distance, direction * lane * blend, 24.);
     Worker {
-        ground: path.position(distance) + heading.rot90() * lane * blend,
-        heading,
+        ground,
+        heading: heading * direction,
         motion: Motion::Walk(if forward {
             distance
         } else {
@@ -85,7 +86,6 @@ fn walking(path: &Path, distance: f32, forward: bool, size: f32, lane: f32) -> W
         visibility: 1.,
         size,
         cargo: None,
-        chamber: None,
     }
 }
 
@@ -98,7 +98,6 @@ fn tending(ground: Pos2, target: Pos2, phase: f32, size: f32) -> Worker {
         visibility: 1.,
         size,
         cargo: None,
-        chamber: None,
     }
 }
 
@@ -157,15 +156,13 @@ pub(super) fn chambers(workers: &mut Vec<Worker>, stage: Stage, hive: &Hive, tim
     let worker_size = WORKER_SIZE[stage as usize];
     let researchers = hive.assigned(WorkerRole::Evolution) as usize;
     for (index, station) in routes.study.iter().take(researchers).enumerate() {
-        let mut researcher = shift(
+        workers.push(shift(
             station,
             time + index as f32 * 1.37,
             27.,
             worker_size,
             [2.4, 2.8],
-        );
-        researcher.chamber = Some(Chamber::Evolution);
-        workers.push(researcher);
+        ));
     }
 }
 
@@ -226,7 +223,7 @@ pub(super) fn departing_scavengers(
     started: f32,
     time: f32,
     queen: &Queen,
-) -> Vec<Worker> {
+) -> Vec<(ResidentId, Worker)> {
     let mouth = match stage {
         Stage::Starter => pos2(269., 91.),
         Stage::Growing => pos2(273., 91.),
@@ -238,7 +235,7 @@ pub(super) fn departing_scavengers(
             let slot = remaining + index;
             let mut worker = attendants(stage, slot + 1, time.min(steps_off), queen).nth(slot)?;
             if time <= steps_off {
-                return Some(worker);
+                return Some((ResidentId::Attendant(slot), worker));
             }
             let path = Path::new(vec![
                 worker.ground,
@@ -260,17 +257,12 @@ pub(super) fn departing_scavengers(
                 return None;
             }
             let recess = path.length - distance;
-            worker.heading = path.heading(distance);
-            worker.ground = path.position(distance)
-                + worker.heading.rot90()
-                    * (index as f32 % 3. - 1.)
-                    * 7.
-                    * smoothstep(distance / 35.)
-                    * smoothstep(recess / 35.);
+            let lane = (index as f32 % 3. - 1.) * 7.;
+            let offset = lane * smoothstep(distance / 35.) * smoothstep(recess / 35.);
+            (worker.ground, worker.heading) = path.lane(distance, offset, 24.);
             worker.motion = Motion::Walk(distance);
             worker.tunnel_distance = recess;
-            worker.chamber = None;
-            Some(worker)
+            Some((ResidentId::Attendant(slot), worker))
         })
         .collect()
 }
@@ -385,7 +377,7 @@ pub(super) fn brood(
     painter: &Painter,
     map: &Map,
     egg: SizedTexture,
-    workers: &mut Vec<Worker>,
+    workers: &mut Vec<(ResidentId, Worker)>,
     stage: Stage,
     time: f32,
     opacity: f32,
@@ -399,12 +391,16 @@ pub(super) fn brood(
     }
     for since in 0..schedule.couriers {
         let batch = cycle - since;
-        workers.push(courier(
+        let worker = courier(
             routes,
             schedule,
             age + since as f32 * schedule.interval,
             floor.nest + NEST_SLOTS[pickup_slot(batch)],
             hatchery_slot(routes.tray, batch),
+        );
+        workers.push((
+            ResidentId::Courier(batch.rem_euclid(schedule.couriers)),
+            worker,
         ));
     }
     let ready = PICK_UP + LIFT_TIME + routes.delivery.length / DELIVERY_SPEED + SET_DOWN;
@@ -431,7 +427,7 @@ pub(super) fn brood(
             let elapsed = lifetime - incubation;
             props::shell(painter, map, egg, slot, elapsed, opacity);
             if let Some(worker) = newborn(&routes.emergence, slot, elapsed) {
-                workers.push(worker);
+                workers.push((ResidentId::Newborn(cycle - since), worker));
             }
         }
     }
@@ -616,7 +612,7 @@ mod tests {
                 let start = sample(0.);
                 assert_eq!(start.len(), crew);
                 assert_eq!(
-                    start[0].ground,
+                    start[0].1.ground,
                     attendants(stage, 3, 0., &queen).nth(2).unwrap().ground
                 );
                 let walking = sample(3.);
@@ -624,12 +620,12 @@ mod tests {
                 assert!(
                     walking
                         .iter()
-                        .all(|worker| matches!(worker.motion, Motion::Walk(_)))
+                        .all(|(_, worker)| matches!(worker.motion, Motion::Walk(_)))
                 );
                 assert!((0..80).any(|step| {
                     sample(step as f32 * 0.1)
                         .iter()
-                        .any(|worker| worker.tunnel_distance <= 12. && worker.ground.y < 120.)
+                        .any(|(_, worker)| worker.tunnel_distance <= 12. && worker.ground.y < 120.)
                 }));
                 assert!(sample(SCAVENGE_ANIMATION_SECS).is_empty());
             }

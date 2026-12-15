@@ -194,19 +194,6 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
                     equipment_details(view, battle, ui, target);
                 }
                 FortTarget::WallBuild(tile) => {
-                    if ui.touch_input {
-                        view.horizontal(|view| {
-                            view.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |view| {
-                                    if icon_button(view, Glyph::Close, "Close", mobile::TAP_HEIGHT)
-                                    {
-                                        ui.selected = None;
-                                    }
-                                },
-                            );
-                        });
-                    }
                     for equipment in WallEquipment::ALL {
                         if build_row(view, battle, ui, equipment, tile) {
                             ui.selected = None;
@@ -272,7 +259,9 @@ fn equipment_details(
             {
                 ui.selected = None;
             }
-            if ui.selected == Some(target) {
+            if ui.selected == Some(target)
+                && (!ui.touch_input || matches!(target, FortTarget::Trap(_)))
+            {
                 let size = if ui.touch_input {
                     mobile::TAP_HEIGHT
                 } else {

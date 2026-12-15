@@ -19,7 +19,7 @@ use crate::{
     combat::{
         Battle, Enemy, EnemyLeap, EnemyState, FORT, FORT_SCALE, FxKind, Gun, HOME, LAND_HALF,
         MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE, Mount,
-        Phase, Shot, WALL_COLLAPSE_TIME, moat_clearance,
+        Phase, Shot, TrapKind, WALL_COLLAPSE_TIME, moat_clearance,
     },
     hive::Side,
     outposts::fort::{
@@ -82,6 +82,7 @@ pub struct Scenery;
 pub struct DrawCache {
     entities: HashMap<(u8, u64), Entity>,
     brood_details: brood::DetailSheets,
+    guard_traffic: crate::utils::avoidance::Crowd<usize>,
 }
 
 fn farthest_zoom(viewport: Vec2) -> f32 {
@@ -234,6 +235,7 @@ pub fn clear(mut commands: Commands, mut cache: ResMut<DrawCache>) {
         commands.entity(entity).despawn();
     }
     cache.brood_details.clear();
+    cache.guard_traffic = Default::default();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -387,11 +389,21 @@ pub fn camera_input(
                 drag.button = None;
                 drag.started_barrier = None;
                 drag.panning = false;
-                match drag.touch.update(event, over_ui(event.position)) {
+                let draw_line = ui.placement.is_some_and(|kind| kind.is_barrier());
+                match drag.touch.update(event, over_ui(event.position), draw_line) {
                     Gesture::None => {}
                     Gesture::Tap(point) => {
                         let world = world_point(point, viewport, position, projection.scale);
                         activate_map(&mut battle, &mut ui, world, true);
+                    }
+                    Gesture::PlaceLine { from, to } => {
+                        if let Some(kind) = ui.placement.filter(|kind| kind.is_barrier()) {
+                            let center = covered_center(position, viewport * projection.scale);
+                            let start = world_point(from, viewport, center, projection.scale);
+                            let end = world_point(to, viewport, center, projection.scale);
+                            let start = battle.barrier_start(start);
+                            build_barrier(&mut battle, &mut ui, kind, start, end, true);
+                        }
                     }
                     Gesture::Move { from, to, factor } => {
                         let anchor = world_point(from, viewport, position, projection.scale);
@@ -555,10 +567,19 @@ pub fn camera_input(
     {
         sale.extend(&battle, id);
     }
+    let touch_line = drag
+        .touch
+        .line_preview()
+        .filter(|_| ui.touch_input && ui.placement.is_some_and(|kind| kind.is_barrier()))
+        .filter(|&(_, end)| !over_ui(end))
+        .map(|(start, end)| {
+            let point = |pos| world_point(pos, viewport, center, projection.scale);
+            (point(start), point(end))
+        });
     ui.placement_preview = if ui.barrier_sale.is_some() {
         world.filter(|_| barrier_target.is_some())
     } else if ui.touch_input {
-        ui.barrier_start
+        touch_line.map(|(_, end)| end).or(ui.barrier_touch_end)
     } else {
         world.filter(|_| ui.placement.is_some())
     };
@@ -567,7 +588,8 @@ pub fn camera_input(
         .filter(|kind| kind.is_barrier())
         .and_then(|kind| {
             let end = ui.placement_preview?;
-            battle.barrier_line(kind, ui.barrier_start.unwrap_or(end), end)
+            let start = touch_line.map(|(start, _)| start).or(ui.barrier_start);
+            battle.barrier_line(kind, start.unwrap_or(end), end)
         });
     ui.hovered = world.filter(|_| !ui.editing_traps()).and_then(|point| {
         if spectating {
@@ -607,18 +629,11 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
     match ui.placement {
         Some(kind) if kind.is_barrier() => {
             if let Some(start) = ui.barrier_start {
-                if battle.issue_fort(FortOrder::PlaceBarrierLine(kind, start, world)) {
-                    ui.barrier_start = None;
-                    ui.placement_hint = if touch {
-                        "Placed. Tap to start another line."
-                    } else {
-                        "Placed. Click to start another line. Right-click cancels."
-                    };
-                }
+                build_barrier(battle, ui, kind, start, world, touch);
             } else {
                 ui.barrier_start = Some(battle.barrier_start(world));
                 ui.placement_hint = if touch {
-                    "Tap the end to build the line."
+                    "Tap the end, or drag to start a new line."
                 } else {
                     "Move to preview. Click to build. Right-click cancels."
                 };
@@ -668,6 +683,29 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 ui.tapped_mount = Some(slot);
             }
         }
+    }
+}
+
+fn build_barrier(
+    battle: &mut Battle,
+    ui: &mut Interface,
+    kind: TrapKind,
+    start: Vec2,
+    end: Vec2,
+    touch: bool,
+) {
+    if battle.issue_fort(FortOrder::PlaceBarrierLine(kind, start, end)) {
+        ui.barrier_start = None;
+        ui.barrier_touch_end = None;
+        ui.placement_hint = if touch {
+            "Placed. Drag or tap to build another line."
+        } else {
+            "Placed. Click to start another line. Right-click cancels."
+        };
+    } else if touch {
+        ui.barrier_start = Some(start);
+        ui.barrier_touch_end = Some(end);
+        ui.placement_hint = "Try another end, or drag to start a new line.";
     }
 }
 
@@ -2171,6 +2209,70 @@ mod tests {
         let ui = app.world().resource::<Interface>();
         let pixels_panned = (ui.map_center.x - center.x) / ui.map_scale;
         assert!((pixels_panned - 24.).abs() < 0.01);
+    }
+
+    #[test]
+    fn touch_barriers_preview_and_build_a_line_after_a_blocked_attempt() {
+        use bevy::input::touch::{TouchInput, TouchPhase};
+
+        let mut app = camera_app();
+        app.update();
+        app.world_mut().resource_mut::<Battle>().scrap = 1_000;
+        app.world_mut()
+            .resource_mut::<Interface>()
+            .start_placement(TrapKind::Stakes);
+
+        let touch = |app: &mut App, point: Vec2, phase| {
+            let world = app.world_mut();
+            let ui = world.resource::<Interface>();
+            let offset = (point - ui.map_center) * Vec2::new(1., -1.) / ui.map_scale;
+            let (window, size) = world
+                .query::<(Entity, &Window)>()
+                .single(world)
+                .map(|(entity, window)| (entity, Vec2::new(window.width(), window.height())))
+                .unwrap();
+            world.write_message(WindowEvent::TouchInput(TouchInput {
+                window,
+                position: size * 0.5 + offset,
+                phase,
+                id: 0,
+                force: None,
+            }));
+            app.update();
+        };
+        let tap = |app: &mut App, point| {
+            touch(app, point, TouchPhase::Started);
+            touch(app, point, TouchPhase::Ended);
+        };
+        tap(&mut app, Vec2::ZERO);
+        let ui = app.world().resource::<Interface>();
+        assert!(ui.barrier_start.is_some());
+        assert!(ui.barrier_preview.is_none());
+        tap(&mut app, Vec2::X * 16.);
+        let ui = app.world().resource::<Interface>();
+        assert!(ui.barrier_touch_end.is_some());
+        assert!(ui.barrier_preview.is_some());
+        assert!(app.world().resource::<Battle>().traps.is_empty());
+
+        let center = ui.map_center;
+        let start = Vec2::new(-96., -(FORT + 66.));
+        let end = start + Vec2::X * 90.;
+        touch(&mut app, start, TouchPhase::Started);
+        touch(&mut app, end, TouchPhase::Moved);
+        let ui = app.world().resource::<Interface>();
+        assert_eq!(ui.map_center, center);
+        assert_eq!(ui.barrier_preview.as_ref().unwrap().segments.len(), 2);
+        assert!(app.world().resource::<Battle>().traps.is_empty());
+
+        touch(&mut app, end, TouchPhase::Ended);
+        let ui = app.world().resource::<Interface>();
+        assert!(ui.barrier_start.is_none() && ui.barrier_touch_end.is_none());
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 2);
+
+        let start = Vec2::new(-96., FORT + 66.);
+        tap(&mut app, start);
+        tap(&mut app, start + Vec2::X * 90.);
+        assert_eq!(app.world().resource::<Battle>().traps.len(), 4);
     }
 
     #[test]

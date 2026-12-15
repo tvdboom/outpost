@@ -38,7 +38,7 @@ pub(crate) use fence::FENCE_PANEL_WIDTH;
 pub use fence::FencePanel;
 use field_barriers::SEGMENTS_PER_SLOT;
 pub(crate) use field_barriers::{BarrierLine, BarrierLineStatus, BarrierSale, BarrierSegment};
-pub(crate) use guard::{Guard, GuardWeapon, WebAttack};
+pub(crate) use guard::{Guard, GuardWeapon, Kick, WebAttack};
 use report::NightHistory;
 pub(crate) use report::{NightReport, WeaponSource};
 use searchlight::strongest_beam;
@@ -4308,8 +4308,11 @@ impl Battle {
         };
         let target = &self.enemies[primary];
         let fort = if target.kind.flies() { None } else { fort };
+        let inside = target.pos.abs().max_element() < FORT;
+        let obstruction =
+            |battle: &Self, from, to| battle.direct_fire_obstruction(fort, inside, from, to);
         let (mut lead, duration, arc) = self.shot_trajectory(mount.pos, gun, spec.speed, target);
-        if fort_entry(fort, mount.pos, lead).is_some() {
+        if obstruction(self, mount.pos, lead).is_some() {
             lead = target.pos;
         }
         let displacement = lead - mount.pos;
@@ -4341,22 +4344,23 @@ impl Battle {
                 Gun::Turret => (33_f32.min(launch_length * 0.5), aim),
                 // Match the recoiling barrel tip and keep the jet facing forward at point-blank range.
                 Gun::Flamethrower => (25_f32.min(displacement.length() * 0.8), mount.aim),
+                _ if inside => (33_f32.min(launch_length * 0.5), aim),
                 _ => (33., aim),
             };
             let start = mount.pos + muzzle_direction * muzzle_distance;
-            if fort_entry(fort, mount.pos, start).is_some() {
+            if obstruction(self, mount.pos, start).is_some() {
                 return;
             }
             let trajectory = if gun == Gun::Turret {
                 let end = mount.pos + aim * range;
-                let reach = fort_entry(fort, start, end).unwrap_or_else(|| start.distance(end));
+                let reach = obstruction(self, start, end).unwrap_or_else(|| start.distance(end));
                 (start + aim * reach, reach / spec.speed, 0.)
             } else {
                 let end = if gun == Gun::Cannon && self.rand() < mount.cannon_range.miss_chance() {
                     let side = if self.rand() < 0.5 { -1. } else { 1. };
                     let miss = aim.perp() * side * (splash.max(36.) + 52.);
                     // Keep the scatter distance when the first miss would cross the fort.
-                    if fort_entry(fort, start, lead + miss).is_some() {
+                    if obstruction(self, start, lead + miss).is_some() {
                         lead - miss
                     } else {
                         lead + miss
@@ -4364,7 +4368,7 @@ impl Battle {
                 } else {
                     lead
                 };
-                if fort_entry(fort, start, end).is_some() {
+                if obstruction(self, start, end).is_some() {
                     return;
                 }
                 (end, duration, arc)
@@ -4465,6 +4469,24 @@ impl Battle {
         mount.cooldown = carry + interval;
         mount.recoil = 1.;
         self.sounds.push(Sound::Fire { gun, pos: start });
+    }
+
+    fn direct_fire_obstruction(
+        &self,
+        fort: Option<Aabb2d>,
+        inside: bool,
+        from: Vec2,
+        to: Vec2,
+    ) -> Option<f32> {
+        if !inside {
+            return fort_entry(fort, from, to);
+        }
+        // A shot into the yard can pass through an open wall section. Wall mounts
+        // start on their supporting section and can turn to fire into the yard.
+        fort?;
+        let (direction, length) = Dir2::new_and_length(to - from).ok()?;
+        let reach = self.wall_fire_reach(from, *direction, length, 0.01);
+        (reach < length).then_some(reach)
     }
 
     fn salvo_rounds_needed(
@@ -4804,6 +4826,7 @@ fn target_candidates(
     let cluster_radius_squared = if splash > 0. { splash } else { 70. }.powi(2);
     let anti_air = mount.gun == Some(Gun::HeavyMachineGun);
     let can_hit_air = mount.gun.is_none_or(Gun::can_hit_air);
+    let can_target_yard = mount.gun.is_none_or(Gun::can_target_yard);
     let can_target = move |airborne: bool| {
         (!airborne || can_hit_air) && (!anti_air || mount.anti_air_mode.allows(airborne))
     };
@@ -4814,6 +4837,7 @@ fn target_candidates(
             let offset = enemy.pos - mount.pos;
             let distance = offset.length_squared();
             let airborne = enemy.kind.flies();
+            let inside = enemy.pos.abs().max_element() < FORT;
             let range = if anti_air && !airborne {
                 range * 0.65
             } else {
@@ -4821,8 +4845,12 @@ fn target_candidates(
             };
             if !enemy.available()
                 || !can_target(airborne)
+                || (inside && !can_target_yard)
                 || distance > range.powi(2)
-                || (!airborne && fort_entry(fort, mount.pos, enemy.pos).is_some())
+                || (!airborne
+                    && battle
+                        .direct_fire_obstruction(fort, inside, mount.pos, enemy.pos)
+                        .is_some())
                 || !battle.can_see_with_sight(enemy.pos, sight)
             {
                 return None;
@@ -4838,6 +4866,7 @@ fn target_candidates(
                         .filter(|other| {
                             other.available()
                                 && can_target(other.kind.flies())
+                                && (can_target_yard || other.pos.abs().max_element() >= FORT)
                                 && other.pos.distance_squared(enemy.pos) < cluster_radius_squared
                                 && battle.can_see_with_sight(other.pos, sight)
                         })

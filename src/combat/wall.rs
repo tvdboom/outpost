@@ -138,6 +138,34 @@ impl Battle {
             .is_none_or(|tile| self.wall_section(tile).integrity > 0.)
     }
 
+    pub(super) fn wall_fire_reach(
+        &self,
+        from: Vec2,
+        direction: Vec2,
+        range: f32,
+        wall_clearance: f32,
+    ) -> f32 {
+        let mut reach = range;
+        for outward in WALL_SIDES {
+            let heading = direction.dot(outward);
+            let depth = FORT - from.dot(outward);
+            if heading == 0. || depth.abs() <= wall_clearance {
+                continue;
+            }
+            let distance = depth / heading;
+            if distance <= 0. || distance >= reach {
+                continue;
+            }
+            let crossing = from + direction * distance;
+            if crossing.abs().max_element() <= FORT + 0.01
+                && !self.wall_section(WallTile::at(outward, crossing)).open()
+            {
+                reach = distance;
+            }
+        }
+        reach
+    }
+
     pub(super) fn tick_wall(&mut self, dt: f32) {
         self.prepare_wall();
         for section in &mut self.wall_sections {

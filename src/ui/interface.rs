@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, io, time::Duration};
 
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::app::AppExit;
@@ -83,6 +83,12 @@ pub(crate) enum DefeatView {
     Spectating,
 }
 
+struct NightCheckpoint {
+    night: u32,
+    wave_seed: u64,
+    snapshot: Vec<u8>,
+}
+
 pub(crate) struct ExpeditionToast {
     pub(crate) result: ExpeditionReturn,
     pub(crate) expires_at: Duration,
@@ -135,6 +141,7 @@ pub struct Interface {
     pub shelter_role_texture: Option<egui::TextureId>,
     pub(crate) infantry_portrait_texture: Option<egui::TextureId>,
     pub(crate) defeat: Option<DefeatView>,
+    night_checkpoint: Option<NightCheckpoint>,
     pub game_menu_open: bool,
     pub(crate) files: FilePicker,
     pub(crate) save_requested: bool,
@@ -142,6 +149,7 @@ pub struct Interface {
     pub placement: Option<TrapKind>,
     pub(crate) barrier_sale: Option<BarrierSaleSelection>,
     pub barrier_start: Option<Vec2>,
+    pub(crate) barrier_touch_end: Option<Vec2>,
     pub barrier_preview: Option<BarrierLine>,
     pub placement_preview: Option<Vec2>,
     pub placement_hint: &'static str,
@@ -322,6 +330,7 @@ impl Default for Interface {
             shelter_role_texture: None,
             infantry_portrait_texture: None,
             defeat: None,
+            night_checkpoint: None,
             game_menu_open: false,
             files: FilePicker::default(),
             save_requested: false,
@@ -329,6 +338,7 @@ impl Default for Interface {
             placement: None,
             barrier_sale: None,
             barrier_start: None,
+            barrier_touch_end: None,
             barrier_preview: None,
             placement_preview: None,
             placement_hint: "",
@@ -354,17 +364,18 @@ impl Default for Interface {
 }
 
 impl Interface {
-    fn start_siege(
+    fn start_campaign(
         &mut self,
-        side: crate::hive::Side,
+        battle: Battle,
         commands: &mut Commands,
         next: &mut NextState<Screen>,
     ) {
         self.front = Default::default();
         self.hive_chamber = None;
         self.new_campaign = true;
+        self.night_checkpoint = None;
         self.files.reset();
-        commands.insert_resource(Battle::siege(side));
+        commands.insert_resource(battle);
         next.set(Screen::Loading);
     }
 
@@ -379,6 +390,7 @@ impl Interface {
         self.front = Default::default();
         self.hive_chamber = None;
         self.new_campaign = false;
+        self.night_checkpoint = None;
         self.files.reset();
         let mut battle = Battle::siege(side);
         battle.lan = true;
@@ -393,6 +405,7 @@ impl Interface {
             self.lobby = Default::default();
         }
         self.front = Default::default();
+        self.night_checkpoint = None;
         self.loading_slideshow = None;
         self.loading_finished_at = None;
         self.game_menu_open = false;
@@ -434,20 +447,50 @@ impl Interface {
         }
     }
 
-    pub(crate) fn retry_solo(
+    fn night_checkpoint(&self, battle: &Battle) -> Option<&NightCheckpoint> {
+        self.night_checkpoint
+            .as_ref()
+            .filter(|checkpoint| !battle.lan && checkpoint.night == battle.night)
+    }
+
+    pub(crate) fn can_retry_night(&self, battle: &Battle) -> bool {
+        self.night_checkpoint(battle).is_some()
+    }
+
+    pub(crate) fn retry_night(
         &mut self,
         battle: &Battle,
         commands: &mut Commands,
         next: &mut NextState<Screen>,
     ) {
-        if battle.hive.is_some() {
-            self.start_siege(battle.local_side, commands, next);
-        } else {
-            self.new_campaign = true;
-            self.files.reset();
-            commands.insert_resource(Battle::new(battle.practice));
-            next.set(Screen::Loading);
+        let Some(checkpoint) = self.night_checkpoint(battle) else {
+            return;
+        };
+        match ciborium::from_reader::<Battle, _>(checkpoint.snapshot.as_slice()) {
+            Ok(day) => {
+                commands.insert_resource(day);
+                next.set(Screen::Loading);
+            }
+            Err(error) => {
+                self.night_checkpoint = None;
+                self.files
+                    .report("Could not retry the night", io::Error::other(error));
+            }
         }
+    }
+
+    pub(crate) fn replay_solo(
+        &mut self,
+        battle: &Battle,
+        commands: &mut Commands,
+        next: &mut NextState<Screen>,
+    ) {
+        let new_battle = if battle.hive.is_some() {
+            Battle::siege(battle.local_side)
+        } else {
+            Battle::new(battle.practice)
+        };
+        self.start_campaign(new_battle, commands, next);
     }
 
     fn resume_campaign(
@@ -458,6 +501,7 @@ impl Interface {
     ) {
         self.new_campaign = false;
         self.hive_chamber = None;
+        self.night_checkpoint = None;
         battle.enable_siege(battle.local_side);
         commands.insert_resource(battle);
         next.set(Screen::Loading);
@@ -598,7 +642,7 @@ impl Interface {
         self.cancel_placement();
         self.placement = Some(trap);
         self.placement_hint = if trap.is_barrier() && self.touch_input {
-            "Tap the start, then tap the end."
+            "Drag to build, or tap the start and end."
         } else if trap.is_barrier() {
             "Click the start, then click the end. Right-click cancels."
         } else if self.touch_input {
@@ -636,6 +680,7 @@ impl Interface {
         self.placement = None;
         self.barrier_sale = None;
         self.barrier_start = None;
+        self.barrier_touch_end = None;
         self.barrier_preview = None;
         self.placement_preview = None;
         active
@@ -779,7 +824,29 @@ impl Interface {
             });
             self.expedition_arrivals
                 .append(&mut battle.expeditions.returns);
-            battle.start_night();
+            if battle.local_side == Side::Outpost {
+                let wave_seed = self
+                    .night_checkpoint(battle)
+                    .map_or_else(|| fastrand::u64(..), |checkpoint| checkpoint.wave_seed);
+                let mut snapshot = Vec::new();
+                match ciborium::into_writer(&*battle, &mut snapshot) {
+                    Ok(()) => {
+                        self.night_checkpoint = Some(NightCheckpoint {
+                            night: battle.night,
+                            wave_seed,
+                            snapshot,
+                        });
+                    }
+                    Err(error) => {
+                        self.night_checkpoint = None;
+                        self.files
+                            .report("Could not prepare night retry", io::Error::other(error));
+                    }
+                }
+                battle.start_night_with_rng(&mut fastrand::Rng::with_seed(wave_seed));
+            } else {
+                battle.start_night();
+            }
             self.night_report_open = false;
             self.selected = None;
             self.hovered = None;
@@ -998,6 +1065,7 @@ pub fn paint(
     battle: Option<ResMut<Battle>>,
     art: Option<Res<Art>>,
     #[cfg(not(target_arch = "wasm32"))] mut exit: MessageWriter<AppExit>,
+    #[cfg(target_arch = "wasm32")] (server, mut startup_dismissed): (Res<AssetServer>, Local<bool>),
     (audio, mut audio_instances, mut effects): (
         Res<Audio>,
         ResMut<Assets<AudioInstance>>,
@@ -1188,6 +1256,19 @@ pub fn paint(
     let settings_open = ui.menu.settings_open;
     match screen.get() {
         Screen::Menu => {
+            #[cfg(target_arch = "wasm32")]
+            if !*startup_dismissed
+                && (menu.is_some() || server.load_state(covers.menu.id()).is_failed())
+                && (wordmark.is_some() || server.load_state(covers.menu_wordmark.id()).is_failed())
+            {
+                if let Some(startup) = web_sys::window()
+                    .and_then(|window| window.document())
+                    .and_then(|document| document.get_element_by_id("startup"))
+                {
+                    startup.remove();
+                }
+                *startup_dismissed = true;
+            }
             let painter = ctx.layer_painter(egui::LayerId::background());
             painter.rect_filled(vp, 0, Color32::from_rgb(15, 20, 17));
             cover(&painter, vp, menu, 1.);
@@ -1195,7 +1276,7 @@ pub fn paint(
             if !settings_open && ui.front == crate::ui::hive::Front::Sides {
                 let (selected, entered) = crate::ui::hive::side_picker(ctx, vp, &mut ui);
                 if let Some(side) = selected {
-                    ui.start_siege(side, &mut commands, &mut next);
+                    ui.start_campaign(Battle::siege(side), &mut commands, &mut next);
                 } else if let Some(side) = entered {
                     effects.side_hover(&ui.menu.audio, &covers, &audio, &mut audio_instances, side);
                 }
@@ -1825,6 +1906,57 @@ mod tests {
         assert_eq!(ui.expedition_toasts.len(), 1);
         assert!(!ui.update_expedition_toasts(Duration::from_secs(23)));
         assert!(ui.expedition_toasts.is_empty());
+    }
+
+    #[test]
+    fn retry_restores_the_preparation_day_and_replay_starts_a_fresh_campaign() {
+        use bevy::ecs::world::CommandQueue;
+
+        let mut ui = Interface::default();
+        let mut battle = Battle::siege(Side::Outpost);
+        ui.begin_night(&mut battle);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
+        battle.time = battle.duration;
+        battle.tick(crate::combat::MAX_STEP);
+        assert_eq!((battle.phase, battle.night), (Phase::Day, 2));
+
+        battle.scrap = 300;
+        battle.build_fence();
+        assert!(battle.fence.built);
+        let supplies = (battle.ammo, battle.fuel, battle.scrap);
+        ui.begin_night(&mut battle);
+        let wave = battle.hive.as_ref().unwrap().wave.clone();
+        battle.phase = Phase::Lost;
+        battle.ammo = 0;
+        battle.fence.built = false;
+
+        let mut world = World::new();
+        let mut queue = CommandQueue::default();
+        let mut next = NextState::default();
+        ui.retry_night(&battle, &mut Commands::new(&mut queue, &world), &mut next);
+        assert!(matches!(next, NextState::Pending(Screen::Loading)));
+        queue.apply(&mut world);
+        let mut day = world.remove_resource::<Battle>().unwrap();
+        assert_eq!((day.phase, day.night), (Phase::Day, 2));
+        assert_eq!((day.ammo, day.fuel, day.scrap), supplies);
+        assert!(day.fence.built);
+        assert_eq!(day.night_reports().len(), 1);
+
+        ui.begin_night(&mut day);
+        assert_eq!(day.hive.as_ref().unwrap().wave, wave);
+        day.phase = Phase::Lost;
+        next = NextState::default();
+        ui.replay_solo(&day, &mut Commands::new(&mut queue, &world), &mut next);
+        assert!(matches!(next, NextState::Pending(Screen::Loading)));
+        queue.apply(&mut world);
+        let fresh = world.resource::<Battle>();
+        assert_eq!((fresh.phase, fresh.night), (Phase::Day, 1));
+        assert_eq!(fresh.local_side, Side::Outpost);
+        assert!(fresh.hive.is_some());
+        assert!(!fresh.fence.built);
+        assert!(fresh.night_reports().is_empty());
+        assert!(!ui.can_retry_night(&day));
     }
 
     #[test]

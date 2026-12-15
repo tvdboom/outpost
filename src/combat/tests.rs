@@ -1478,6 +1478,102 @@ fn a_soldier_in_the_yard_fires_through_a_breach() {
 }
 
 #[test]
+fn soldiers_and_surviving_wall_guns_fire_on_brood_inside_a_breach() {
+    let mut battle = Battle::new(true);
+    battle.start_night();
+    finish_guard_deployment(&mut battle);
+    let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
+    let neighboring_mount = 2;
+    battle.mounts[neighboring_mount].gun = Some(Gun::MachineGun);
+    battle.hit_wall(tile, tile.center(), 99.);
+    battle.tick_wall(WALL_COLLAPSE_TIME);
+    assert_eq!(battle.mounts[1].gun, None);
+
+    let pos = Vec2::new(0., FORT - 38.);
+    battle.spawn_enemy(
+        Kind::WoodAnt,
+        false,
+        pos,
+        EnemyState::Assault { tile, attack: None },
+    );
+    let life = battle.enemies[0].life;
+    let id = battle.enemies[0].id;
+    battle.mounts[neighboring_mount].aim = (pos - battle.mounts[neighboring_mount].pos).normalize();
+
+    battle.tick_guards(0.05);
+    assert!(battle.enemies[0].life < life);
+    assert!(battle.ammo >= 3);
+
+    battle.fire(0.05);
+
+    assert!(
+        battle
+            .shots
+            .iter()
+            .any(|shot| { shot.gun == Gun::MachineGun && shot.target == id && shot.end == pos })
+    );
+}
+
+#[test]
+fn only_approved_mounted_weapons_fire_at_brood_in_the_yard() {
+    let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
+    for (gun, allowed) in [
+        (Gun::MachineGun, true),
+        (Gun::HeavyMachineGun, true),
+        (Gun::Turret, true),
+        (Gun::Artillery, true),
+        (Gun::Cannon, false),
+        (Gun::Mortar, false),
+        (Gun::Missile, false),
+        (Gun::Flamethrower, false),
+    ] {
+        let mut battle = Battle::new(true);
+        let pos = Vec2::Y * if gun.fires_salvos() { FORT - 20. } else { FORT };
+        let mut mount = Mount::new(pos, Vec2::Y, Some(gun));
+        mount.aim = Vec2::NEG_Y;
+        if gun == Gun::HeavyMachineGun {
+            mount.set_anti_air_mode(AntiAirMode::Ground, &gun.spec());
+        }
+        battle.spawn_enemy(
+            Kind::WoodAnt,
+            false,
+            pos - Vec2::Y * 55.,
+            EnemyState::Assault { tile, attack: None },
+        );
+
+        battle.fire_mount(&mut mount, gun, 0., 1.);
+
+        assert_eq!(!battle.shots.is_empty(), allowed, "{gun:?}");
+    }
+}
+
+#[test]
+fn a_field_gun_can_fire_into_the_yard_once_the_wall_opens() {
+    let mut battle = Battle::new(true);
+    let gun = Gun::MachineGun;
+    let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
+    let mut mount = Mount::new(Vec2::Y * (FORT + 100.), Vec2::Y, Some(gun));
+    mount.aim = Vec2::NEG_Y;
+    battle.spawn_enemy(
+        Kind::WoodAnt,
+        false,
+        tile.exit(),
+        EnemyState::Assault { tile, attack: None },
+    );
+
+    battle.fire_mount(&mut mount, gun, 0., 0.05);
+    assert!(battle.shots.is_empty());
+    battle.hit_wall(tile, tile.center(), 99.);
+    battle.fire_mount(&mut mount, gun, 0., 0.05);
+    assert!(battle.shots.is_empty());
+
+    battle.tick_wall(WALL_COLLAPSE_TIME);
+    battle.fire_mount(&mut mount, gun, 0., 0.05);
+    assert_eq!(battle.shots.len(), 1);
+    assert_eq!(battle.shots[0].target, battle.enemies[0].id);
+}
+
+#[test]
 fn wall_structures_use_free_slots_and_survive_a_save() {
     use orders::FortOrder;
 
@@ -2525,7 +2621,7 @@ fn rotating_weapons_line_up_the_barrel_before_firing() {
         (Gun::Turret, Vec2::new(380., 320.)),
         (Gun::Mortar, Vec2::X * 500.),
         (Gun::Mortar, Vec2::NEG_X * 500.),
-        (Gun::Mortar, Vec2::new(-115., -155.)),
+        (Gun::Mortar, Vec2::new(-260., -155.)),
         (Gun::Missile, Vec2::NEG_X * 500.),
     ] {
         let mut battle = Battle::new(true);

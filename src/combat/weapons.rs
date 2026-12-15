@@ -322,6 +322,13 @@ impl Gun {
         matches!(self, Self::HeavyMachineGun | Self::Turret)
     }
 
+    pub(super) const fn can_target_yard(self) -> bool {
+        matches!(
+            self,
+            Self::MachineGun | Self::HeavyMachineGun | Self::Turret | Self::Artillery
+        )
+    }
+
     // Keep strength tiers and asset indices in the same order as the variants.
     pub const ALL: [Self; 8] = [
         Self::MachineGun,

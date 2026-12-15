@@ -49,19 +49,15 @@ async function playOutpost() {
     try {
         const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
         const errors = [];
-        page.on('pageerror', (error) => {
-            if (!error.message.includes('Using exceptions for control flow')) errors.push(error.message);
-        });
+        page.on('pageerror', (error) => errors.push(error.message));
         page.on('response', (response) => {
             if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
         });
         await page.addInitScript(() => localStorage.setItem('outpost.autosave.enabled', 'true'));
         await page.goto(`http://127.0.0.1:${server.address().port}/`);
-        await page.getByRole('button', { name: 'Play Outpost' }).click({ timeout: 30000 });
-        await page.locator('#launch').waitFor({ state: 'hidden' });
+        await page.locator('#startup').waitFor({ state: 'hidden', timeout: 30000 });
 
         // The game renders these controls on its canvas at the fixed test viewport.
-        await page.waitForTimeout(5000);
         await page.mouse.click(640, 357);
         await page.waitForTimeout(700);
         await page.mouse.click(478, 440);

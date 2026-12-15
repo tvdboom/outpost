@@ -151,6 +151,8 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   can fire on revealed brood within range.
 - **Watch for breaches.** Wall sections take damage independently. Fort patrollers move to threatened
   sections as brood approach and cover gaps once they open. Tower crews stay at their posts.
+  Without enough ammo to fire, patrollers close in and kick brood inside the fort. A kick deals
+  just 1 damage before armor. Resupply to get soldiers shooting again.
   If the last patroller falls, the Hive wins even if tower crews survive. Injured soldiers show health
   bars, and casualties reduce the population. **Bazookas** equips one launcher for every four
   soldiers, rounded up. Each rocket spends three ammo and damages nearby brood. **Marines**

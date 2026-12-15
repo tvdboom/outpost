@@ -222,7 +222,11 @@ impl Path {
         }
     }
 
-    pub fn heading(&self, distance: f32) -> Vec2 {
-        (self.position(distance + 8.) - self.position(distance - 8.)).normalized()
+    pub fn lane(&self, distance: f32, offset: f32, lead: f32) -> (Pos2, Vec2) {
+        let chord = self.position(distance + lead) - self.position(distance - lead);
+        // Only normalize the facing. The shorter chord on tight bends lets the
+        // lane narrow so turning doesn't swing the body around the centerline.
+        let sideways = chord.rot90() * (offset / (2. * lead));
+        (self.position(distance) + sideways, chord.normalized())
     }
 }

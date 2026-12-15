@@ -31,7 +31,7 @@ pub(crate) fn draw(ctx: &egui::Context, menu: &mut Menu, show_settings: bool) {
         .order(Order::Tooltip)
         .fade_in(false)
         .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().item_spacing.x = if compact { mobile::TOOLBAR_GAP } else { GAP };
             ui.horizontal(|ui| {
                 let settings = round_button(ui, "Settings", menu.settings_open, size);
                 let volume = round_button(ui, "Volume", false, size);
@@ -130,7 +130,7 @@ fn slider(ui: &mut egui::Ui, label: &str, value: &mut f32) -> Response {
     response
 }
 
-fn round_button(ui: &mut egui::Ui, label: &str, selected: bool, size: f32) -> Response {
+pub(super) fn round_button(ui: &mut egui::Ui, label: &str, selected: bool, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let highlighted = response.hovered() || response.has_focus();
     let fill = if highlighted || selected {
@@ -153,7 +153,7 @@ fn round_button(ui: &mut egui::Ui, label: &str, selected: bool, size: f32) -> Re
             },
         ),
     );
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 

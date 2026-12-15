@@ -9,6 +9,7 @@ pub(crate) enum WeaponSource {
     Trap(TrapKind),
     ElectricFence,
     Marine(GuardWeapon),
+    Kick,
 }
 
 impl WeaponSource {
@@ -27,6 +28,7 @@ impl WeaponSource {
             Self::Guard(GuardWeapon::Bazooka) => "Soldier bazooka",
             Self::Marine(GuardWeapon::Rifle) => "Marine rifle",
             Self::Marine(GuardWeapon::Bazooka) => "Marine bazooka",
+            Self::Kick => "Kicks",
             Self::Trap(trap) => trap.name(),
             Self::ElectricFence => "Electric fence",
         }
@@ -101,9 +103,21 @@ impl NightReport {
         if let Some(index) = self.weapons.iter().position(|row| row.source == source) {
             return &mut self.weapons[index];
         }
+        // Only show kicks in reports where the infantry actually used them.
+        let count = if source == WeaponSource::Kick {
+            self.weapons
+                .iter()
+                .filter(|row| {
+                    matches!(row.source, WeaponSource::Guard(_) | WeaponSource::Marine(_))
+                })
+                .map(|row| row.count)
+                .sum()
+        } else {
+            0
+        };
         self.weapons.push(WeaponDamage {
             source,
-            count: 0,
+            count,
             damage: 0.,
         });
         self.weapons.last_mut().unwrap()

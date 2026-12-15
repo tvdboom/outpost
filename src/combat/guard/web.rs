@@ -132,6 +132,7 @@ impl Enemy {
                 guard.facing = (guard.pos - self.web_mouth()).normalize_or(self.facing);
                 guard.moving = false;
                 guard.recoil = 0.;
+                guard.kick = None;
                 guard.detour = None;
             }
         }

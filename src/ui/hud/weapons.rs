@@ -10,9 +10,9 @@ use super::{
 use crate::{
     combat::{
         Battle, FIRE_TRAP_DAMAGE_PER_SECOND, FIRE_TRAP_DURATION, FIRE_TRAP_RADIUS, GuardWeapon,
-        Gun, MAX_GUN_LEVEL, MINE_BLAST_RADIUS, MINE_DAMAGE, Mount, PIT_DAMAGE, PIT_SLOW_DURATION,
-        Phase, SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION, TrapKind,
-        WeaponSource, world_to_meters,
+        Gun, Kick, MAX_GUN_LEVEL, MINE_BLAST_RADIUS, MINE_DAMAGE, Mount, PIT_DAMAGE,
+        PIT_SLOW_DURATION, Phase, SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION,
+        TrapKind, WeaponSource, world_to_meters,
     },
     ui::{
         interface::{ACCENT, Interface, MUTED, scrollbar_cursor},
@@ -74,6 +74,23 @@ pub(crate) fn overview(
                             infantry_stats(weapon, true),
                         );
                     }
+                    entry(
+                        view,
+                        ui,
+                        WeaponSource::Kick,
+                        vec![
+                            (
+                                Glyph::Damage,
+                                format!("{} damage", Kick::DAMAGE),
+                                "Base damage per kick",
+                            ),
+                            (
+                                Glyph::Clock,
+                                format!("{}s between kicks", Kick::INTERVAL),
+                                "Time between kicks",
+                            ),
+                        ],
+                    );
                     section(view, "Traps");
                     for kind in Battle::FIELD_TRAPS {
                         entry(view, ui, WeaponSource::Trap(kind), trap_stats(kind));
@@ -206,6 +223,9 @@ fn description(source: WeaponSource) -> &'static str {
         }
         WeaponSource::Guard(GuardWeapon::Bazooka) | WeaponSource::Marine(GuardWeapon::Bazooka) => {
             "Fires rockets that splash against nearby ground brood. Watchtowers extend its range."
+        }
+        WeaponSource::Kick => {
+            "When ammo runs short, patrollers close in and kick brood inside the fort. Kicks barely hurt armored brood."
         }
         WeaponSource::Trap(TrapKind::Mine) => {
             "Ground brood trigger a single blast. Damage drops to half at the edge."

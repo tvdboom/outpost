@@ -15,62 +15,69 @@
       overflow: hidden;
     }
     #outpost { display: block; width: 100% !important; height: 100% !important; touch-action: none; user-select: none; outline: none; }
-    #launch {
-      position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
-      gap: 20px; padding: 18px; text-align: center;
-      background: linear-gradient(#0005, #111b), url("./assets/art/menu.jpg") center / cover, #161b18;
+    #startup {
+      position: absolute; inset: 0; display: grid; place-items: center;
+      margin: 0; padding: 18px; background: #161b18; text-align: center;
     }
-    #launch[hidden] { display: none; }
-    #launch img { width: min(320px, 72vw); max-height: 28vh; object-fit: contain; }
-    #launch button {
-      min-width: 180px; min-height: 48px; padding: 0 16px; border: 1px solid #bb9565;
-      border-radius: 6px; background: #4f4632; color: inherit; font: inherit; cursor: pointer;
+    .loading-dots { display: inline-block; animation: loading-dots 1.2s steps(3, end) infinite; }
+    @keyframes loading-dots {
+      from { clip-path: inset(0 100% 0 0); }
+      75%, to { clip-path: inset(0); }
     }
-    #launch button:disabled { opacity: .7; cursor: wait; }
-    #launch p { max-width: 36ch; margin: 0; }
+    @media (prefers-reduced-motion: reduce) {
+      .loading-dots { animation: none; }
+    }
   </style>
 </head>
 <body>
   <main id="field">
     <canvas id="outpost" tabindex="0" aria-label="Outpost game"></canvas>
-    <div id="launch">
-      <img src="./assets/art/menu-wordmark.png" alt="Outpost">
-      <button id="play" disabled>Loading…</button>
-      <p id="message" role="status" hidden></p>
-    </div>
+    <p id="startup" role="status"><span>Loading<span class="loading-dots" aria-hidden="true">...</span></span></p>
   </main>
   <script type="module">
-    const launch = document.querySelector("#launch");
-    const play = document.querySelector("#play");
     const canvas = document.querySelector("#outpost");
-    const message = document.querySelector("#message");
+    const startup = document.querySelector("#startup");
 
-    function unavailable(error) {
-      console.error(error);
-      launch.hidden = false;
-      play.hidden = true;
-      message.hidden = false;
-      message.textContent = "Outpost could not start. Reload the page to try again.";
+    function startGame(playOutpost) {
+      const prototype = (window.AudioContext ?? window.webkitAudioContext)?.prototype;
+      if (!prototype) {
+        playOutpost();
+        return;
+      }
+
+      // CPAL owns the AudioContext and calls resume while the game starts.
+      // Keep that context so we can resume it again inside a user gesture.
+      const resume = prototype.resume;
+      let context;
+      prototype.resume = function () {
+        context = this;
+        return resume.call(this);
+      };
+      try {
+        playOutpost();
+      } finally {
+        prototype.resume = resume;
+      }
+
+      if (context?.state !== "suspended") return;
+      const gestures = new AbortController();
+      function unlockAudio(event) {
+        if (!event.isTrusted) return;
+        resume.call(context).then(() => gestures.abort(), () => {});
+      }
+      for (const event of ["pointerup", "click", "keydown"]) {
+        window.addEventListener(event, unlockAudio, { capture: true, signal: gestures.signal });
+      }
     }
 
     try {
       const { default: init, play_outpost } = await import("./outpost.js");
       await init();
-      play.disabled = false;
-      play.textContent = "Play Outpost";
-      play.addEventListener("click", () => {
-        launch.hidden = true;
-        canvas.focus({ preventScroll: true });
-        try {
-          // Start in the tap handler so the browser can unlock audio.
-          play_outpost();
-        } catch (error) {
-          // Winit starts its browser event loop by unwinding out of main.
-          if (!String(error).includes("Using exceptions for control flow")) unavailable(error);
-        }
-      }, { once: true });
+      startGame(play_outpost);
+      canvas.focus({ preventScroll: true });
     } catch (error) {
-      unavailable(error);
+      console.error(error);
+      startup.textContent = "Outpost could not start. Reload the page to try again.";
     }
   </script>
 </body>

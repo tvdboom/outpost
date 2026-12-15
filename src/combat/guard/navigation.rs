@@ -29,9 +29,19 @@ impl Yard {
         moving: Option<Aabb2d>,
         avoid_camp_props: bool,
     ) -> Self {
+        Self::with_clearance(battle, parked, moving, avoid_camp_props, CLEARANCE)
+    }
+
+    pub(super) fn with_clearance(
+        battle: &Battle,
+        parked: bool,
+        moving: Option<Aabb2d>,
+        avoid_camp_props: bool,
+        clearance: f32,
+    ) -> Self {
         let padded = |bounds: Aabb2d| Aabb2d {
-            min: bounds.min - Vec2::splat(CLEARANCE),
-            max: bounds.max + Vec2::splat(CLEARANCE),
+            min: bounds.min - Vec2::splat(clearance),
+            max: bounds.max + Vec2::splat(clearance),
         };
         let mut obstacles = Vec::with_capacity(Site::ALL.len() + battle.mounts.len() + 3);
         for site in Site::ALL {
@@ -176,6 +186,39 @@ impl Yard {
         self.obstacles
             .iter()
             .all(|bounds| !Self::contains(bounds, point))
+    }
+
+    pub(super) fn clip_detour(&self, anchor: Vec2, offset: Vec2) -> Vec2 {
+        let limit = anchor.abs().max(Vec2::splat(GUARD_EDGE));
+        let offset = (anchor + offset).clamp(-limit, limit) - anchor;
+        let Ok(direction) = Dir2::new(offset) else {
+            return Vec2::ZERO;
+        };
+        let distance = offset.length();
+        let cast = RayCast2d::new(anchor, direction, distance);
+        let Some((hit, bounds)) = self
+            .obstacles
+            .iter()
+            .filter_map(|bounds| cast.aabb_intersection_at(bounds).map(|hit| (hit, bounds)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            return offset;
+        };
+        // Keep the part parallel to the obstacle. Losing the whole detour
+        // at a fence would slide both walkers back onto the same spot.
+        let stop = direction * (hit - 0.1).max(0.);
+        let point = anchor + stop;
+        let outside = (bounds.min - point).max(point - bounds.max);
+        let slide = if outside.x > outside.y {
+            Vec2::new(stop.x, offset.y)
+        } else {
+            Vec2::new(offset.x, stop.y)
+        };
+        if self.clear(point, anchor + slide) {
+            slide
+        } else {
+            stop
+        }
     }
 
     pub(super) fn clear_position(&self, point: Vec2) -> Vec2 {

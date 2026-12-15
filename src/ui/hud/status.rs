@@ -82,12 +82,7 @@ pub(crate) fn draw(
     } else {
         StatusIcon::Night
     };
-    let readouts: Vec<_> = faction_status(battle, phase_icon)
-        .map(|(icon, count, gain)| {
-            let text = Readout::new(ctx, icon.label(), count.to_string(), scale);
-            (icon, text, gain)
-        })
-        .collect();
+    let readouts = faction_status(battle, phase_icon);
     let (actions, action_space): (&[_], _) = match (battle.local_side, battle.phase) {
         (Side::Outpost, Phase::Day) => (
             &[OverviewAction::Enemies, OverviewAction::NightReport],
@@ -111,6 +106,10 @@ pub(crate) fn draw(
             (actions, action_space),
         );
     }
+    let readouts = readouts.map(|(icon, count, gain)| {
+        let text = Readout::new(ctx, icon.label(), count.to_string(), scale);
+        (icon, text, gain)
+    });
     let frame_width = 2. * (f32::from(FRAME_INSET) + 1.);
     // Reserve room on both sides so the centered bar clears the settings and audio controls.
     let room = (vp.width() - 2. * (HUD_INSET + HUD_SPACE)) / scale - frame_width - action_space;
@@ -159,7 +158,9 @@ pub(crate) fn draw(
                 let mut left = row.rect.left_center();
                 for (icon, text, gain) in readouts {
                     let width = text.width() * text_scale;
-                    status_icon(&painter, left + vec2(13., 0.), &icon, 1.25);
+                    let phase = matches!(icon, StatusIcon::Day | StatusIcon::Night);
+                    let icon_scale = if phase { 1.28 } else { 1.25 };
+                    status_icon(&painter, left + vec2(13., 0.), &icon, icon_scale);
                     text.draw(&painter, left + vec2(TEXT_OFFSET, 0.), width, scale);
                     let width = width / scale;
                     resupply_gain(
@@ -184,7 +185,7 @@ pub(crate) fn draw(
                         }
                     }
                     left.x += TEXT_OFFSET + width + gap;
-                    if matches!(icon, StatusIcon::Day | StatusIcon::Night) {
+                    if phase {
                         divider(&painter, left - vec2(gap / 2., 0.));
                     }
                 }
@@ -225,10 +226,9 @@ pub(crate) fn draw(
     overview
 }
 
-fn faction_status(
-    battle: &Battle,
-    phase: StatusIcon,
-) -> impl Iterator<Item = (StatusIcon, u32, Option<RangeInclusive<i64>>)> {
+type StatusReadout = (StatusIcon, u32, Option<RangeInclusive<i64>>);
+
+fn faction_status(battle: &Battle, phase: StatusIcon) -> [StatusReadout; 5] {
     let phase = (phase, battle.night, None);
     let day = battle.phase == Phase::Day;
     let income = |value: i64| day.then_some(value..=value);
@@ -247,8 +247,7 @@ fn faction_status(
                 hive.population(),
                 income(i64::from(hive.worker_growth())),
             ),
-        ]
-        .into_iter();
+        ];
     }
     let [ammo, fuel, scrap, people] = if day {
         let [ammo, fuel, scrap] = battle.production().supplies.map(i64::from);
@@ -270,26 +269,27 @@ fn faction_status(
         (StatusIcon::Scrap, battle.scrap, scrap),
         (StatusIcon::People, battle.population, people),
     ]
-    .into_iter()
 }
-
-type StatusReadout = (StatusIcon, Readout, Option<RangeInclusive<i64>>);
 
 fn draw_compact(
     ctx: &egui::Context,
     vp: Rect,
     battle: &Battle,
     ui: &Interface,
-    readouts: Vec<StatusReadout>,
+    readouts: [StatusReadout; 5],
     reveal: f32,
     (actions, action_space): (&[OverviewAction], f32),
 ) -> Option<OverviewAction> {
+    const ICON_WIDTH: f32 = 20.;
+    const NUMBER_SIZE: f32 = 15.;
+
     let inset = mobile::INSET;
     let stacked = mobile::stack_status(vp);
     let width = if stacked {
         vp.width() - 2. * inset
     } else {
-        (vp.width() - 292.).min(440.)
+        let clearance = inset + mobile::TOOLBAR_WIDTH + mobile::TOOLBAR_GAP;
+        (vp.width() - 2. * clearance).min(440.)
     };
     let top = if stacked {
         mobile::TOOLBAR_BOTTOM + 6.
@@ -299,10 +299,7 @@ fn draw_compact(
     let mut overview = None;
     egui::Area::new(Id::new("compact-outpost-status"))
         .pivot(Align2::CENTER_TOP)
-        .fixed_pos(pos2(
-            vp.center().x + if stacked { 0. } else { 23. },
-            vp.top() + top,
-        ))
+        .fixed_pos(pos2(vp.center().x, vp.top() + top))
         .fade_in(false)
         .show(ctx, |view| {
             window_frame()
@@ -313,39 +310,61 @@ fn draw_compact(
                         Sense::hover(),
                     );
                     let readout_width = row.rect.width() - action_space;
-                    let cell_width = readout_width / readouts.len() as f32;
+                    let count = readouts.len() as f32;
+                    let number =
+                        |value, size| painter.layout_no_wrap(value, FontId::monospace(size), INK);
+                    let mut readouts = readouts.map(|(icon, value, gain)| {
+                        (icon, number(value.to_string(), NUMBER_SIZE), gain)
+                    });
+                    let numbers_width = |readouts: &[(StatusIcon, Arc<Galley>, _)]| {
+                        readouts
+                            .iter()
+                            .map(|(_, text, _)| text.size().x)
+                            .sum::<f32>()
+                    };
+                    let available = (readout_width - count * (ICON_WIDTH + 5.)).max(1.);
+                    let fit = (available / numbers_width(&readouts)).min(1.);
+                    if fit < 1. {
+                        for (_, text, _) in &mut readouts {
+                            *text = number(text.text().to_owned(), NUMBER_SIZE * fit);
+                        }
+                    }
+                    let padding = (readout_width - numbers_width(&readouts)) / count - ICON_WIDTH;
+                    let mut left = row.rect.left_center();
                     let gain_id = Id::new("compact-status-gain");
                     for (index, (icon, text, gain)) in readouts.into_iter().enumerate() {
-                        let cell = Rect::from_min_size(
-                            row.rect.min + vec2(index as f32 * cell_width, 0.),
-                            vec2(cell_width, row.rect.height()),
-                        );
                         if index > 0 {
-                            divider(&painter, cell.left_center());
+                            divider(&painter, left);
                         }
-                        let center = cell.center();
-                        let number_width = text.value.size().x * (15. / Readout::VALUE_SIZE);
-                        let number_size = 15. * ((cell_width - 6.) / number_width.max(1.)).min(1.);
-                        let label_width = text.label.size().x * (9. / Readout::LABEL_SIZE);
-                        let label_size = 9. * ((cell_width - 4.) / label_width.max(1.)).min(1.);
-                        painter.text(
-                            center - vec2(0., 8.),
-                            Align2::CENTER_CENTER,
-                            text.value.text(),
-                            FontId::monospace(number_size),
+                        let width = ICON_WIDTH + text.size().x + padding;
+                        let cell = Rect::from_min_size(
+                            pos2(left.x, row.rect.top()),
+                            vec2(width, row.rect.height()),
+                        );
+                        let content = left + vec2(padding / 2., 0.);
+                        status_icon(&painter, content + vec2(9., 0.), &icon, 0.9);
+                        let (sense, widget) = if gain.is_some() {
+                            (Sense::click(), egui::WidgetType::Button)
+                        } else {
+                            (Sense::hover(), egui::WidgetType::Label)
+                        };
+                        let response = view.interact(cell, gain_id.with(index), sense);
+                        response.widget_info(|| {
+                            let label = format!("{} {}", icon.label(), text.text());
+                            egui::WidgetInfo::labeled(widget, true, label)
+                        });
+                        paint_status_galley(
+                            &painter,
+                            content + vec2(ICON_WIDTH, 0.),
+                            Align2::LEFT_CENTER,
+                            text,
                             INK,
+                            1.,
                         );
-                        painter.text(
-                            center + vec2(0., 10.),
-                            Align2::CENTER_CENTER,
-                            icon.label(),
-                            FontId::monospace(label_size),
-                            MUTED,
-                        );
+                        left.x += width;
                         resupply_gain(ctx, ui, &icon, cell.center_bottom(), 1.);
                         if let Some(gain) = gain {
                             let active = ctx.data(|data| data.get_temp::<usize>(gain_id));
-                            let response = view.interact(cell, gain_id.with(index), Sense::click());
                             if response.clicked() {
                                 crate::ui::audio::set_ui_click(ctx, active != Some(index));
                                 ctx.data_mut(|data| {
@@ -756,17 +775,17 @@ impl StatusIcon {
 }
 
 pub(super) fn status_icon(painter: &Painter, center: Pos2, icon: &StatusIcon, scale: f32) {
-    let (icon, scale) = match icon {
-        StatusIcon::Day => (Glyph::Sun, 1.28),
-        StatusIcon::Night => (Glyph::Moon, 1.28),
-        StatusIcon::Ammo => (Glyph::Ammo, scale),
-        StatusIcon::Fuel => (Glyph::Fuel, scale),
-        StatusIcon::Scrap => (Glyph::Scrap, scale),
-        StatusIcon::People => (Glyph::Survivors, scale),
-        StatusIcon::Biomass => (Glyph::Biomass, scale),
-        StatusIcon::Resin => (Glyph::Resin, scale),
-        StatusIcon::Essence => (Glyph::Essence, scale),
-        StatusIcon::Workers => (Glyph::Nest, scale),
+    let icon = match icon {
+        StatusIcon::Day => Glyph::Sun,
+        StatusIcon::Night => Glyph::Moon,
+        StatusIcon::Ammo => Glyph::Ammo,
+        StatusIcon::Fuel => Glyph::Fuel,
+        StatusIcon::Scrap => Glyph::Scrap,
+        StatusIcon::People => Glyph::Survivors,
+        StatusIcon::Biomass => Glyph::Biomass,
+        StatusIcon::Resin => Glyph::Resin,
+        StatusIcon::Essence => Glyph::Essence,
+        StatusIcon::Workers => Glyph::Nest,
     };
     glyph(painter, center, icon, ACCENT, scale);
 }
@@ -776,6 +795,61 @@ mod tests {
     use super::*;
     use crate::combat::Job;
     use egui::{Event, RawInput};
+
+    #[test]
+    fn compact_status_fits_icon_and_number_readouts_in_one_row() {
+        for width in [320., 600.] {
+            let ctx = egui::Context::default();
+            let ui = Interface::default();
+            let mut battle = Battle::new(false);
+            [battle.ammo, battle.fuel, battle.scrap, battle.population] = [330, 80, 146, 10];
+            let vp = Rect::from_min_size(Pos2::ZERO, vec2(width, 850.));
+            let frame = || {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        ..Default::default()
+                    },
+                    |view| {
+                        draw(view.ctx(), vp, &battle, &ui);
+                    },
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            frame();
+            let shapes = frame();
+            let bar =
+                ctx.memory(|memory| memory.area_rect(Id::new("compact-outpost-status")).unwrap());
+            let numbers: Vec<_> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text(),
+                        Rect::from_min_size(text.pos, text.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                numbers.iter().map(|(text, _)| *text).collect::<Vec<_>>(),
+                ["1", "330", "80", "146", "10"]
+            );
+            let mut right = bar.left();
+            for (label, bounds) in &numbers {
+                assert!(
+                    bar.expand(1.).contains_rect(*bounds),
+                    "{width}: {label} {bounds:?} outside {bar:?}"
+                );
+                assert_eq!(bounds.top(), numbers[0].1.top());
+                assert!(
+                    bounds.left() > right + 17.,
+                    "{width}: no room for the icon before {label}"
+                );
+                right = bounds.right();
+            }
+        }
+    }
 
     #[test]
     fn large_header_text_matches_the_display_pixel_density() {

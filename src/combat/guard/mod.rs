@@ -3,17 +3,22 @@ use std::cmp::Reverse;
 use bevy::{math::FloatOrd, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::outposts::fort::{ARMORY_DOORS, DOOR_TRAVEL_TIME, Site, armory_door_point};
+use crate::{
+    outposts::fort::{ARMORY_DOORS, DOOR_TRAVEL_TIME, Site, armory_door_point},
+    utils::avoidance::{Crowd, Walker},
+};
 
 use super::{
     ATTACK_IMPACT, Battle, DamageKind, Enemy, EnemyState, FORT, FxKind, Gun, Job, Phase, Research,
     Shot, Sound, Trait, WALL_SIDES, WALL_TILE_WIDTH, WallTile, WeaponSource, report::NightHistory,
 };
 
+mod kick;
 mod navigation;
 mod patrol;
 mod tower;
 mod web;
+pub(crate) use kick::Kick;
 use navigation::Yard;
 use tower::{TowerAccess, TowerPost};
 pub(crate) use web::WebAttack;
@@ -47,7 +52,6 @@ const WALK_CYCLE_LENGTH: f32 = 40.;
 const RECOIL_TIME: f32 = 0.13;
 const DOOR_WALK_SPEED: f32 = 135.;
 const DEPLOY_SPEED: f32 = 182.;
-const GUARD_DRAW_SPACING: f32 = 25.;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct GuardDefense {
@@ -96,6 +100,8 @@ pub(crate) struct Guard {
     moving: bool,
     recoil: f32,
     cooldown: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kick: Option<Kick>,
     #[serde(default)]
     suppressed: f32,
     #[serde(default)]
@@ -183,6 +189,7 @@ impl Guard {
             moving: false,
             recoil: 0.,
             cooldown: 0.,
+            kick: None,
             suppressed: 0.,
             post_time: 0.,
             patrol_stop: 0,
@@ -497,32 +504,6 @@ fn armory_interior(index: usize) -> Vec2 {
 fn armory_exit_y() -> f32 {
     let (center, size) = Site::Armory.layout();
     center.y - size.y * 0.5 - 16.
-}
-
-fn guard_draw_step(yard: &Yard, anchor: Vec2, position: Vec2, step: Vec2) -> Vec2 {
-    let limit = anchor.abs().max(Vec2::splat(GUARD_EDGE));
-    let place = |step: Vec2| {
-        let offset = (position + step - anchor).clamp_length_max(GUARD_DRAW_SPACING * 0.5);
-        (anchor + offset).clamp(-limit, limit)
-    };
-    let direct = place(step);
-    if direct.distance_squared(position) >= step.length_squared() * 0.5
-        && yard.clear(anchor, direct)
-    {
-        return direct;
-    }
-    // Let the sprite slide along a prop when there is no room for the full offset.
-    [
-        step.perp(),
-        -step.perp(),
-        Vec2::new(step.x, 0.),
-        Vec2::new(0., step.y),
-        step,
-    ]
-    .into_iter()
-    .map(place)
-    .find(|&candidate| candidate != position && yard.clear(anchor, candidate))
-    .unwrap_or(position)
 }
 
 fn breach_post(
@@ -935,60 +916,52 @@ impl Battle {
         self.fort_yard(true)
     }
 
+    pub(crate) fn guard_poses(&self, crowd: &mut Crowd<usize>) -> Vec<Guard> {
+        let mut guards = self.guards.clone();
+        let mut walkers: Vec<_> = guards
+            .iter()
+            .enumerate()
+            .filter(|(_, guard)| {
+                guard.tower.is_none() && !guard.inside_armory() && guard.web.is_none()
+            })
+            .map(|(index, guard)| {
+                let radius = if guard.marine || guard.weapon == GuardWeapon::Bazooka {
+                    10.5
+                } else {
+                    9.
+                };
+                Walker::new(index, guard.pos, radius)
+            })
+            .collect();
+        let mut yard = None;
+        crowd.advance(self.total_time, &mut walkers, |anchor, offset| {
+            // The navigation margin around buildings leaves room for feet.
+            // Use some of that space to pass in the narrow alleys.
+            let yard = yard.get_or_insert_with(|| {
+                let (parked, moving) = self
+                    .guard_jeep
+                    .unwrap_or_else(|| (self.jeep_parked(), None));
+                Yard::with_clearance(self, parked, moving, true, 6.)
+            });
+            yard.clip_detour(anchor, offset)
+        });
+        for walker in walkers {
+            let guard = &mut guards[walker.id];
+            guard.pos += walker.offset();
+            if guard.walk_phase().is_some()
+                && let Some(direction) = walker.direction()
+            {
+                guard.facing = direction;
+            }
+        }
+        guards
+    }
+
     pub(super) fn fort_yard(&self, avoid_camp_props: bool) -> Yard {
         let (parked, moving) = self
             .guard_jeep
             .unwrap_or_else(|| (self.jeep_parked(), None));
         Yard::new(self, parked, moving, avoid_camp_props)
-    }
-
-    pub(crate) fn guard_draw_positions(&self) -> Vec<Vec2> {
-        let mut positions: Vec<_> = self.guards.iter().map(|guard| guard.pos).collect();
-        let on_ground = |guard: &Guard| {
-            guard.tower.is_none() && !guard.in_armory_doorway() && guard.web.is_none()
-        };
-        let heading = |guard: &Guard| {
-            if guard.moving {
-                guard.facing
-            } else {
-                Vec2::ZERO
-            }
-        };
-        let mut yard = None;
-        for (index, first) in self
-            .guards
-            .iter()
-            .enumerate()
-            .filter(|(_, guard)| on_ground(guard))
-        {
-            for (other_index, other) in self
-                .guards
-                .iter()
-                .enumerate()
-                .skip(index + 1)
-                .filter(|(_, guard)| on_ground(guard))
-            {
-                let offset = positions[other_index] - positions[index];
-                if offset.length_squared() < GUARD_DRAW_SPACING.powi(2) {
-                    let travel = (heading(first) - heading(other)).normalize_or_zero();
-                    let across = travel.perp();
-                    let away = offset.normalize_or(across.normalize_or(Vec2::Y));
-                    let side = if away.dot(across) < 0. {
-                        -across
-                    } else {
-                        across
-                    };
-                    // Offset head-on crossings sideways so the sprites pass smoothly.
-                    let direction = away.lerp(side, away.dot(travel).abs()).normalize_or_zero();
-                    let step = direction * ((GUARD_DRAW_SPACING - offset.length()) * 0.5);
-                    let yard = yard.get_or_insert_with(|| self.guard_yard());
-                    positions[index] = guard_draw_step(yard, first.pos, positions[index], -step);
-                    positions[other_index] =
-                        guard_draw_step(yard, other.pos, positions[other_index], step);
-                }
-            }
-        }
-        positions
     }
 
     pub(super) fn tick_guards(&mut self, dt: f32) {
@@ -1040,6 +1013,10 @@ impl Battle {
                     .map(|post| (post, tile.outward()))
             });
             let tower = self.garrison_post(guard);
+            let can_shoot = self.ammo >= guard.weapon.ammo();
+            if can_shoot || tower.is_some() {
+                guard.kick = None;
+            }
             let pace = (index * 7 % 11) as f32;
             let deploy_speed = DEPLOY_SPEED + pace * 1.8;
             if let Some(Deployment::LeavingArmory { delay }) = guard.deployment {
@@ -1066,6 +1043,11 @@ impl Battle {
                 guard.moving = false;
                 guard.facing = access.tile.outward();
                 guard.deployment = None;
+            } else if guard.recoil > 0. {
+                guard.moving = false;
+            } else if !can_shoot && self.fight_unarmed(&mut guard, &yard, dt) {
+                self.guards[index] = guard;
+                continue;
             } else if deploying {
                 let (post, facing) = breach.unwrap_or_else(|| {
                     (
@@ -1078,8 +1060,6 @@ impl Battle {
                     guard.facing = facing;
                     guard.moving = false;
                 }
-            } else if guard.recoil > 0. {
-                guard.moving = false;
             } else {
                 let (post, speed, outward) = if let Some((post, outward)) = breach {
                     (post, deploy_speed, outward)
@@ -1104,16 +1084,12 @@ impl Battle {
                     guard.facing = guard.facing.rotate(Vec2::from_angle(turn));
                 }
             }
-            if deploying {
-                self.guards[index] = guard;
-                continue;
-            }
             if guard.recoil > 0. {
                 guard.facing = last_facing;
-            } else if guard.cooldown == 0.
+            } else if can_shoot
+                && guard.cooldown == 0.
                 && yard.open(guard.pos)
-                && self.ammo >= guard.weapon.ammo()
-                && let Some(target) = self.guard_target(guard.pos, range, guard.breach)
+                && let Some(target) = self.guard_target(&guard, range, deploying)
             {
                 guard.moving = false;
                 guard.facing = (target - guard.pos).normalize_or_zero();
@@ -1123,52 +1099,36 @@ impl Battle {
         }
     }
 
-    fn guard_target(&self, from: Vec2, range: f32, breach: Option<WallTile>) -> Option<Vec2> {
+    fn guard_target(&self, guard: &Guard, range: f32, inside_only: bool) -> Option<Vec2> {
+        let from = guard.pos;
         self.enemies
             .iter()
             .filter(|enemy| enemy.available())
             .filter_map(|enemy| {
+                let inside = enemy.pos.abs().max_element() < FORT;
+                if inside_only && !inside {
+                    return None;
+                }
                 let offset = enemy.pos - from;
                 let distance = offset.length();
-                (distance > 0.
-                    && distance <= range
-                    && self.guard_reach(from, offset / distance, range) >= distance
-                    && self.can_see(enemy.pos))
-                .then_some((enemy, distance))
-            })
-            .min_by(|(a, a_dist), (b, b_dist)| {
-                let priority = |enemy: &Enemy| match enemy.breach() {
-                    Some(tile) if Some(tile) == breach => 0,
-                    Some(_) => 1,
-                    None => 2,
+                if distance == 0.
+                    || distance > range
+                    || self.wall_fire_reach(from, offset / distance, range, super::WALL_DEPTH)
+                        < distance
+                    || !self.can_see(enemy.pos)
+                {
+                    return None;
+                }
+                let priority = match enemy.breach() {
+                    _ if inside => 0,
+                    Some(tile) if Some(tile) == guard.breach => 1,
+                    Some(_) => 2,
+                    None => 3,
                 };
-                priority(a)
-                    .cmp(&priority(b))
-                    .then_with(|| a_dist.total_cmp(b_dist))
+                Some((enemy.pos, (priority, FloatOrd(distance))))
             })
-            .map(|(enemy, _)| enemy.pos)
-    }
-
-    fn guard_reach(&self, from: Vec2, direction: Vec2, range: f32) -> f32 {
-        // A soldier at a firing position can shoot over that side of the wall.
-        // From the yard, a shot needs a gap in the wall to reach the approach.
-        let mut reach = range;
-        for outward in WALL_SIDES {
-            let heading = direction.dot(outward);
-            let depth = FORT - from.dot(outward);
-            if heading <= 0. || depth <= 32. {
-                continue;
-            }
-            let distance = depth / heading;
-            let crossing = from + direction * distance;
-            if distance < reach
-                && crossing.abs().max_element() <= FORT + 0.01
-                && !self.wall_section(WallTile::at(outward, crossing)).open()
-            {
-                reach = distance;
-            }
-        }
-        reach
+            .min_by_key(|&(_, priority)| priority)
+            .map(|(pos, _)| pos)
     }
 
     fn guard_hit(&self, guard: &Guard, reach: f32) -> Option<(usize, f32)> {
@@ -1191,7 +1151,8 @@ impl Battle {
             return;
         }
         self.ammo -= guard.weapon.ammo();
-        let reach = self.guard_reach(guard.pos, guard.facing, range);
+        // A soldier at a firing position can shoot over the nearby wall.
+        let reach = self.wall_fire_reach(guard.pos, guard.facing, range, super::WALL_DEPTH);
         match guard.weapon {
             GuardWeapon::Rifle => self.fire_rifle(guard, reach),
             GuardWeapon::Bazooka => self.fire_bazooka(guard, reach),
@@ -1562,6 +1523,76 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_prioritize_brood_inside_the_fort_over_brood_approaching_the_breach() {
+        let mut battle = Battle::new(true);
+        battle.start_night();
+        let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
+        battle.hit_wall(tile, tile.center(), 99.);
+        battle.tick_wall(WALL_COLLAPSE_TIME);
+        battle.guards = vec![Guard::new(Vec2::Y * 200., Vec2::Y, GuardWeapon::Rifle)];
+
+        let approach = tile.center() + Vec2::Y * 8.;
+        battle.spawn_enemy(
+            Kind::WoodAnt,
+            false,
+            approach,
+            EnemyState::Breach {
+                tile,
+                crossing: true,
+            },
+        );
+        let yard = Vec2::new(40., 115.);
+        battle.spawn_enemy(
+            Kind::WoodAnt,
+            false,
+            yard,
+            EnemyState::Assault { tile, attack: None },
+        );
+        let life = battle.enemies[0].life;
+        let intruder_life = battle.enemies[1].life;
+
+        battle.tick_guards(0.05);
+
+        assert_eq!(battle.enemies[0].life, life);
+        assert!(battle.enemies[1].life < intruder_life);
+    }
+
+    #[test]
+    fn a_soldier_taking_post_fires_when_brood_crosses_the_wall() {
+        let mut battle = Battle::new(true);
+        battle.start_night();
+        let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
+        battle.hit_wall(tile, tile.center(), 99.);
+        battle.tick_wall(WALL_COLLAPSE_TIME);
+        let mut guard = Guard::new(Vec2::Y * 90., Vec2::Y, GuardWeapon::Rifle);
+        guard.deployment = Some(Deployment::TakingPost);
+        battle.guards = vec![guard];
+        battle.spawn_enemy(
+            Kind::WoodAnt,
+            false,
+            tile.center() + Vec2::Y,
+            EnemyState::Breach {
+                tile,
+                crossing: true,
+            },
+        );
+        let life = battle.enemies[0].life;
+
+        battle.tick_guards(0.05);
+        assert_eq!(battle.enemies[0].life, life);
+        battle.move_enemies(0.05);
+        assert!(battle.enemies[0].pos.y < FORT);
+
+        battle.tick_guards(0.05);
+
+        assert!(matches!(
+            battle.guards[0].deployment,
+            Some(Deployment::TakingPost)
+        ));
+        assert!(battle.enemies[0].life < life);
+    }
+
+    #[test]
     fn a_venom_tick_launches_toward_a_soldier_before_damage() {
         let mut battle = Battle::new(true);
         let tile = WallTile::at(Vec2::Y, Vec2::ZERO);
@@ -1723,52 +1754,6 @@ mod tests {
         assert_eq!(battle.phase, Phase::Lost);
         assert_eq!(battle.guards.len(), 2);
         assert_eq!(battle.hive.as_ref().unwrap().soldier_kills, 2);
-    }
-
-    #[test]
-    fn soldiers_passing_head_on_draw_side_by_side() {
-        let mut battle = Battle::new(true);
-        let yard = battle.guard_yard();
-        let south = Vec2::NEG_Y * 38.;
-        let north = Vec2::Y * 38.;
-        battle.guards = vec![
-            Guard::new(south, Vec2::Y, GuardWeapon::Rifle),
-            Guard::new(north, Vec2::NEG_Y, GuardWeapon::Rifle),
-        ];
-        assert!(yard.clear(south, north));
-        for _ in 0..40 {
-            for (guard, post) in battle.guards.iter_mut().zip([north, south]) {
-                guard.walk_to(&yard, post, 3.2);
-            }
-            let positions = battle.guard_draw_positions();
-            assert!(positions[0].distance(positions[1]) > 15.);
-        }
-        assert_eq!(battle.guards[0].pos, north);
-        assert_eq!(battle.guards[1].pos, south);
-    }
-
-    #[test]
-    fn stacked_soldiers_draw_apart_between_the_wall_and_a_prop() {
-        let mut battle = Battle::new(false);
-        let prop = &CAMP_PROPS[3];
-        let position = Vec2::new(prop.footprint().min.x - 2., prop.pos.y);
-        // The wall blocks one soldier from moving left and the prop blocks the other from moving right.
-        battle.guards = vec![
-            Guard::new(
-                Vec2::new(-GUARD_EDGE, position.y),
-                Vec2::Y,
-                GuardWeapon::Rifle,
-            ),
-            Guard::new(position, Vec2::Y, GuardWeapon::Rifle),
-        ];
-
-        let positions = battle.guard_draw_positions();
-        let yard = battle.guard_yard();
-        assert!(positions[0].distance(positions[1]) > 17.);
-        for (guard, draw_position) in battle.guards.iter().zip(positions) {
-            assert!(yard.clear(guard.pos, draw_position));
-            assert!(draw_position.abs().max_element() <= GUARD_EDGE);
-        }
     }
 
     #[test]

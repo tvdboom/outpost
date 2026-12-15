@@ -33,6 +33,7 @@ impl Battle {
             guard.breach = None;
             guard.cooldown = 0.;
             guard.recoil = 0.;
+            guard.kick = None;
             guard.post_time = 0.;
             guard.patrol_stop = 0;
         }
@@ -112,8 +113,13 @@ impl Guard {
         }
 
         let stop = (index * 3 + usize::from(self.patrol_stop)) % PATROL_STOPS.len();
-        let speed = 64. + (index * 7 % 11) as f32 * 2.;
-        if self.walk_to(yard, PATROL_STOPS[stop], speed * dt) {
+        let pace = index * 7 % 11;
+        let speed = 64. + pace as f32 * 2.;
+        // Put soldiers with nearly matching speeds in different lanes so
+        // they don't spend an entire circuit arriving at the same spot.
+        let lane = [0., 18., -18.][pace % 3];
+        let post = PATROL_STOPS[stop] * (1. + lane / PATROL_EDGE);
+        if self.walk_to(yard, post, speed * dt) {
             self.patrol_stop = ((usize::from(self.patrol_stop) + 1) % PATROL_STOPS.len()) as u8;
             self.post_time = 0.7 + ((index + stop * 7) % 5) as f32 * 0.3;
         }
@@ -149,6 +155,36 @@ mod tests {
         for _ in 0..steps {
             battle.tick(0.05);
         }
+    }
+
+    #[test]
+    fn full_patrol_passes_the_wall_posts_without_jumping_or_stacking() {
+        let mut battle = Battle::new(false);
+        battle.population = 12 + MAX_DAY_PATROLLERS;
+        let mut traffic = Default::default();
+        let mut last: Vec<Guard> = Vec::new();
+        // Include the second circuit, when faster patrols catch up with
+        // the guards waiting around the corners and the north wall.
+        for _ in 0..(65 * 30) {
+            battle.tick(1. / 30.);
+            let poses = battle.guard_poses(&mut traffic);
+            for (i, guard) in poses.iter().enumerate() {
+                if guard.in_armory_doorway() {
+                    continue;
+                }
+                if let Some(previous) = last.get(i).filter(|p| !p.in_armory_doorway()) {
+                    // The fastest patrol walks at 84 units/second.
+                    assert!(guard.pos.distance(previous.pos) <= 84. * 1.09 / 30.);
+                }
+                for other in &poses[i + 1..] {
+                    if !other.in_armory_doorway() {
+                        assert!(guard.pos.distance(other.pos) > 8.);
+                    }
+                }
+            }
+            last = poses;
+        }
+        assert_eq!(last.len(), MAX_DAY_PATROLLERS as usize);
     }
 
     #[test]

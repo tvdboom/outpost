@@ -163,7 +163,13 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
             "Brood health removed after armor and shields, up to the health the target had left.",
         );
         let damage = report.weapons.iter().map(|row| row.damage).sum();
-        let count = report.weapons.iter().map(|row| row.count).sum();
+        // Each soldier already counts once under their issued weapon.
+        let count = report
+            .weapons
+            .iter()
+            .filter(|row| row.source != WeaponSource::Kick)
+            .map(|row| row.count)
+            .sum();
         chart_damage(
             view,
             weapon_damage_label(damage_stat(damage, count, ui.report_average)),
@@ -393,6 +399,7 @@ pub(super) fn weapon_thumbnail(
                 glyph(view.painter(), rect.center(), Glyph::Soldier, ACCENT, 0.9);
             }
         }
+        WeaponSource::Kick => glyph(view.painter(), rect.center(), Glyph::Soldier, ACCENT, 0.9),
         WeaponSource::Trap(trap) => {
             equipment_image(view, ui, trap.into(), rect.center(), size - 6.);
         }

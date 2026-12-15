@@ -3,6 +3,8 @@ use bevy_egui::egui::Rect;
 
 pub(crate) const INSET: f32 = 8.;
 pub(crate) const TAP_HEIGHT: f32 = 44.;
+pub(crate) const TOOLBAR_GAP: f32 = 8.;
+pub(crate) const TOOLBAR_WIDTH: f32 = 2. * TAP_HEIGHT + TOOLBAR_GAP;
 pub(crate) const TOOLBAR_BOTTOM: f32 = INSET + TAP_HEIGHT;
 pub(crate) const STATUS_STACK_WIDTH: f32 = 580.;
 

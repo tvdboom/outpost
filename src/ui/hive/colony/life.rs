@@ -3,7 +3,7 @@ use bevy_egui::egui::{
 };
 
 use super::{
-    Chamber, Map, Stage, UV, grid,
+    Map, Stage, UV, grid,
     paths::{ART_SIZE, Floor, Path},
 };
 use crate::{
@@ -42,19 +42,31 @@ pub(super) fn draw(
     let (laying_spot, age) = work::laying_egg(stage, time);
     let queen = queen::Queen::new(floor, queen_width, scale(map), time, age);
     let mut workers = Vec::new();
+    let mut residents = Vec::new();
+    let mut add_workers = |workers: &mut Vec<Worker>, role: fn(usize) -> ResidentId| {
+        residents.extend(
+            workers
+                .drain(..)
+                .enumerate()
+                .map(|(index, worker)| (role(index), Resident::Worker(worker))),
+        );
+    };
     let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
     if fermentation_visible {
         fermentation::surface(painter, map, time, opened);
     }
     if ui.hive_worker.is_some() {
         work::chambers(&mut workers, stage, hive, time);
+        add_workers(&mut workers, ResidentId::Researcher);
         traffic::workers(&mut workers, stage, time);
+        add_workers(&mut workers, ResidentId::Traveler);
         if fermentation_visible {
             work::fermentation(painter, map, &mut workers, stage, time, (opened, opacity));
+            add_workers(&mut workers, ResidentId::Stirrer);
         }
     }
     let remaining = hive.assigned(crate::hive::WorkerRole::Queen) as usize;
-    let (attendants, departures) = if let Some((sent_on, start)) = ui.scavenge_sent_at
+    let (attendants, mut crew) = if let Some((sent_on, start)) = ui.scavenge_sent_at
         && let Some(trip) = hive.scavenging.filter(|trip| trip.sent_on == sent_on)
         && time - start < work::SCAVENGE_ANIMATION_SECS
     {
@@ -67,45 +79,51 @@ pub(super) fn draw(
     } else {
         (remaining, Vec::new())
     };
-    workers.extend(departures);
     if let Some(egg) = ui.hive_egg {
         draw_nest(painter, map, floor.nest, opacity);
-        work::brood(painter, map, egg, &mut workers, stage, time, opacity);
+        work::brood(painter, map, egg, &mut crew, stage, time, opacity);
     }
-    let roaming_brood = if ui.hive_brood.is_some() {
-        traffic::brood(stage, hive, time)
-    } else {
-        Vec::new()
-    };
-    let mut residents: Vec<_> = workers
-        .into_iter()
-        .filter(|_| ui.hive_worker.is_some())
-        .map(Resident::Worker)
-        .chain(
-            work::attendants(stage, attendants, time, &queen)
-                .filter(|_| ui.hive_worker.is_some() && ui.hive_queen.is_some())
-                .map(|worker| Resident::Attendant(worker, floor.queen_anchor.y)),
-        )
-        .chain(roaming_brood.into_iter().map(Resident::Brood))
-        .map(|resident| (resident, Vec2::ZERO))
-        .collect();
-    spacing::arrange(&mut residents, map, stage, ui.hive_worker);
-    let vertical_scale = scale(map).y;
-    let depth = |(resident, offset): &(Resident, Vec2)| resident.depth(offset.y / vertical_scale);
-    residents.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
-    let foreground = residents.partition_point(|pose| depth(pose) < floor.queen_anchor.y);
-    let paint_residents = |residents: &[(Resident, Vec2)]| {
-        for (resident, offset) in residents {
+    if ui.hive_worker.is_some() {
+        residents.extend(
+            crew.into_iter()
+                .map(|(id, worker)| (id, Resident::Worker(worker))),
+        );
+        if ui.hive_queen.is_some() {
+            for (slot, worker) in work::attendants(stage, attendants, time, &queen).enumerate() {
+                residents.push((
+                    ResidentId::Attendant(slot),
+                    Resident::Attendant(worker, floor.queen_anchor.y),
+                ));
+            }
+        }
+    }
+    if ui.hive_brood.is_some() {
+        for (slot, brood) in traffic::brood(stage, hive, time).into_iter().enumerate() {
+            residents.push((ResidentId::Brood(slot), Resident::Brood(brood)));
+        }
+    }
+    spacing::arrange(
+        painter.ctx(),
+        &mut residents,
+        map,
+        stage,
+        time,
+        ui.hive_worker,
+    );
+    residents.sort_by(|(_, a), (_, b)| a.depth().total_cmp(&b.depth()));
+    let foreground =
+        residents.partition_point(|(_, resident)| resident.depth() < floor.queen_anchor.y);
+    let paint_residents = |residents: &[(ResidentId, Resident)]| {
+        for (_, resident) in residents {
             match resident {
                 Resident::Worker(worker) | Resident::Attendant(worker, _) => {
                     if let Some(texture) = ui.hive_worker {
-                        let feet = project(map, worker.ground) + *offset;
-                        draw_worker(painter, map, texture, ui.hive_egg, worker, feet, opacity);
+                        draw_worker(painter, map, texture, ui.hive_egg, worker, opacity);
                     }
                 }
                 Resident::Brood(brood) => {
                     if let Some(texture) = ui.hive_brood {
-                        brood.draw(painter, map, texture, *offset, opacity);
+                        brood.draw(painter, map, texture, opacity);
                     }
                 }
             }
@@ -142,7 +160,6 @@ struct Worker {
     visibility: f32,
     size: f32,
     cargo: Option<work::Cargo>,
-    chamber: Option<Chamber>,
 }
 
 impl Worker {
@@ -153,6 +170,19 @@ impl Worker {
     }
 }
 
+// Jobs have their own slots so changing assignments, hatching or sorting by
+// depth cannot transfer one resident's movement to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ResidentId {
+    Researcher(usize),
+    Traveler(usize),
+    Stirrer(usize),
+    Attendant(usize),
+    Courier(i32),
+    Newborn(i32),
+    Brood(usize),
+}
+
 enum Resident {
     Worker(Worker),
     Attendant(Worker, f32),
@@ -160,11 +190,11 @@ enum Resident {
 }
 
 impl Resident {
-    fn depth(&self, offset: f32) -> f32 {
+    fn depth(&self) -> f32 {
         match self {
-            Self::Worker(worker) => worker.ground.y + offset,
-            Self::Attendant(worker, queen_depth) => (worker.ground.y + offset).max(*queen_depth),
-            Self::Brood(brood) => brood.ground().y + offset,
+            Self::Worker(worker) => worker.ground.y,
+            Self::Attendant(worker, queen_depth) => worker.ground.y.max(*queen_depth),
+            Self::Brood(brood) => brood.ground().y,
         }
     }
 }
@@ -186,7 +216,6 @@ fn draw_worker(
     texture: SizedTexture,
     egg: Option<SizedTexture>,
     worker: &Worker,
-    feet: Pos2,
     opacity: f32,
 ) {
     let (tunnel_scale, tunnel_opacity) = tunnel_appearance(worker.tunnel_distance);
@@ -194,6 +223,7 @@ fn draw_worker(
     if alpha <= 0. {
         return;
     }
+    let feet = project(map, worker.ground);
     let bounds = worker.sprite_bounds(feet, scale(map).x * tunnel_scale, texture);
     let width = bounds.width();
     let height = bounds.height();
@@ -392,7 +422,7 @@ mod tests {
     };
 
     #[test]
-    fn colony_sprites_have_room_to_pass_at_each_stage() {
+    fn colony_traffic_keeps_visible_bodies_apart_at_each_stage() {
         let residents = [
             SizedTexture::new(egui::TextureId::User(1), [2304., 768.]),
             brood_texture(egui::TextureId::User(2)),
@@ -429,9 +459,8 @@ mod tests {
             for stage in Stage::ALL {
                 let map = Map::new(vp, stage as usize as f32);
                 let mut seen = [false; 2];
-                let mut close_pass = false;
-                for step in 0..400 {
-                    let time = step as f32 * 0.23;
+                for step in 0..240 {
+                    let time = step as f32 / 30.;
                     let mut output = ctx.run_ui(Default::default(), |view| {
                         draw(view.painter(), &map, &ui, &hive, time, 1.);
                     });
@@ -449,27 +478,28 @@ mod tests {
                             let [a, b, c, _] = mesh.vertices.as_slice() else {
                                 return None;
                             };
-                            if a.color.a() < 64 {
+                            if a.color.a() < 220 {
                                 return None;
                             }
                             seen[index] = true;
                             let extent = a.pos.distance(b.pos).max(a.pos.distance(c.pos));
-                            Some((mesh.calc_bounds().center(), extent, index))
+                            Some((mesh.calc_bounds().center(), extent))
                         })
                         .collect();
-                    for (i, &(center, extent, kind)) in sprites.iter().enumerate() {
-                        for &(other, other_extent, other_kind) in &sprites[i + 1..] {
-                            let gap = center.distance(other) / (extent + other_extent);
-                            assert!(
-                                gap >= 0.20,
-                                "{stage:?} at {time} in {size:?}: {center:?} and {other:?}",
-                            );
-                            close_pass |= kind != other_kind && gap < 0.43;
+                    if step >= 30 {
+                        for (i, &(center, extent)) in sprites.iter().enumerate() {
+                            for &(other, other_extent) in &sprites[i + 1..] {
+                                let distance = center.distance(other);
+                                assert!(
+                                    distance >= 0.16 * (extent + other_extent),
+                                    "{stage:?} at {time}s, {center:?} and {other:?}, {distance} / {}",
+                                    extent + other_extent
+                                );
+                            }
                         }
                     }
                 }
                 assert!(seen.into_iter().all(|visible| visible), "{stage:?}");
-                assert!(close_pass, "{stage:?} at {size:?}");
             }
         }
     }

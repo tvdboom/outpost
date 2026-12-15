@@ -13,11 +13,12 @@ use crate::{
     },
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Spectate,
     Results,
     Retry,
+    Replay,
     MainMenu,
 }
 
@@ -94,37 +95,35 @@ fn results(
                         view.colored_label(MUTED, "Night report unavailable.");
                     }
                     let enabled = elapsed >= DEFEAT_READY;
+                    let can_retry = ui.can_retry_night(battle);
+                    let buttons = [
+                        ("Retry", Action::Retry, can_retry, can_retry),
+                        ("Replay", Action::Replay, true, !can_retry),
+                        ("Spectate", Action::Spectate, true, false),
+                        ("Main menu", Action::MainMenu, true, battle.lan),
+                    ];
+                    let buttons = if battle.lan { &buttons[2..] } else { &buttons };
                     view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
                         view.set_height(button_height);
-                        view.spacing_mut().item_spacing.x = 8.;
-                        let width = ((size.x - 16.) / 3.).min(156.);
-                        let retry = action(
-                            view,
-                            "Retry",
-                            enabled && !battle.lan,
-                            !battle.lan,
-                            width,
-                            button_height,
-                            16.,
-                        );
-                        let spectate =
-                            action(view, "Spectate", enabled, false, width, button_height, 16.);
-                        let home = action(
-                            view,
-                            "Main menu",
-                            enabled,
-                            battle.lan,
-                            width,
-                            button_height,
-                            16.,
-                        );
-                        if retry {
-                            Some(Action::Retry)
-                        } else if spectate {
-                            Some(Action::Spectate)
-                        } else {
-                            home.then_some(Action::MainMenu)
+                        let spacing = if compact { 4. } else { 8. };
+                        view.spacing_mut().item_spacing.x = spacing;
+                        let width = ((size.x + spacing) / buttons.len() as f32 - spacing).min(156.);
+                        let text_size = if compact { 14. } else { 16. };
+                        let mut clicked = None;
+                        for &(label, choice, available, primary) in buttons {
+                            if action(
+                                view,
+                                label,
+                                enabled && available,
+                                primary,
+                                width,
+                                button_height,
+                                text_size,
+                            ) {
+                                clicked = Some(choice);
+                            }
                         }
+                        clicked
                     })
                     .inner
                 })
@@ -333,17 +332,26 @@ fn stat(view: &mut egui::Ui, label: &str, value: String, size: f32) {
 #[cfg(test)]
 #[test]
 fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
-    for (practice, lan) in [(true, false), (false, false), (false, true)] {
+    for (practice, lan, checkpoint) in [
+        (true, false, true),
+        (false, false, true),
+        (false, false, false),
+        (false, true, false),
+    ] {
         let ctx = egui::Context::default();
+        let mut interface = Interface::default();
         let mut battle = if practice {
             Battle::new(true)
         } else {
             Battle::siege(crate::hive::Side::Outpost)
         };
         battle.lan = lan;
-        let frame = |events| {
+        if checkpoint {
+            interface.begin_night(&mut battle);
+        }
+        battle.phase = crate::combat::Phase::Lost;
+        let mut frame = |events| {
             let mut clicked = None;
-            let mut interface = Interface::default();
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -370,12 +378,17 @@ fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
                 _ => None,
             })
         };
+        assert_eq!(label_position("Retry").is_some(), !lan);
+        assert_eq!(label_position("Replay").is_some(), !lan);
         for (label, expected) in [
             ("Main menu", Some(Action::MainMenu)),
             ("Spectate", Some(Action::Spectate)),
-            ("Retry", (!lan).then_some(Action::Retry)),
+            ("Retry", checkpoint.then_some(Action::Retry)),
+            ("Replay", Some(Action::Replay)),
         ] {
-            let pos = label_position(label).unwrap();
+            let Some(pos) = label_position(label) else {
+                continue;
+            };
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 pressed,
@@ -477,11 +490,12 @@ fn siege_defeat_displays_its_final_night_report() {
         assert!(banner.contains_rect(night));
         assert!(night.left() > banner.center().x && night.top() > banner.center().y);
         assert!(title.bottom() < night.top());
-        let [home, spectate, retry] =
-            ["Main menu", "Spectate", "Retry"].map(|name| label(name).unwrap());
+        let [home, spectate, replay, retry] =
+            ["Main menu", "Spectate", "Replay", "Retry"].map(|name| label(name).unwrap());
         let activity = label("Brood activity").unwrap();
         assert!(banner.bottom() < activity.top() && activity.bottom() < home.top());
-        assert!(home.right() < spectate.left() && spectate.right() < retry.left());
+        assert!(home.right() < spectate.left());
+        assert!(spectate.right() < replay.left() && replay.right() < retry.left());
         assert!(label("Night 1").is_none());
         if size.x == 1360. {
             let weapon = label("Weapon damage").unwrap();

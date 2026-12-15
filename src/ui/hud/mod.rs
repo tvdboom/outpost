@@ -1,4 +1,6 @@
 use crate::combat::orders::FortOrder;
+#[cfg(test)]
+use crate::combat::{CAMP_MOUNT_COUNT, WALL_MOUNT_COUNT, WALL_MOUNTS_PER_SIDE};
 use bevy::prelude::{Commands, NextState, Vec2};
 use bevy_egui::egui::{
     self, Align2, Color32, FontId, Id, Pos2, Rect, RichText, Stroke, StrokeKind, emath::TSTransform,
@@ -7,9 +9,8 @@ use bevy_egui::egui::{
 use crate::{
     Screen,
     combat::{
-        AntiAirMode, Battle, CAMP_MOUNT_COUNT, Cadence, CannonRange, EnemySize,
-        FIELD_MOUNTS_PER_SIDE, FiringSetting, Gun, GunSpec, MAX_FLAME_POWER, MAX_GUN_LEVEL, Mount,
-        Phase, Rate, Resupply, Target, WALL_MOUNT_COUNT, WALL_MOUNTS_PER_SIDE, world_to_meters,
+        AntiAirMode, Battle, Cadence, CannonRange, EnemySize, FiringSetting, Gun, GunSpec,
+        MAX_FLAME_POWER, MAX_GUN_LEVEL, Mount, Phase, Rate, Resupply, Target, world_to_meters,
     },
     hive::{Approach, AssaultPhase, Formation, WaveAbility},
     outposts::{
@@ -19,7 +20,7 @@ use crate::{
     },
     ui::{
         audio::set_ui_click,
-        controls::{HUD_BOTTOM, HUD_INSET},
+        controls::{HUD_BOTTOM, HUD_INSET, round_button},
         day,
         interface::{
             ACCENT, BORDER, DefeatView, INK, Interface, MUTED, PANEL, action, scrollbar_cursor,
@@ -123,7 +124,10 @@ pub fn draw(
             }
             defeat::Action::Results => ui.escape(Phase::Lost),
             defeat::Action::Retry => {
-                ui.retry_solo(battle, commands, next);
+                ui.retry_night(battle, commands, next);
+            }
+            defeat::Action::Replay => {
+                ui.replay_solo(battle, commands, next);
             }
             defeat::Action::MainMenu => {
                 ui.leave_match(next);
@@ -263,22 +267,27 @@ fn touch_toolbar(ctx: &egui::Context, ui: &mut Interface) {
         .order(egui::Order::Foreground)
         .fade_in(false)
         .show(ctx, |view| {
-            view.spacing_mut().item_spacing.x = 6.;
+            view.spacing_mut().item_spacing.x = mobile::TOOLBAR_GAP;
             view.horizontal(|view| {
-                if action(view, "Menu", true, false, 60., mobile::TAP_HEIGHT, 15.) {
+                let menu = round_button(view, "Menu", ui.game_menu_open, mobile::TAP_HEIGHT);
+                glyph(view.painter(), menu.rect.center(), Glyph::Menu, ACCENT, 1.);
+                if menu.clicked() {
                     ui.game_menu_open = !ui.game_menu_open;
                     set_ui_click(ctx, ui.game_menu_open);
                     ui.clear_map_inspection();
                 }
-                if action(
-                    view,
-                    "Recenter",
-                    !ui.gameplay_blocked(),
-                    false,
-                    80.,
-                    mobile::TAP_HEIGHT,
-                    15.,
-                ) {
+                let recenter = view.add_enabled_ui(!ui.gameplay_blocked(), |view| {
+                    let button = round_button(view, "Recenter", false, mobile::TAP_HEIGHT);
+                    glyph(
+                        view.painter(),
+                        button.rect.center(),
+                        Glyph::Crosshair,
+                        ACCENT,
+                        1.,
+                    );
+                    button.clicked()
+                });
+                if recenter.inner {
                     ui.recenter_map = true;
                     ui.clear_map_inspection();
                 }
@@ -404,6 +413,12 @@ fn map_labels(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &Interface) {
         );
     };
     engineering::draw_markers(&painter, battle, ui, map_pos);
+    if ui.touch_input
+        && ui.barrier_preview.is_none()
+        && let Some(start) = ui.barrier_start
+    {
+        painter.circle(map_pos(start), 5., PANEL, Stroke::new(1.7, ACCENT));
+    }
     if ui.touch_input && battle.phase == Phase::Day && !ui.editing_traps() && ui.map_scale <= 2.45 {
         for site in Site::ALL {
             draw_site_tag(site);
@@ -1702,25 +1717,25 @@ fn compact_battle_controls(
     toggle_pressed: bool,
 ) {
     let inset = mobile::INSET;
-    let width = (ctx.content_rect().width() - 230.).clamp(64., 88.);
     egui::Area::new(Id::new("battle-toggle"))
         .anchor(Align2::LEFT_BOTTOM, [inset, -inset])
         .fade_in(false)
         .show(ctx, |view| {
-            if action(
+            let button = round_button(
                 view,
-                if ui.battle_controls_open {
-                    "Close"
-                } else {
-                    "Battle"
-                },
-                true,
-                false,
-                width,
+                "Battle controls",
+                ui.battle_controls_open,
                 mobile::TAP_HEIGHT,
-                15.,
-            ) || toggle_pressed
-            {
+            )
+            .on_hover_text(format!("Battle controls ({})", BATTLE_CONTROLS_KEY.name()));
+            glyph(
+                view.painter(),
+                button.rect.center(),
+                Glyph::FiringRate,
+                ACCENT,
+                1.,
+            );
+            if button.clicked() || toggle_pressed {
                 ui.battle_controls_open = !ui.battle_controls_open;
                 set_ui_click(ctx, ui.battle_controls_open);
                 ui.clear_map_inspection();
@@ -2478,25 +2493,6 @@ fn emergency_resupply_buttons_work_while_combat_is_paused() {
             ]
         ));
         assert!(ui.paused);
-    }
-}
-
-fn slot_location(slot: usize, mount: Mount) -> String {
-    if mount.in_camp() {
-        format!("CAMP · EMPLACEMENT {}", slot - WALL_MOUNT_COUNT + 1)
-    } else if mount.in_field() {
-        let field_slot = slot - CAMP_MOUNT_COUNT;
-        format!(
-            "{} FIELD · EMPLACEMENT {}",
-            side_name(field_slot / FIELD_MOUNTS_PER_SIDE),
-            field_slot % FIELD_MOUNTS_PER_SIDE + 1
-        )
-    } else {
-        format!(
-            "{} WALL · MOUNT {}",
-            side_name(slot / WALL_MOUNTS_PER_SIDE),
-            slot % WALL_MOUNTS_PER_SIDE + 1
-        )
     }
 }
 
@@ -3313,10 +3309,9 @@ fn retained_mount_popover(
         return None;
     }
     let scale = day_panel_transform(vp, battle.phase, ui.touch_input).scaling;
-    if mount.gun.is_none() {
-        return within_build_popover(pointer, anchor.center(), panel, scale).then_some(popover);
-    }
-    if ui.hovered == Some(FortTarget::Mount(slot)) {
+    let picking_weapon = mount.gun.is_none();
+    let within_build_bridge = within_build_popover(pointer, anchor.center(), panel, scale);
+    if ui.hovered == Some(FortTarget::Mount(slot)) || (picking_weapon && within_build_bridge) {
         popover.grace_until = None;
         return Some(popover);
     }
@@ -3331,10 +3326,12 @@ fn retained_mount_popover(
     if panel.contains(pointer) {
         return Some(popover);
     }
+    // The picker can extend above its platform when it is pushed up from the viewport edge.
+    let allow_diagonal_path = !picking_weapon || pointer.y < anchor.center().y;
     if time < deadline
         && !ctx.is_pointer_over_egui()
-        && (within_build_popover(pointer, anchor.center(), panel, scale)
-            || within_popover_path(pointer, anchor, panel))
+        && (within_build_bridge
+            || (allow_diagonal_path && within_popover_path(pointer, anchor, panel)))
     {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(deadline - time));
         return Some(popover);
@@ -3460,7 +3457,7 @@ fn touch_mount_panel(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mu
         return;
     }
     let bottom = if battle.phase == Phase::Night {
-        60.
+        mobile::TOOLBAR_BOTTOM + mobile::INSET
     } else {
         mobile::INSET
     };
@@ -3472,28 +3469,12 @@ fn touch_mount_panel(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mu
         .show(ctx, |view| {
             window_frame().inner_margin(9).show(view, |view| {
                 view.set_width((vp.width() - 2. * mobile::INSET).min(TOUCH_POPOVER_WIDTH) - 20.);
-                view.horizontal(|view| {
-                    view.label(
-                        RichText::new(slot_location(slot, mount))
-                            .size(11.)
-                            .color(ACCENT),
-                    );
-                    touch_mount_close(view, ui);
-                });
                 let scroll = egui::ScrollArea::vertical()
-                    .max_height((vp.height() - bottom - 144.).max(95.))
+                    .max_height((vp.height() - bottom - 98.).max(95.))
                     .show(view, |view| mount_contents(view, battle, ui, slot, mount));
                 scrollbar_cursor(view, scroll);
             });
         });
-}
-
-fn touch_mount_close(view: &mut egui::Ui, ui: &mut Interface) {
-    view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-        if icon_button(view, Glyph::Close, "Close", mobile::TAP_HEIGHT) {
-            ui.tapped_mount = None;
-        }
-    });
 }
 
 fn mount_contents(
@@ -3513,7 +3494,7 @@ fn mount_contents(
 fn weapon_details(view: &mut egui::Ui, battle: &mut Battle, ui: &Interface, slot: usize, gun: Gun) {
     view.style_mut().interaction.selectable_labels = false;
     let spec = battle.gun_spec(gun);
-    let header_height = if ui.touch_input {
+    let header_height = if ui.touch_input && battle.phase == Phase::Day {
         mobile::TAP_HEIGHT
     } else {
         SELL_BUTTON_HEIGHT
@@ -4093,15 +4074,16 @@ fn mount_option(
 
 #[cfg(test)]
 #[test]
-fn weapon_picker_stays_open_across_the_gap_to_lower_rows() {
+fn weapon_picker_stays_open_across_the_gap_to_upper_and_lower_rows() {
     let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(920., 660.));
     let slot = 0;
-    for ((anchor_x, toward_panel), scale) in [(220., 1.), (720., -1.)]
+    for (((anchor_x, toward_panel), scale), (anchor_y, toward_rows)) in [(220., 1.), (720., -1.)]
         .into_iter()
         .flat_map(|side| [0.52, 1., 2.45].map(|scale| (side, scale)))
+        .flat_map(|layout| [(600., -1.), (160., 1.)].map(|rows| (layout, rows)))
     {
         let ctx = egui::Context::default();
-        let anchor = Pos2::new(anchor_x, 160.);
+        let anchor = Pos2::new(anchor_x, anchor_y);
         let mut battle = Battle::new(false);
         battle.mounts[slot].gun = None;
         let mut ui = Interface::default();
@@ -4111,11 +4093,12 @@ fn weapon_picker_stays_open_across_the_gap_to_lower_rows() {
                 anchor.x - viewport.center().x,
                 viewport.center().y - anchor.y,
             ) * scale;
-        let mut frame = |pointer, on_mount: bool| {
+        let mut frame = |time, pointer, on_mount: bool| {
             ui.hovered = on_mount.then_some(FortTarget::Mount(slot));
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport),
+                    time: Some(time),
                     events: vec![egui::Event::PointerMoved(pointer)],
                     ..Default::default()
                 },
@@ -4125,27 +4108,32 @@ fn weapon_picker_stays_open_across_the_gap_to_lower_rows() {
             ui.mount_popover.map(|popover| popover.panel)
         };
 
-        frame(anchor, true);
-        let panel = frame(anchor, true).unwrap();
+        frame(0., anchor, true);
+        let panel = frame(0.1, anchor, true).unwrap();
         let edge = panel.clamp(anchor);
         assert_eq!((edge.x - anchor.x).signum(), toward_panel);
         assert!(((edge.x - anchor.x).abs() - 21. / scale - MAP_POPOVER_GAP).abs() < 1.);
         let gap = anchor.lerp(edge, 0.5);
-        let below_mount = gap + egui::vec2(0., 40.);
-        let lower_row = Pos2::new(panel.center().x, anchor.y + 130.);
-        assert!(!panel.contains(below_mount));
-        assert!(panel.contains(lower_row));
-        assert!(frame(below_mount, false).is_some());
-        assert!(frame(lower_row, false).is_some());
+        let diagonal = gap + egui::vec2(0., toward_rows * 40.);
+        let row = Pos2::new(panel.center().x, anchor.y + toward_rows * 130.);
+        assert!(!panel.contains(diagonal));
+        assert!(panel.contains(row));
+        assert!(frame(0.2, diagonal, false).is_some());
+        assert!(frame(0.9, row, false).is_some());
+        assert!(frame(1.3, row, false).is_some());
 
-        for away in [
-            gap - egui::vec2(0., 8.),
-            anchor + egui::vec2(-toward_panel * 40., 40.),
-            gap + egui::vec2(0., 90.),
-        ] {
-            frame(anchor, true);
-            assert!(frame(away, false).is_none());
+        frame(2., anchor, true);
+        assert!(frame(2.1, diagonal, false).is_some());
+        if toward_rows < 0. {
+            assert!(frame(3.2, diagonal, false).is_none());
+        } else {
+            let below_bridge = gap + egui::vec2(0., 90.);
+            assert!(frame(3.2, below_bridge, false).is_none());
         }
+
+        frame(4., anchor, true);
+        let away = anchor + egui::vec2(-toward_panel * 60., toward_rows * 40.);
+        assert!(frame(4.1, away, false).is_none());
     }
 }
 
@@ -5228,10 +5216,6 @@ fn weapon_picker(
     }
 }
 
-fn side_name(side: usize) -> &'static str {
-    ["NORTH", "EAST", "SOUTH", "WEST"][side]
-}
-
 fn row_surface(painter: &egui::Painter, rect: Rect, enabled: bool, hover: bool) {
     let (fill, edge) = if enabled && hover {
         (Color32::from_rgb(62, 54, 38), ACCENT)
@@ -5349,6 +5333,7 @@ fn close_button_highlights_on_press_and_activates_on_release() {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Glyph {
+    Menu,
     Sun,
     Moon,
     Clock,
@@ -5448,6 +5433,11 @@ pub(crate) fn glyph(
     };
     let circle = |x, y, radius| painter.circle_stroke(at(x, y), radius * scale, stroke);
     match icon {
+        Glyph::Menu => {
+            for y in [-5.5, 0., 5.5] {
+                line(&[(-8., y), (8., y)]);
+            }
+        }
         Glyph::Sun => {
             circle(0., 0., 4.);
             for i in 0..8 {

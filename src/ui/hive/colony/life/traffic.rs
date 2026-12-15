@@ -73,14 +73,12 @@ impl PassageTrip {
         } else {
             (stride, 1.)
         };
-        // Lead into turns so travelers don't visibly pivot at each corner.
-        let heading = (path.position(distance + 16.) - path.position(distance - 16.)).normalized()
-            * direction;
         let recess = distance.min(path.length - distance);
-        let lane = heading.rot90() * lane * smoothstep(recess / 40.);
+        let offset = direction * lane * smoothstep(recess / 40.);
+        let (ground, heading) = path.lane(distance, offset, 40.);
         Self {
-            ground: path.position(distance) + lane,
-            heading,
+            ground,
+            heading: heading * direction,
             stride,
             recess,
         }
@@ -114,7 +112,6 @@ pub(super) fn workers(workers: &mut Vec<Worker>, stage: Stage, time: f32) {
             visibility: 1.,
             size: 0.91 + 0.045 * (index % 4) as f32,
             cargo: None,
-            chamber: None,
         });
     }
 }
@@ -147,21 +144,21 @@ impl Brood {
         self.trip.heading
     }
 
-    pub(super) fn draw(
-        &self,
-        painter: &Painter,
-        map: &Map,
-        texture: SizedTexture,
-        offset: Vec2,
-        opacity: f32,
-    ) {
+    pub(super) fn steer(&mut self, offset: Vec2, direction: Option<Vec2>) {
+        self.trip.ground += offset;
+        if let Some(direction) = direction {
+            self.trip.heading = direction;
+        }
+    }
+
+    pub(super) fn draw(&self, painter: &Painter, map: &Map, texture: SizedTexture, opacity: f32) {
         let (center, size, recess_alpha) = self.sprite(map);
         let alpha = recess_alpha * opacity;
         if alpha <= 0. {
             return;
         }
         let unit = scale(map);
-        let ground = project(map, self.ground()) + offset;
+        let ground = project(map, self.ground());
         shadow(
             painter,
             ground,
@@ -172,7 +169,7 @@ impl Brood {
         let step_length = (self.kind().spec().size * 0.64).max(16.);
         let phase = self.trip.stride / step_length;
         let frame = (phase.fract() * COLONY_BROOD_FRAMES as f32) as u32;
-        let heading = self.trip.heading / vec2(1., COLONY_BROOD_FLOOR_TILT);
+        let heading = self.heading() / vec2(1., COLONY_BROOD_FLOOR_TILT);
         let turn = heading.angle() / TAU * COLONY_BROOD_FACINGS as f32;
         let facing = (turn.round() as i32).rem_euclid(COLONY_BROOD_FACINGS as i32) as u32;
         let (x, y) = colony_brood_cel(self.row as u32, facing, frame);
@@ -183,7 +180,7 @@ impl Brood {
         );
         painter.image(
             texture.id,
-            Rect::from_center_size(center + offset, cell * (size / cell.x) * unit),
+            Rect::from_center_size(center, cell * (size / cell.x) * unit),
             uv,
             Color32::from_rgb(240, 224, 207).gamma_multiply(alpha),
         );
