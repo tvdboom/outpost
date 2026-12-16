@@ -13,6 +13,7 @@ use crate::{
     },
     hive::{Evolution, ScavengeRoute, Side, WorkerRole, animation::BroodMotion},
     outposts::{expeditions::Route, fort::Site, research::Research},
+    utils::paths::image_path,
 };
 
 pub(super) const LOADING_COVERS: [[&str; 6]; Side::ALL.len()] = [
@@ -36,13 +37,19 @@ pub(super) const LOADING_COVERS: [[&str; 6]; Side::ALL.len()] = [
 
 pub(crate) const BROOD_PORTRAIT_COLUMNS: usize = 4;
 
-// Compact ground brood that fit alongside workers on the colony paths.
-pub(crate) const COLONY_BROOD_KINDS: [Kind; 5] = [
+// Ground brood in colony-brood-walk atlas order.
+pub(crate) const COLONY_BROOD_KINDS: [Kind; 11] = [
     Kind::WoodAnt,
     Kind::SandSpider,
     Kind::DustMite,
     Kind::NeedleThrips,
     Kind::MossWeevil,
+    Kind::StagBeetle,
+    Kind::VenomTick,
+    Kind::SpringCricket,
+    Kind::RootGrub,
+    Kind::RedScorpion,
+    Kind::BroodSpider,
 ];
 
 pub(crate) const HIVE_COLONY_ART: [&str; 4] = [
@@ -68,8 +75,8 @@ pub struct Covers {
     pub hive_egg: Handle<Image>,
     pub hive_worker: Handle<Image>,
     pub hive_brood: Handle<Image>,
-    pub defeat: Handle<Image>,
-    pub defeat_wordmark: Handle<Image>,
+    pub result_art: [Handle<Image>; Side::ALL.len()],
+    pub result_wordmarks: [Handle<Image>; Side::ALL.len()],
     pub menu_music: Handle<AudioSource>,
     pub night_music: Handle<AudioSource>,
     pub menu_click: Handle<AudioSource>,
@@ -81,24 +88,27 @@ impl FromWorld for Covers {
     fn from_world(world: &mut World) -> Self {
         let server = world.resource::<AssetServer>();
         Self {
-            menu: server.load("art/menu.jpg"),
-            menu_wordmark: server.load("art/menu-wordmark.png"),
+            menu: server.load(image_path("art/menu.jpg")),
+            menu_wordmark: server.load(image_path("art/menu-wordmark.png")),
             sides: ["outpost-splash", "hive-splash"]
-                .map(|name| server.load(format!("art/hive/{name}.jpg"))),
-            chambers: HIVE_COLONY_ART.map(|name| server.load(format!("art/hive/{name}.jpg"))),
-            hive_cave_sides: server.load("art/hive/colony-cave-sides.jpg"),
-            hive_fermentation: server.load("art/hive/colony-fermentation-floor.jpg"),
-            hive_queen: server.load("art/hive/colony-queen.png"),
-            hive_egg: server.load("art/hive/colony-egg.png"),
-            hive_worker: server.load("art/hive/colony-wood-ant-walk.png"),
+                .map(|name| server.load(image_path(format!("art/hive/{name}.jpg")))),
+            chambers: HIVE_COLONY_ART
+                .map(|name| server.load(image_path(format!("art/hive/{name}.jpg")))),
+            hive_cave_sides: server.load(image_path("art/hive/colony-cave-sides.jpg")),
+            hive_fermentation: server.load(image_path("art/hive/colony-fermentation-floor.jpg")),
+            hive_queen: server.load(image_path("art/hive/colony-queen.png")),
+            hive_egg: server.load(image_path("art/hive/colony-egg.png")),
+            hive_worker: server.load(image_path("art/hive/colony-wood-ant-walk.png")),
             hive_brood: server
                 .load_builder()
                 .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
                     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
-                .load("art/hive/colony-brood-walk.png"),
-            defeat: server.load("art/outpost-defeat.jpg"),
-            defeat_wordmark: server.load("art/defeat-wordmark.png"),
+                .load(image_path("art/hive/colony-brood-walk.png")),
+            result_art: ["art/outpost-defeat.jpg", "art/hive-victory.jpg"]
+                .map(|path| server.load(image_path(path))),
+            result_wordmarks: ["art/defeat-wordmark.png", "art/victory-wordmark.png"]
+                .map(|path| server.load(image_path(path))),
             menu_music: server.load("audio/menu-music.ogg"),
             night_music: server.load("audio/night-music.ogg"),
             menu_click: server.load("audio/menu-click.ogg"),
@@ -208,6 +218,12 @@ fn premultiply_sprite(data: &[u8]) -> Vec<u8> {
     pixels
         .iter()
         .flat_map(|pixel| {
+            // Most colony atlas pixels are either transparent padding or fully opaque.
+            match pixel[3] {
+                0 => return [0; 4],
+                255 => return *pixel,
+                _ => {}
+            }
             let alpha = f32::from(pixel[3]) / 255.;
             let [r, g, b] =
                 [pixel[0], pixel[1], pixel[2]].map(|channel| linear[usize::from(channel)] * alpha);
@@ -395,13 +411,15 @@ pub struct Art {
     pub flashes: Handle<Image>,
     pub explosions: [Handle<Image>; 2],
     pub shock_burst: Handle<Image>,
-    /// One cel per enemy kind, in atlas order.
     pub guard: Handle<Image>,
+    pub knife_infantry: Handle<Image>,
     pub shelter_roles: Handle<Image>,
     pub infantry_portraits: Handle<Image>,
+    pub knife_portraits: Handle<Image>,
     pub bazooka_guard: Handle<Image>,
     pub rifle_marine: Handle<Image>,
     pub bazooka_marine: Handle<Image>,
+    /// One cel per enemy kind, in atlas order.
     pub brood: Handle<Image>,
     pub(crate) brood_motions: [Handle<Image>; BroodMotion::ALL.len()],
     pub(crate) bastion_plates: Handle<Image>,
@@ -415,7 +433,7 @@ pub struct Art {
     pub dawn_cue: Handle<AudioSource>,
     pub door_open: Handle<AudioSource>,
     pub door_close: Handle<AudioSource>,
-    pub expedition_dispatch: Handle<AudioSource>,
+    pub mission_dispatch: [Handle<AudioSource>; Side::ALL.len()],
     pub expedition_jeep: Handle<AudioSource>,
     pub expedition_foot: Handle<AudioSource>,
     pub expedition_return: Handle<AudioSource>,
@@ -519,7 +537,7 @@ impl ConstructionSounds {
 }
 
 impl Art {
-    pub fn load(server: &AssetServer, hive_enabled: bool) -> Self {
+    pub fn load(server: &AssetServer, hive_ui: bool) -> Self {
         let mut tracked = Vec::new();
         let mut audio = |path: &str| {
             let handle = server.load::<AudioSource>(path.to_owned());
@@ -545,7 +563,11 @@ impl Art {
         let dawn_cue = audio("audio/dawn-cue.ogg");
         let door_open = audio("audio/door-open.ogg");
         let door_close = audio("audio/door-close.ogg");
-        let expedition_dispatch = audio("audio/expedition-dispatch.ogg");
+        let mission_dispatch = [
+            "audio/expedition-dispatch.ogg",
+            "audio/scavenger-dispatch.ogg",
+        ]
+        .map(&mut audio);
         let expedition_jeep = audio("audio/expedition-jeep.ogg");
         let expedition_foot = audio("audio/expedition-foot.ogg");
         let expedition_return = audio("audio/expedition-return.ogg");
@@ -587,7 +609,7 @@ impl Art {
                             });
                         }
                     })
-                    .load::<Image>(path.clone())
+                    .load::<Image>(image_path(&path))
             };
             tracked.push((handle.clone().untyped(), path));
             handle
@@ -629,8 +651,8 @@ impl Art {
         let evolution_path =
             |project: Evolution| format!("art/hive/evolution/{}.jpg", project.spec().image);
         let evolution_illustrations =
-            hive_enabled.then(|| Evolution::ALL.map(|project| img(evolution_path(project))));
-        let hive_worker_portraits = hive_enabled.then(|| {
+            hive_ui.then(|| Evolution::ALL.map(|project| img(evolution_path(project))));
+        let hive_worker_portraits = hive_ui.then(|| {
             [
                 "art/hive/workers/forage-biomass.jpg".into(),
                 "art/hive/workers/forage-resin.jpg".into(),
@@ -640,7 +662,7 @@ impl Art {
             ]
             .map(&mut img)
         });
-        let scavenger_illustrations = hive_enabled.then(|| {
+        let scavenger_illustrations = hive_ui.then(|| {
             ScavengeRoute::ALL.map(|route| {
                 let path = match route {
                     ScavengeRoute::RootHollows => "art/hive/scavenging/nearby.jpg",
@@ -748,8 +770,10 @@ impl Art {
             ],
             shock_burst: image!("weapons/explosion3.png"),
             guard: image!("art/soldier-patrol.png"),
+            knife_infantry: image!("art/infantry-knife.png"),
             shelter_roles: image!("art/shelter-roles.jpg"),
             infantry_portraits: image!("art/infantry-portraits.jpg"),
+            knife_portraits: image!("art/knife-portraits.jpg"),
             bazooka_guard: image!("art/guard-bazooka.png"),
             rifle_marine: image!("art/marine-rifle.png"),
             bazooka_marine: image!("art/marine-bazooka.png"),
@@ -767,7 +791,7 @@ impl Art {
             dawn_cue,
             door_open,
             door_close,
-            expedition_dispatch,
+            mission_dispatch,
             expedition_jeep,
             expedition_foot,
             expedition_return,
@@ -786,21 +810,18 @@ impl Art {
         }));
     }
 
-    pub fn progress(&self, server: &AssetServer) -> (f32, Option<String>) {
+    pub(super) fn progress(&self, server: &AssetServer) -> (usize, usize, Option<String>) {
         let mut loaded = 0;
         for (asset, path) in &self.tracked {
             match server.load_state(asset.id()) {
                 LoadState::Loaded => loaded += 1,
                 LoadState::Failed(error) => {
-                    return (
-                        loaded as f32 / self.tracked.len() as f32,
-                        Some(format!("{path}: {error}")),
-                    );
+                    return (loaded, self.tracked.len(), Some(format!("{path}: {error}")));
                 }
                 _ => {}
             }
         }
-        (loaded as f32 / self.tracked.len() as f32, None)
+        (loaded, self.tracked.len(), None)
     }
 }
 
@@ -808,54 +829,63 @@ impl Art {
 mod tests {
     use super::*;
     use crate::{Screen, combat::Battle, ui::interface};
-    use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce};
+    use bevy::{asset::AssetPlugin, ecs::system::RunSystemOnce, state::app::StatesPlugin};
     use bevy_egui::EguiUserTextures;
-    use std::time::Duration;
 
     #[test]
-    fn battlefield_loading_waits_for_the_minimum_and_the_last_asset() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Image>()
-            .init_asset::<AudioSource>()
-            .init_resource::<Covers>()
-            .init_resource::<interface::Interface>()
-            .init_resource::<NextState<Screen>>()
-            .insert_resource(Battle::siege(Side::Outpost));
-        let world = app.world_mut();
-        for ready_at in [0, 2000] {
-            world.resource_mut::<NextState<Screen>>().reset();
-            world.run_system_once(interface::load_field).unwrap();
-            let image = world.resource::<AssetServer>().add(Image::default());
-            world.resource_mut::<Art>().tracked = vec![(image.untyped(), "battlefield".into())];
-            let mut previous = 0;
-            for elapsed in [0, 1499, 1500, 2000] {
-                world
-                    .resource_mut::<Time<Real>>()
-                    .update_with_duration(Duration::from_millis(elapsed - previous));
-                if elapsed == ready_at {
-                    world.run_schedule(PreUpdate);
-                }
-                world.run_system_once(interface::update_loading).unwrap();
-                let ready = elapsed >= 1500 && elapsed >= ready_at;
-                assert_eq!(
-                    matches!(
-                        world.resource::<NextState<Screen>>(),
-                        NextState::Pending(Screen::Playing)
-                    ),
-                    ready
-                );
-                assert_eq!(
-                    world
-                        .resource::<interface::Interface>()
-                        .loading_reveal_active(),
-                    ready
-                );
-                if ready {
-                    break;
-                }
-                previous = elapsed;
+    fn battlefield_loading_enters_play_on_the_first_ready_frame() {
+        for cached in [false, true] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+                .init_asset::<Image>()
+                .init_asset::<AudioSource>()
+                .init_resource::<Covers>()
+                .init_resource::<EguiUserTextures>()
+                .init_resource::<interface::Interface>()
+                .init_state::<Screen>()
+                .add_plugins(interface::loading)
+                .insert_resource(Battle::siege(Side::Outpost));
+
+            // Control when the last asset becomes available without advancing the clock.
+            let world = app.world_mut();
+            world.run_schedule(StateTransition);
+            let first = world.resource::<AssetServer>().add(Image::default());
+            world.run_schedule(PreUpdate);
+            let last = world.resource::<AssetServer>().add(Image::default());
+            if cached {
+                world.run_schedule(PreUpdate);
             }
+            app.add_systems(
+                StateTransition,
+                (move |mut art: ResMut<Art>| {
+                    assert!(art.scavenger_illustrations.is_none());
+                    assert!(art.evolution_illustrations.is_none());
+                    assert!(art.hive_worker_portraits.is_none());
+                    art.tracked = vec![
+                        (first.clone().untyped(), "first".into()),
+                        (last.clone().untyped(), "last".into()),
+                    ];
+                })
+                .after(interface::load_field)
+                .before(interface::update_loading),
+            );
+
+            let world = app.world_mut();
+            world
+                .resource_mut::<NextState<Screen>>()
+                .set(Screen::Loading);
+            world.run_schedule(StateTransition);
+            if !cached {
+                assert_eq!(*world.resource::<State<Screen>>().get(), Screen::Loading);
+                assert_eq!(
+                    world.resource::<interface::Interface>().loading_progress,
+                    0.5
+                );
+                world.run_schedule(PreUpdate);
+                world.run_schedule(StateTransition);
+            }
+            assert_eq!(*world.resource::<State<Screen>>().get(), Screen::Playing);
+            assert!(!world.resource::<interface::Interface>().gameplay_blocked());
         }
     }
 
@@ -875,6 +905,9 @@ mod tests {
 
         let covers = world.resource::<Covers>();
         let art = world.resource::<Art>();
+        assert!(art.scavenger_illustrations.is_some());
+        assert!(art.evolution_illustrations.is_some());
+        assert!(art.hive_worker_portraits.is_some());
         let worker = covers.hive_worker.id();
         let colony_images: Vec<_> = covers.colony_images().map(Handle::id).collect();
         for id in &colony_images {
@@ -909,9 +942,6 @@ mod tests {
         world
             .run_system_once(interface::prepare_hive_colony)
             .unwrap();
-        world
-            .resource_mut::<Time<Real>>()
-            .advance_by(Duration::from_secs(2));
         world.run_system_once(interface::update_loading).unwrap();
         assert!(matches!(
             world.resource::<NextState<Screen>>(),
@@ -921,6 +951,7 @@ mod tests {
         assert!(ui.hive_queen.is_some());
         assert!(ui.hive_brood.is_some());
         assert!(ui.hive_worker.is_none());
+        assert!(ui.loading_progress < 1.);
 
         world
             .resource_mut::<Assets<Image>>()
@@ -929,9 +960,6 @@ mod tests {
         world
             .run_system_once(interface::prepare_hive_colony)
             .unwrap();
-        world
-            .resource_mut::<Time<Real>>()
-            .advance_by(Duration::from_millis(16));
         world.run_system_once(interface::update_loading).unwrap();
         assert!(matches!(
             world.resource::<NextState<Screen>>(),

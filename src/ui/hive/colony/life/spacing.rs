@@ -1,13 +1,50 @@
 use bevy::math::Vec2 as WorldVec;
 use bevy_egui::egui::{Context, Id, Vec2, load::SizedTexture, vec2};
 
-use super::{Map, Motion, Resident, ResidentId, Stage, project, scale, tunnel_appearance};
-use crate::utils::avoidance::{Crowd, Walker};
+use super::{
+    Map, Motion, Resident, ResidentId, Stage, TUNNEL_SHRINK, project, scale, smoothstep,
+    tunnel_appearance,
+};
+use crate::{
+    ui::hive::colony::paths::rear_shelf,
+    utils::avoidance::{Crowd, Walker},
+};
 
 #[derive(Clone, Default)]
 struct Traffic {
     layout: Option<(Stage, Vec2)>,
     crowd: Crowd<ResidentId>,
+}
+
+struct Body {
+    anchor: WorldVec,
+    center: WorldVec,
+    radius: f32,
+    heading: Vec2,
+    tunnel_distance: f32,
+    mobility: f32,
+}
+
+// Steering anticipates passes on the open floor. After narrowing the lanes
+// at a ledge or entrance, resolve any remaining body contact locally.
+fn separate(bodies: &mut [Body]) -> bool {
+    let mut moved = false;
+    for i in 0..bodies.len() {
+        let (before, rest) = bodies.split_at_mut(i);
+        let a = &mut rest[0];
+        for b in before {
+            let delta = a.center - b.center;
+            let gap = a.radius + b.radius;
+            if a.radius > 0. && b.radius > 0. && delta.length_squared() < gap * gap {
+                let push = (delta.normalize_or(WorldVec::Y) * gap - delta)
+                    / (a.mobility + b.mobility).max(1.);
+                a.center += push * a.mobility;
+                b.center -= push * b.mobility;
+                moved |= push.length_squared() > 0.1 * 0.1;
+            }
+        }
+    }
+    moved
 }
 
 pub(super) fn arrange(
@@ -24,10 +61,31 @@ pub(super) fn arrange(
     if unit.x <= 0. || unit.y <= 0. {
         return;
     }
+    let to_map = |v: WorldVec| vec2(v.x, -v.y * unit.x / unit.y);
+    let to_world = |v: Vec2| WorldVec::new(v.x, -v.y * unit.y / unit.x);
+    // Keep bodies outside the whole clutch, including the slot about to be
+    // filled. The courier reaches in with its mandibles from the near edge.
+    let nest = stage.floor().nest;
+    let clear_nest = |center: WorldVec| {
+        let delta = to_map(center) - nest.to_vec2();
+        let nearest = vec2(delta.x.clamp(-23., 23.), 0.);
+        let outward = delta - nearest;
+        if outward.length_sq() >= 34. * 34. {
+            center
+        } else {
+            let normal = if outward == Vec2::ZERO {
+                Vec2::Y
+            } else {
+                outward.normalized()
+            };
+            to_world(nest.to_vec2() + nearest + normal * 34.)
+        }
+    };
     let mut walkers = Vec::with_capacity(residents.len());
+    let mut bodies = Vec::with_capacity(residents.len());
     for (id, resident) in residents.iter() {
-        let (center, radius) = match resident {
-            Resident::Worker(worker) | Resident::Attendant(worker, _) => {
+        let (center, radius, heading, tunnel_distance) = match resident {
+            Resident::Worker(worker) => {
                 let texture = texture.expect("workers are added only when their texture is loaded");
                 let (size, _) = tunnel_appearance(worker.tunnel_distance);
                 let bounds =
@@ -35,19 +93,32 @@ pub(super) fn arrange(
                 (
                     bounds.center(),
                     bounds.width() * 0.25 * worker.visibility / size.sqrt(),
+                    worker.heading,
+                    worker.tunnel_distance,
                 )
             }
             Resident::Brood(brood) => {
-                let (center, size, _) = brood.sprite(map);
-                (center, size * unit.x * 0.23)
+                let (center, radius) = brood.footprint(map);
+                (center, radius, brood.heading(), brood.tunnel_distance())
             }
         };
         let relative = (center - map.rect.min) / unit.x;
-        walkers.push(Walker::new(
-            *id,
-            WorldVec::new(relative.x, -relative.y),
-            radius / unit.x,
-        ));
+        let anchor = WorldVec::new(relative.x, -relative.y);
+        let radius = radius / unit.x;
+        walkers.push(Walker::new(*id, anchor, radius));
+        // Other ants yield to the one holding a leaf against the queen's jaws.
+        let mobility = match resident {
+            Resident::Worker(worker) if let Motion::Feed(reach) = worker.motion => 1. - reach,
+            _ => 1.,
+        };
+        bodies.push(Body {
+            anchor,
+            center: anchor,
+            radius: radius * 0.74,
+            heading,
+            tunnel_distance,
+            mobility,
+        });
     }
     ctx.data_mut(|data| {
         let traffic = data.get_temp_mut_or_default::<Traffic>(Id::new("hive-traffic"));
@@ -55,20 +126,44 @@ pub(super) fn arrange(
         if traffic.layout.replace(layout) != Some(layout) {
             traffic.crowd = Crowd::default();
         }
-        traffic
-            .crowd
-            .advance(time, &mut walkers, |_, offset| offset);
+        traffic.crowd.advance(time, &mut walkers, |center, offset| {
+            clear_nest(center + offset) - center
+        });
     });
-    for ((id, resident), walker) in residents.iter_mut().zip(walkers) {
-        let to_map = |v: WorldVec| vec2(v.x, -v.y * unit.x / unit.y);
-        let offset = to_map(walker.offset());
-        let direction = walker.direction().map(|v| to_map(v).normalized());
+    for (walker, body) in walkers.iter().zip(&mut bodies) {
+        // Allow passing sideways, but shed any delay before the fade so the
+        // feet keep advancing with the change in scale.
+        let mut offset = to_map(walker.offset());
+        let freedom = smoothstep(body.tunnel_distance / TUNNEL_SHRINK - 0.5);
+        offset -= body.heading * offset.dot(body.heading) * (1. - freedom);
+        let shelf = rear_shelf(to_map(body.anchor).to_pos2());
+        offset.y += (offset.y.clamp(-7., 7.) - offset.y) * shelf;
+        let opacity = tunnel_appearance(body.tunnel_distance).1;
+        body.radius *= opacity;
+        body.center = clear_nest(body.anchor + to_world(offset) * opacity * body.mobility);
+    }
+    // At a crowded feeding spot several neighbors may need to give way.
+    // Stop once the remaining adjustments are subpixel.
+    for _ in 0..6 {
+        if !separate(&mut bodies) {
+            break;
+        }
+    }
+    for (((id, resident), walker), body) in residents.iter_mut().zip(walkers).zip(bodies) {
+        let offset = to_map(clear_nest(body.center) - body.anchor);
+        let direction = walker
+            .direction()
+            .filter(|_| body.tunnel_distance > TUNNEL_SHRINK)
+            .map(|v| to_map(v).normalized());
         match resident {
-            Resident::Worker(worker) | Resident::Attendant(worker, _) => {
+            Resident::Worker(worker) => {
                 worker.ground += offset;
                 if matches!(
                     id,
-                    ResidentId::Traveler(_) | ResidentId::Newborn(_) | ResidentId::Courier(_)
+                    ResidentId::Traveler(_)
+                        | ResidentId::Newborn(_)
+                        | ResidentId::Courier(_)
+                        | ResidentId::Forager(_)
                 ) && matches!(worker.motion, Motion::Walk(_))
                     && let Some(direction) = direction
                     && direction.dot(worker.heading) > 0.5

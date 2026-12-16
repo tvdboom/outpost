@@ -1,4 +1,4 @@
-use bevy_egui::egui::Color32;
+use bevy_egui::egui::{self, Color32};
 
 use crate::ui::interface::{BORDER, MUTED};
 
@@ -19,6 +19,32 @@ pub(crate) struct BlockedStyle {
 }
 
 impl PurchaseBlocker {
+    pub const TEXT_SIZE: f32 = 12.;
+
+    pub fn technology_shortage((supply, amount): (&str, u32), (points, cost): (&str, u32)) -> Self {
+        let missing = match (amount, cost) {
+            (0, _) => points,
+            (_, 0) => supply,
+            _ => "resources",
+        };
+        Self::Resources(format!("Not enough {missing}"))
+    }
+
+    pub fn show_below(&self, view: &mut egui::Ui, image_bottom: f32) {
+        let warning = egui::RichText::new(self.reason())
+            .size(Self::TEXT_SIZE)
+            .color(self.style().text);
+        let warning = egui::WidgetText::from(warning).into_galley(
+            view,
+            Some(egui::TextWrapMode::Wrap),
+            view.available_width(),
+            egui::FontSelection::Default,
+        );
+        let space = image_bottom - view.next_widget_position().y - warning.size().y;
+        view.add_space(space.max(0.));
+        view.label(warning);
+    }
+
     pub fn reason(&self) -> &str {
         match self {
             Self::NotNeeded(reason) | Self::Limit(reason) | Self::Unavailable(reason) => reason,

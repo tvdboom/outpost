@@ -1,6 +1,8 @@
 use crate::combat::orders::FortOrder;
 #[cfg(test)]
 use crate::combat::{CAMP_MOUNT_COUNT, WALL_MOUNT_COUNT, WALL_MOUNTS_PER_SIDE};
+#[cfg(test)]
+use crate::outposts::research::Research;
 use bevy::prelude::{Commands, NextState, Vec2};
 use bevy_egui::egui::{
     self, Align2, Color32, FontId, Id, Pos2, Rect, RichText, Stroke, StrokeKind, emath::TSTransform,
@@ -12,18 +14,17 @@ use crate::{
         AntiAirMode, Battle, Cadence, CannonRange, EnemySize, FiringSetting, Gun, GunSpec,
         MAX_FLAME_POWER, MAX_GUN_LEVEL, Mount, Phase, Rate, Resupply, Target, world_to_meters,
     },
-    hive::{Approach, AssaultPhase, Formation, WaveAbility},
+    hive::{Approach, AssaultPhase, Formation, Tactic},
     outposts::{
         expeditions::ExpeditionMovement,
         fort::{FortTarget, Site},
-        research::Research,
     },
     ui::{
         audio::set_ui_click,
         controls::{HUD_BOTTOM, HUD_INSET, round_button},
         day,
         interface::{
-            ACCENT, BORDER, DefeatView, INK, Interface, MUTED, PANEL, action, scrollbar_cursor,
+            ACCENT, BORDER, INK, Interface, MUTED, MatchEnd, PANEL, action, scrollbar_cursor,
             window_frame,
         },
         mobile,
@@ -33,7 +34,6 @@ use crate::{
 
 mod antenna;
 mod battle_panel;
-mod defeat;
 mod defenses;
 mod enemy;
 mod engineering;
@@ -43,6 +43,7 @@ pub(crate) mod purchase;
 mod repair;
 pub(crate) mod report;
 pub(crate) mod research;
+mod results;
 mod searchlight;
 pub(crate) mod status;
 pub(crate) mod trap_trigger;
@@ -111,25 +112,22 @@ pub fn draw(
     commands: &mut Commands,
 ) {
     if battle.phase == Phase::Lost {
-        if ui.spectating() {
-            status::draw(ctx, vp, battle, ui);
-        }
-        let Some(action) = defeat::draw(ctx, battle, ui) else {
+        let Some(action) = results::draw(ctx, battle, ui) else {
             return;
         };
         match action {
-            defeat::Action::Spectate => {
-                ui.defeat = Some(DefeatView::Spectating);
+            results::Action::Spectate => {
+                ui.match_end = Some(MatchEnd::Spectating);
                 set_ui_click(ctx, false);
             }
-            defeat::Action::Results => ui.escape(Phase::Lost),
-            defeat::Action::Retry => {
+            results::Action::Results => ui.escape(Phase::Lost),
+            results::Action::Retry => {
                 ui.retry_night(battle, commands, next);
             }
-            defeat::Action::Replay => {
+            results::Action::Replay => {
                 ui.replay_solo(battle, commands, next);
             }
-            defeat::Action::MainMenu => {
+            results::Action::MainMenu => {
                 ui.leave_match(next);
             }
         }
@@ -157,7 +155,7 @@ pub fn draw(
     }
     let mut overview = None;
     if active {
-        let toast_bottom = expedition::return_toasts(ctx, vp, ui);
+        let mut toast_bottom = None;
         if !overview_open {
             map_labels(ctx, vp, battle, ui);
         }
@@ -173,15 +171,19 @@ pub fn draw(
             if !ui.editing_traps() {
                 fort_popovers(ctx, vp, battle, ui);
             }
-            if ui.expedition_toasts.is_empty()
-                && let Some(animation) = ui.expedition_animations.front()
+            if let Some(animation) = ui.expedition_animations.front()
                 && let ExpeditionMovement::Departure { route, jeep } = animation.movement
                 && let Some(departure) = &battle.expeditions.routes[route as usize]
                 && (jeep || animation.elapsed < expedition::FOOT_DEPARTURE_CALLOUT_SECS)
             {
-                expedition::callout(ctx, route, departure.return_window(route, battle.night));
+                toast_bottom = Some(expedition::callout(
+                    ctx,
+                    route.spec().name,
+                    departure.return_window(route, battle.night),
+                ));
             }
         }
+        let toast_bottom = toast_bottom.or_else(|| expedition::return_toasts(ctx, vp, ui));
         if battle.phase == Phase::Day
             && (!compact
                 || (!inspector_open
@@ -218,6 +220,7 @@ pub fn draw(
     {
         draw_enemy_details(ctx, battle, ui);
     }
+    ui.commit_closed_shelter(battle);
     ui.faction_game_menu(ctx, vp, battle, next);
 }
 
@@ -626,7 +629,9 @@ fn shelter_readouts_and_portraits_fit_on_desktop_and_mobile() {
         format!("+{}", income.research),
         battle.day_patrol_size().to_string(),
         battle.watchtower_crew().to_string(),
-        battle.bazooka_count().to_string(),
+        battle
+            .bazooka_count(battle.assigned(Job::Soldiers))
+            .to_string(),
     ];
     let mut ui = Interface::default();
     ui.shelter_role_texture = Some(portraits_texture.id());
@@ -712,8 +717,8 @@ fn shelter_readouts_and_portraits_fit_on_desktop_and_mobile() {
 
 #[cfg(test)]
 #[test]
-fn shelter_assignment_buttons_step_by_one_or_five() {
-    use crate::combat::Job;
+fn shelter_buttons_preview_steps_of_one_or_five_and_deploy_only_on_close() {
+    use crate::combat::{Job, Sound};
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     for size in [[1360., 850.], [390., 844.]] {
@@ -721,24 +726,33 @@ fn shelter_assignment_buttons_step_by_one_or_five() {
         let viewport = Rect::from_min_size(Pos2::ZERO, size.into());
         let mut battle = Battle::new(true);
         battle.population = 20;
+        for _ in 0..220 {
+            battle.tick(0.05);
+        }
+        battle.sounds.clear();
+        let patrol = battle.guards.len();
         let armorers = battle.assigned(Job::Armory);
-        let limit = battle.job_limit(Job::Armory);
+        let limit = battle.workforce().job_limit(&battle, Job::Armory);
         let mut ui = Interface::default();
-        let mut draw = |events| {
+        ui.selected = Some(FortTarget::Site(Site::Shelter));
+        let mut next = NextState::default();
+        let mut world = bevy::prelude::World::new();
+        let mut commands = world.commands();
+        let mut frame = |battle: &mut Battle, ui: &mut Interface, events| {
             let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(viewport),
                     events,
                     ..Default::default()
                 },
-                |root| inspector(root.ctx(), viewport, &mut battle, &mut ui, Site::Shelter),
+                |root| draw(root.ctx(), viewport, battle, ui, &mut next, &mut commands),
             );
             output.textures_delta.clear();
-            (output.shapes, battle.assigned(Job::Armory))
+            output.shapes
         };
 
-        draw(vec![]);
-        let (shapes, _) = draw(vec![]);
+        frame(&mut battle, &mut ui, vec![]);
+        let shapes = frame(&mut battle, &mut ui, vec![]);
         let button = |label| {
             shapes
                 .iter()
@@ -751,6 +765,24 @@ fn shelter_assignment_buttons_step_by_one_or_five() {
                 .unwrap()
         };
         let (plus, minus) = (button("+"), button("−"));
+        let mut click = |battle: &mut Battle, ui: &mut Interface, pos, modifiers| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            frame(
+                battle,
+                ui,
+                vec![
+                    Event::ModifiersChanged(modifiers),
+                    Event::PointerMoved(pos),
+                    button(true),
+                ],
+            );
+            frame(battle, ui, vec![button(false)]);
+        };
         for (pos, modifiers, expected) in [
             (plus, Modifiers::NONE, armorers + 1),
             (minus, Modifiers::NONE, armorers),
@@ -760,19 +792,43 @@ fn shelter_assignment_buttons_step_by_one_or_five() {
             (minus, Modifiers::SHIFT, limit - 10),
             (minus, Modifiers::SHIFT, 0),
         ] {
-            let click = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers,
-            };
-            draw(vec![
-                Event::ModifiersChanged(modifiers),
-                Event::PointerMoved(pos),
-                click(true),
-            ]);
-            assert_eq!(draw(vec![click(false)]).1, expected, "{size:?}");
+            click(&mut battle, &mut ui, pos, modifiers);
+            let draft = ui.shelter_workforce(&battle);
+            assert_eq!(draft.assigned(&battle, Job::Armory), expected, "{size:?}");
+            assert_eq!(battle.assigned(Job::Armory), armorers);
+            for _ in 0..120 {
+                battle.tick(0.05);
+                assert_eq!(battle.guards.len(), patrol);
+                assert_eq!(battle.armory_door_opening(), 0.);
+            }
         }
+        assert!(
+            !battle
+                .sounds
+                .iter()
+                .any(|sound| matches!(sound, Sound::Door { .. }))
+        );
+        let panel = ctx.memory(|memory| {
+            memory
+                .area_rect(Id::new(("fort-inspector", Site::Shelter)))
+                .unwrap()
+        });
+        let close = panel.right_top() + egui::vec2(-32., 32.);
+        click(&mut battle, &mut ui, close, Modifiers::NONE);
+        assert_eq!(ui.selected, None);
+        assert_eq!(battle.assigned(Job::Armory), 0);
+        for _ in 0..220 {
+            battle.tick(0.05);
+        }
+        assert_eq!(battle.guards.len(), patrol + armorers as usize);
+        assert_eq!(battle.armory_door_opening(), 0.);
+        assert!(matches!(
+            battle.sounds.as_slice(),
+            [
+                Sound::Door { opening: true },
+                Sound::Door { opening: false }
+            ]
+        ));
     }
 }
 
@@ -891,6 +947,38 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     .min_by(|a, b| a.area().total_cmp(&b.area()))
                     .unwrap()
             };
+            let check_warning = |shapes: &[egui::epaint::ClippedShape],
+                                 title: &str,
+                                 label: &str| {
+                let card = card_rect(shapes, title);
+                let warning = shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text)
+                            if text.galley.text() == label && card.contains(text.pos) =>
+                        {
+                            Some(text)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} on {title} at {size:?}"));
+                let art = shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(art)
+                            if card.contains_rect(art.rect) && art.rect.right() < warning.pos.x =>
+                        {
+                            Some(art.rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let bottom = warning.pos.y + warning.galley.size().y;
+                assert!((bottom - art.bottom()).abs() < 1., "{title} at {size:?}");
+                if label.starts_with("Not enough") {
+                    assert_eq!(warning.fallback_color, WALL_DANGER);
+                }
+            };
 
             frame(vec![]);
             let mut shapes = frame(vec![]);
@@ -934,14 +1022,17 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     }));
                 }
 
+                let warning = "Not enough resources";
+                assert!(visible(&shapes, warning), "{size:?}");
+                check_warning(&shapes, "Cannon", warning);
                 let point = cannon.center();
                 frame(vec![egui::Event::PointerMoved(point)]);
                 let hovered = frame(vec![]);
-                assert!(visible(&hovered, "Not enough scrap · 22 more needed"));
-                assert!(visible(
-                    &hovered,
-                    "Not enough research points · 3 more needed"
-                ));
+                assert_eq!(text_rect(&hovered, warning), text_rect(&shapes, warning));
+                assert!(!hovered.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text)
+                        if text.galley.text().contains("more needed"))
+                }));
             }
             for index in (1..tabs.len()).chain([0]) {
                 let point = text_rect(&shapes, tabs[index])
@@ -989,6 +1080,8 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     assert!(text_rect(&shapes, "Efficient ballasts").is_none());
                     assert!(text_rect(&shapes, "Ammunition assembly").is_none());
                     assert!(text_rect(&shapes, "Extra bunks").is_none());
+                    assert!(visible(&shapes, "Requires Workshop methods"), "{size:?}");
+                    check_warning(&shapes, "Ammunition works", "Requires Workshop methods");
                     let locked = text_rect(&shapes, "Ammunition works").unwrap().center();
                     frame(vec![egui::Event::PointerMoved(locked)]);
                     let hovered = frame(vec![]);
@@ -1072,6 +1165,7 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                         );
                         if size == [1360., 850.] {
                             assert!(visible(&shapes, "Requires Stone barriers"), "{size:?}");
+                            check_warning(&shapes, "Stone barrier", "Requires Stone barriers");
                         }
                     }
                     let count = if upgraded_capacity { "1/70" } else { "1/20" };
@@ -1093,7 +1187,7 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     let shock_description = "Releases a burst of electricity that damages and slows nearby ground enemies. 20 uses.";
                     let shock_price = TrapKind::Shock.cost()[0].to_string();
                     let (mine_scrap, mine_ammo) = ("46", "8");
-                    for price in [mine_scrap, mine_ammo, "38", "52", "12"] {
+                    for price in [mine_scrap, mine_ammo, "38", "52", "24"] {
                         assert!(visible(&shapes, price), "{size:?} {price}");
                     }
                     if size[0] >= 760. {
@@ -1117,6 +1211,7 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     assert!(name.y_range().intersects(ammo.y_range()));
                     assert!(description.top() - name.bottom() >= 5.);
                     assert!(visible(&shapes, "Not enough ammo"), "{size:?}");
+                    check_warning(&shapes, "Land mine", "Not enough ammo");
                     if size == [760., 570.] {
                         frame(vec![egui::Event::PointerMoved(
                             text_rect(&shapes, "Pit").unwrap().center(),
@@ -1136,14 +1231,14 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                         for label in [
                             shock_description,
                             &shock_price,
-                            "12",
+                            "20",
                             "Not enough scrap",
                             "Requires Stone barriers",
                         ] {
                             assert!(visible(&scrolled, label), "{size:?} {label}");
                         }
                     } else {
-                        for label in [shock_description, &shock_price, "12", "Not enough scrap"] {
+                        for label in [shock_description, &shock_price, "20", "Not enough scrap"] {
                             assert!(visible(&shapes, label), "{size:?} {label}");
                         }
                     }
@@ -1451,14 +1546,7 @@ fn inspector(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interf
                 }
                 Site::Shelter => {
                     let output = scroll.show(view, |view| {
-                        day::shelter(
-                            view,
-                            battle,
-                            ui.shelter_role_texture,
-                            ui.research_textures[Research::Marines as usize]
-                                .map(|texture| texture.id),
-                            body_height,
-                        );
+                        day::shelter(view, battle, ui, body_height);
                     });
                     scrollbar_cursor(view, output);
                 }
@@ -1807,7 +1895,7 @@ fn compact_battle_controls(
 
 #[cfg(test)]
 #[test]
-fn desktop_hud_stays_centered_and_scales_when_the_viewport_changes() {
+fn desktop_hud_keeps_its_anchors_and_scales_when_the_viewport_changes() {
     let ctx = egui::Context::default();
     let mut battle = Battle::new(false);
     let mut ui = Interface::default();
@@ -1849,7 +1937,7 @@ fn desktop_hud_stays_centered_and_scales_when_the_viewport_changes() {
         assert!(vp.contains_rect(status) && vp.contains_rect(weapons));
         assert!((status.center().x - vp.center().x).abs() <= 1.);
         assert!((status.top() - PANEL_INSET).abs() <= 1.);
-        assert!((weapons.center().y - vp.center().y).abs() <= 1.);
+        assert!((weapons.top() - vp.top() - vp.height() * 0.2).abs() <= 1.);
         assert!((vp.right() - weapons.right() - PANEL_INSET).abs() <= 1.);
 
         let dimensions = egui::vec2(status.height(), weapons.width());
@@ -1867,7 +1955,8 @@ fn battle_controls_apply_to_each_installed_type_and_searchlights_remain_individu
     };
     use egui::{Event, Modifiers, PointerButton, RawInput, epaint::ClippedShape};
 
-    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 1800.));
+    // Leave enough height below the top anchor for every control to be expanded.
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 2100.));
     let ctx = egui::Context::default();
     ctx.all_styles_mut(|style| {
         style.interaction.tooltip_delay = 0.;
@@ -2158,15 +2247,15 @@ fn battle_controls_apply_to_each_installed_type_and_searchlights_remain_individu
         ),
         (
             heavy_machine_gun[1],
-            "Airborne\nEngage flying enemies only.\n7 shots/sec · 8 ammo/shot",
+            "Airborne\nEngage flying enemies only.\n7 shots/sec · 5 ammo/shot",
         ),
         (
             heavy_machine_gun[2],
-            "Ground\nEngage ground enemies only, at reduced damage and range.\n5 shots/sec · 6 ammo/shot",
+            "Ground\nEngage ground enemies only, at reduced damage and range.\n5 shots/sec · 4 ammo/shot",
         ),
         (
             heavy_machine_gun[3],
-            "All\nEngage both flying and ground enemies at the lowest fire rate.\n4 shots/sec · 5 ammo/shot",
+            "All\nEngage both flying and ground enemies at the lowest fire rate.\n4 shots/sec · 3 ammo/shot",
         ),
         (
             density,
@@ -2819,14 +2908,17 @@ fn armory_shows_all_weapons_and_upgrades_through_level_five() {
         );
     }
     for label in [
-        "1–15 ammo/shot",
-        "8 damage",
+        "2–6 ammo/shot",
+        "2–5 ammo/shot",
+        "4–8 ammo/shot",
+        "5–14 ammo/shot",
+        "24 damage",
         "10% armor pen.",
         "No AoE",
         "17 m range",
         "33 m range",
         "4.1 m radius",
-        "1–8 fuel/burst",
+        "2–8 fuel/burst",
         "60–120 damage",
         "9–26 m range",
         "6.2 m radius",
@@ -2838,7 +2930,7 @@ fn armory_shows_all_weapons_and_upgrades_through_level_five() {
     for (label, count) in [
         ("Level 1", 8),
         ("Base stats per level", 8),
-        ("Ammo/shot", 3),
+        ("Ammo/shot", 0),
         ("Damage", 7),
         ("Armor pen.", 1),
         ("Shots/sec", 1),
@@ -2851,15 +2943,15 @@ fn armory_shows_all_weapons_and_upgrades_through_level_five() {
         assert_eq!(text_rects(&shapes, label).len(), count, "{label}");
     }
     let missile_title = text_rects(&shapes, "Missile launcher")[0];
-    let missile_ammo_row = text_rects(&shapes, "Ammo/shot")
+    let missile_salvo_row = text_rects(&shapes, "Max salvo")
         .into_iter()
         .find(|rect| rect.top() > missile_title.bottom() && rect.left() > viewport.center().x)
         .unwrap();
-    for value in ["4–6", "4–7", "4–9", "4–11", "4–13"] {
+    for value in ["3", "4", "6", "8", "10"] {
         assert!(
             text_rects(&shapes, value).into_iter().any(|rect| {
-                rect.left() > missile_ammo_row.right()
-                    && missile_ammo_row.y_range().contains(rect.center().y)
+                rect.left() > missile_salvo_row.right()
+                    && missile_salvo_row.y_range().contains(rect.center().y)
             }),
             "{value}"
         );
@@ -2902,7 +2994,7 @@ fn armory_shows_all_weapons_and_upgrades_through_level_five() {
             "{value}"
         );
     }
-    for value in ["8", "12", "16", "20", "24"] {
+    for value in ["24", "28", "32", "36", "40"] {
         assert_eq!(
             text_rects(&shapes, value)
                 .into_iter()
@@ -2992,7 +3084,7 @@ fn armory_shows_all_weapons_and_upgrades_through_level_five() {
         for label in [
             format!("{:.0} damage", spec.damage),
             format!("{:.0} m range", world_to_meters(spec.range)),
-            "1–15 ammo/shot".to_owned(),
+            "2–6 ammo/shot".to_owned(),
         ] {
             assert!(
                 text_rects(&shapes, &label).iter().any(first_card),
@@ -3063,8 +3155,8 @@ fn armory_scrolls_to_the_last_weapon_on_a_phone() {
     assert!(visible(&shapes, "Salvos/sec"));
     assert!(visible(&shapes, "0.80"));
     assert!(visible(&shapes, "Max salvo"));
-    assert!(visible(&shapes, "Ammo/shot"));
-    assert!(visible(&shapes, "4–13"));
+    assert!(!visible(&shapes, "Ammo/shot"));
+    assert!(visible(&shapes, "5–14 ammo/shot"));
     assert!(visible(&shapes, "112"));
     assert!(!visible(&shapes, "Machine gun"));
 }
@@ -3121,14 +3213,6 @@ fn armory_levels(view: &mut egui::Ui, gun: Gun, current_level: u8) {
             for level in 1..=MAX_GUN_LEVEL {
                 cell(view, level.to_string(), level, true);
             }
-        });
-        let (supply_icon, supply_label) = if gun == Gun::Flamethrower {
-            (Glyph::Fuel, "Fuel/burst")
-        } else {
-            (Glyph::Ammo, "Ammo/shot")
-        };
-        row(view, supply_icon, supply_label, &|spec| {
-            shot_supply_range(gun, spec)
         });
         row(view, Glyph::Damage, "Damage", &|spec| {
             format!("{:.0}", spec.damage)
@@ -3591,10 +3675,10 @@ fn sell_button(view: &mut egui::Ui, refund: u32, touch: bool) -> bool {
     clicked
 }
 
-fn shot_supply_range(gun: Gun, spec: &GunSpec) -> String {
-    let max = gun.max_shot_supply(spec);
-    if max > spec.supply {
-        format!("{}–{max}", spec.supply)
+fn shot_supply_label(gun: Gun) -> String {
+    let (min, max) = gun.shot_supply_range();
+    if max > min {
+        format!("{min}–{max}")
     } else {
         max.to_string()
     }
@@ -3632,6 +3716,12 @@ fn weapon_stats(
     };
     let (supply_icon, supply_label, supply_tooltip) = if flame {
         (Glyph::Fuel, "fuel/burst", "Fuel per flame burst")
+    } else if mount.is_none() && gun.fires_salvos() {
+        (
+            Glyph::Ammo,
+            "ammo/shot",
+            "Ammo per shot across all salvo sizes. Upgrades unlock larger salvos.",
+        )
     } else {
         (Glyph::Ammo, "ammo/shot", "Ammo per shot")
     };
@@ -3653,7 +3743,7 @@ fn weapon_stats(
         ));
     }
     let cost = mount.map_or_else(
-        || shot_supply_range(gun, spec),
+        || shot_supply_label(gun),
         |mount| mount.shot_supply(spec).to_string(),
     );
     let supply = format!("{cost} {supply_label}");
@@ -3793,7 +3883,10 @@ fn firing_slider_title(gun: Gun) -> &'static str {
 
 fn firing_slider_hint(gun: Gun) -> &'static str {
     match gun {
-        Gun::MachineGun | Gun::Artillery | Gun::HeavyMachineGun | Gun::Turret => {
+        Gun::HeavyMachineGun => {
+            "Mode and slider position set ammo per shot. Upgrades keep that cost as firing speed rises."
+        }
+        Gun::MachineGun | Gun::Artillery | Gun::Turret => {
             "Higher fire rates cost more ammo per shot."
         }
         Gun::Cannon => "Longer range costs more ammo per shot and reduces accuracy.",
@@ -3889,7 +3982,10 @@ fn firing_readout(
     spec: &GunSpec,
     setting: FiringSetting,
 ) -> (String, String) {
-    setting.apply_tuning(&mut mount, gun, spec);
+    // Reapplying a rounded anti-air speed can shift the saved slider position.
+    if gun != Gun::HeavyMachineGun || setting != FiringSetting::tuning(mount, gun, spec) {
+        setting.apply_tuning(&mut mount, gun, spec);
+    }
     let cost = mount.shot_supply(spec);
     let speed_readout = |text, speed: f32| {
         let total = speed * cost as f32;
@@ -3904,7 +4000,8 @@ fn firing_readout(
         }
         FiringSetting::FlamePower(_) => {
             let range = format!("{}× range", mount.flame_range_multiplier());
-            let detail = format!("{range} · {cost} fuel/burst");
+            let total = cost as f32 / spec.interval;
+            let detail = format!("{range} · {cost} fuel/burst · up to {total:.1} fuel/s");
             (range, detail)
         }
         FiringSetting::SalvoSize(count) => {
@@ -3935,6 +4032,22 @@ fn firing_readout(
 fn shots_per_second_label(speed: f32) -> String {
     let unit = if speed == 1. { "shot/sec" } else { "shots/sec" };
     format!("{speed} {unit}")
+}
+
+#[cfg(test)]
+#[test]
+fn anti_air_readout_keeps_the_saved_cost_when_a_mode_switch_rounds_the_speed() {
+    let gun = Gun::HeavyMachineGun;
+    let spec = gun.spec_at_level(MAX_GUN_LEVEL);
+    let mut mount = Mount::new(Vec2::ZERO, Vec2::Y, Some(gun));
+    FiringSetting::Speed(4.).apply(&mut mount, gun, &spec);
+    FiringSetting::AntiAir(AntiAirMode::Ground).apply(&mut mount, gun, &spec);
+    let tuning = FiringSetting::tuning(mount, gun, &spec);
+    assert_eq!(mount.shot_supply(&spec), 2);
+    assert_eq!(
+        firing_readout(mount, gun, &spec, tuning).1,
+        "3 shots/sec · 2 ammo/shot · 6.0 ammo/s while firing"
+    );
 }
 
 fn firing_options(
@@ -4314,7 +4427,7 @@ fn day_mount_popovers_show_all_options_and_allow_installing_and_selling_a_weapon
             WALL_MOUNT_COUNT,
             Gun::Missile,
             [
-                "6 ammo/shot",
+                "7 ammo/shot",
                 "200 damage",
                 "12% armor pen.",
                 "11.0 m radius",
@@ -4326,7 +4439,7 @@ fn day_mount_popovers_show_all_options_and_allow_installing_and_selling_a_weapon
             Gun::MachineGun,
             [
                 "3 ammo/shot",
-                "8 damage",
+                "24 damage",
                 "10% armor pen.",
                 "No AoE",
                 "17 m range",
@@ -4777,13 +4890,12 @@ fn weapon_popover_shows_details_and_adjustable_controls_in_both_phases() {
 
         let mount = battle.mounts[slot];
         let cost = match gun {
-            Gun::MachineGun | Gun::Cannon | Gun::Artillery => "3",
-            Gun::HeavyMachineGun if level == 1 => "5",
-            Gun::HeavyMachineGun => "8",
-            Gun::Mortar => "4",
-            Gun::Flamethrower => "1",
-            Gun::Missile => "6",
-            Gun::Turret => "8",
+            Gun::MachineGun | Gun::Cannon => "3",
+            Gun::Artillery => "4",
+            Gun::HeavyMachineGun | Gun::Mortar => "5",
+            Gun::Flamethrower => "2",
+            Gun::Missile => "7",
+            Gun::Turret => "10",
         };
         let unit = if gun == Gun::Flamethrower {
             "fuel/burst"
@@ -4965,7 +5077,12 @@ fn weapon_popover_shows_details_and_adjustable_controls_in_both_phases() {
             FiringSetting::tuning(battle.mounts[slot], gun, &spec),
             highest
         );
-        let mut max_stats = vec![format!("{} {unit}", gun.max_shot_supply(&spec))];
+        let max_cost = match (gun, level) {
+            (Gun::Mortar, 1) => 6,
+            (Gun::Missile, 1) => 7,
+            _ => gun.shot_supply_range().1,
+        };
+        let mut max_stats = vec![format!("{max_cost} {unit}")];
         if gun == Gun::Flamethrower {
             max_stats.extend([
                 format!("{:.0} damage", damage * 2.),
@@ -5356,7 +5473,7 @@ pub(crate) enum Glyph {
     FormationLayout,
     Formation(Formation),
     WavePower,
-    WaveAbility(WaveAbility),
+    Tactic(Tactic),
     AntiAir(AntiAirMode),
     EnemySize(EnemySize),
     Damage,
@@ -5471,12 +5588,17 @@ pub(crate) fn glyph(
         }
         Glyph::Compass(highlighted) => {
             let dim = color.gamma_multiply(0.35);
-            painter.circle_stroke(center, 7. * scale, Stroke::new(stroke.width, dim));
+            painter.circle_stroke(
+                center,
+                7. * scale,
+                Stroke::new(stroke.width, color.gamma_multiply(0.72)),
+            );
             for approach in Approach::ALL {
                 let bearing = approach.bearing();
                 let direction = egui::vec2(bearing.x, -bearing.y) * scale;
-                let wing = direction.rot90() * 2.2;
-                let base = center + direction * 2.8;
+                let focus = highlighted == Some(approach);
+                let wing = direction.rot90() * if focus { 3.4 } else { 2.2 };
+                let base = center + direction * if focus { 0.75 } else { 2.8 };
                 let tint = if highlighted.is_none_or(|selected| selected == approach) {
                     color
                 } else {
@@ -5886,19 +6008,23 @@ pub(crate) fn glyph(
                 painter.circle_filled(at(x, y), 1.4 * scale, color);
             }
         }
-        Glyph::WaveAbility(ability) => match ability {
-            WaveAbility::None => line(&[(-6., 0.), (6., 0.)]),
-            WaveAbility::Frenzy => {
+        Glyph::Tactic(tactic) => match tactic {
+            Tactic::Rush => {
+                for x in [-7., 0.] {
+                    line(&[(x, -6.), (x + 6., 0.), (x, 6.)]);
+                }
+            }
+            Tactic::Frenzy => {
                 for x in [-5., 0., 5.] {
                     line(&[(x - 3., 6.), (x + 3., -6.)]);
                 }
             }
-            WaveAbility::Rally => {
+            Tactic::Stampede => {
                 for y in [-5., 0., 5.] {
                     line(&[(-6., y + 2.), (0., y - 2.), (6., y + 2.)]);
                 }
             }
-            WaveAbility::Harden => {
+            Tactic::Harden => {
                 line(&[
                     (0., -8.),
                     (-7., -5.),
@@ -5912,6 +6038,42 @@ pub(crate) fn glyph(
                 ]);
                 line(&[(-4., -2.), (0., 0.), (4., -2.)]);
                 line(&[(-3., 1.), (0., 3.), (3., 1.)]);
+            }
+            Tactic::Slipstream => {
+                line(&[(-8., -6.), (8., -6.), (3., -1.), (-3., -1.), (-8., -6.)]);
+                line(&[(-5., 2.), (5., 2.), (0., 7.), (-5., 2.)]);
+            }
+            Tactic::Veil => {
+                line(&[(-8., -1.), (-4., -5.), (0., -6.), (4., -5.), (8., -1.)]);
+                line(&[(-7., 2.), (-3., 5.), (0., 6.), (3., 5.), (7., 2.)]);
+                circle(0., 0., 2.5);
+                line(&[(-7., 7.), (7., -7.)]);
+            }
+            Tactic::Ambush => {
+                line(&[
+                    (-8., 4.),
+                    (-5., 4.),
+                    (-3., 7.),
+                    (3., 7.),
+                    (5., 4.),
+                    (8., 4.),
+                ]);
+                line(&[(0., 3.), (0., -8.)]);
+                line(&[(-5., -3.), (0., -8.), (5., -3.)]);
+            }
+            Tactic::Camouflage => {
+                line(&[
+                    (-6., 6.),
+                    (-6., 0.),
+                    (-3., -5.),
+                    (7., -8.),
+                    (6., 1.),
+                    (2., 5.),
+                    (-6., 6.),
+                ]);
+                line(&[(-8., 8.), (3., -3.)]);
+                line(&[(-2., 2.), (3., 2.)]);
+                line(&[(-2., 2.), (-2., -2.)]);
             }
         },
         Glyph::Reset => {

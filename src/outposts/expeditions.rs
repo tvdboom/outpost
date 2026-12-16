@@ -31,9 +31,9 @@ impl Route {
 
     pub const fn spec(self) -> RouteSpec {
         let (name, crew, ammo, fuel, lost, tech_chance, recruit_chance) = match self {
-            Self::Scout => ("Road scouts", 2, 18, 28, 0.075, 0.40, 0.35),
-            Self::Convoy => ("Salvage convoy", 4, 45, 64, 0.14, 0.60, 0.60),
-            Self::Recon => ("Deep recon", 6, 95, 144, 0.23, 0.80, 0.90),
+            Self::Scout => ("Road scouts", 2, 18, 36, 0.075, 0.40, 0.35),
+            Self::Convoy => ("Salvage convoy", 4, 45, 80, 0.14, 0.60, 0.60),
+            Self::Recon => ("Deep recon", 6, 95, 180, 0.23, 0.80, 0.90),
         };
         RouteSpec {
             name,

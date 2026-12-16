@@ -1,32 +1,21 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Approach, Hatch, Hive, Kind};
+use super::{Approach, BroodPath, Hatch, Hive, Kind};
 
-const TACTIC_THRESHOLDS: [u32; 2] = [12, 28];
-pub(crate) const REROUTE_DAMAGE_PENALTY: u32 = 20;
+pub(crate) const MEMORY_NIGHTS: usize = 4;
+pub(crate) const DIRECTION_STEP: u32 = 4;
+pub(crate) const TACTIC_STEP: u32 = 2;
 pub(crate) const TACTIC_DISCOVERY_COST: u32 = 6;
 
 #[derive(Clone, Copy)]
-pub(crate) struct TacticSpec {
+pub(crate) struct OrderSpec {
     pub name: &'static str,
     pub description: &'static str,
-    pub essence: u32,
-    pub gathered: u32,
 }
 
-impl TacticSpec {
-    const fn new(
-        name: &'static str,
-        description: &'static str,
-        essence: u32,
-        gathered: u32,
-    ) -> Self {
-        Self {
-            name,
-            description,
-            essence,
-            gathered,
-        }
+impl OrderSpec {
+    const fn new(name: &'static str, description: &'static str) -> Self {
+        Self { name, description }
     }
 }
 
@@ -56,13 +45,6 @@ impl AssaultPhase {
         }
     }
 
-    pub(crate) fn capacity(self, army_size: usize) -> usize {
-        match self {
-            Self::Opening => army_size.div_ceil(2),
-            Self::Main | Self::Reserve => army_size - usize::from(army_size > 1),
-        }
-    }
-
     fn transfer_priority(self) -> [usize; 2] {
         match self {
             Self::Opening => [Self::Main as usize, Self::Reserve as usize],
@@ -85,6 +67,37 @@ impl AssaultPhase {
         };
         let room_in = free[self as usize].min(counts[first] + counts[second]);
         current.saturating_sub(room_out)..=current + room_in
+    }
+}
+
+/// The breeding cost of the standing army, independent of today's Hatchery allowance.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmyCapacity {
+    pub(crate) total: usize,
+    pub(crate) brood: usize,
+    lightest: usize,
+}
+
+impl ArmyCapacity {
+    pub(crate) fn limit(self, phase: AssaultPhase) -> usize {
+        if self.brood < 2 {
+            return self.total;
+        }
+        match phase {
+            AssaultPhase::Opening => self.total.div_ceil(2),
+            // Another wave must be able to hold at least one whole creature.
+            AssaultPhase::Main | AssaultPhase::Reserve => self.total - self.lightest,
+        }
+    }
+
+    pub(crate) fn used(waves: &[Vec<Hatch>; 3]) -> [usize; 3] {
+        waves
+            .each_ref()
+            .map(|wave| wave.iter().map(|hatch| hatch.kind.breeding_cost()).sum())
+    }
+
+    pub(crate) fn free(self, used: [usize; 3]) -> [usize; 3] {
+        AssaultPhase::ALL.map(|phase| self.limit(phase) - used[phase as usize])
     }
 }
 
@@ -113,56 +126,39 @@ impl Formation {
         Self::Spearhead,
     ];
 
-    pub(crate) const fn spec(self) -> TacticSpec {
-        let [first, second] = TACTIC_THRESHOLDS;
+    pub(crate) const fn spec(self) -> OrderSpec {
         match self {
-            Self::Skirmish => TacticSpec::new(
+            Self::Skirmish => OrderSpec::new(
                 "Skirmish line",
-                "Brood emerge at a steady pace across a loose line.",
-                0,
-                0,
+                "Spread out in a loose line. Swarm brood take 5% less damage.",
             ),
-            Self::Concentrated => TacticSpec::new(
+            Self::Concentrated => OrderSpec::new(
                 "Concentrated assault",
-                "Hatch in a tight cluster at each occupied approach.",
-                8,
-                0,
+                "Cluster at each tunnel. Armor brood deal 10% more damage per hit.",
             ),
-            Self::Encirclement => TacticSpec::new(
+            Self::Encirclement => OrderSpec::new(
                 "Encirclement",
-                "Spread brood across a wide arc at each occupied approach.",
-                10,
-                first,
+                "Fan out in a wide arc. Flying brood take 10% less damage.",
             ),
-            Self::Pincer => TacticSpec::new(
+            Self::Pincer => OrderSpec::new(
                 "Pincer attack",
-                "Emerge in pairs and split each approach into two flanking groups.",
-                16,
-                second,
+                "Attack in pairs from two flanks. Swarm brood deal 10% more damage per hit.",
             ),
-            Self::Diversion => TacticSpec::new(
+            Self::Diversion => OrderSpec::new(
                 "Diversionary assault",
-                "Send the first quarter out as decoys with +25% speed. The rest follow after a pause.",
-                12,
-                first,
+                "The first quarter move 25% faster as decoys. The rest follow after a pause.",
             ),
-            Self::Phalanx => TacticSpec::new(
+            Self::Phalanx => OrderSpec::new(
                 "Phalanx",
-                "Emerge in ranks. Ground brood move 10% slower and take 12% less damage.",
-                14,
-                second,
+                "Advance in ranks. Ground brood move 10% slower and take 12% less damage.",
             ),
-            Self::Vanguard => TacticSpec::new(
+            Self::Vanguard => OrderSpec::new(
                 "Armored vanguard",
                 "Armor brood emerge first and take 12% less damage.",
-                14,
-                second,
             ),
-            Self::Spearhead => TacticSpec::new(
+            Self::Spearhead => OrderSpec::new(
                 "Aerial spearhead",
-                "Winged brood emerge first and move 18% faster.",
-                14,
-                second,
+                "Flying brood emerge first and move 18% faster.",
             ),
         }
     }
@@ -173,7 +169,7 @@ impl Formation {
 
     pub(crate) fn leads(self, kind: Kind) -> bool {
         match self {
-            Self::Vanguard => kind.brood_path() == super::BroodPath::Armor,
+            Self::Vanguard => kind.brood_path() == BroodPath::Armor,
             Self::Spearhead => kind.flies(),
             _ => false,
         }
@@ -235,89 +231,132 @@ impl Formation {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum WaveAbility {
+pub(crate) enum Tactic {
     #[default]
-    None,
+    #[serde(alias = "None")]
+    Rush,
     Frenzy,
-    Rally,
+    #[serde(alias = "Rally")]
+    Stampede,
     Harden,
+    Slipstream,
+    Veil,
+    Ambush,
+    Camouflage,
 }
 
-impl WaveAbility {
-    pub(crate) const ALL: [Self; 4] = [Self::None, Self::Frenzy, Self::Rally, Self::Harden];
+impl Tactic {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Rush,
+        Self::Frenzy,
+        Self::Stampede,
+        Self::Harden,
+        Self::Slipstream,
+        Self::Veil,
+        Self::Ambush,
+        Self::Camouflage,
+    ];
 
-    pub(crate) const fn spec(self) -> TacticSpec {
-        let [first, _] = TACTIC_THRESHOLDS;
+    pub(crate) const fn spec(self) -> OrderSpec {
         match self {
-            Self::None => TacticSpec::new("None", "No ability assigned.", 0, 0),
-            Self::Frenzy => TacticSpec::new(
-                "Frenzy",
-                "Brood in this wave deal 20% more strike damage.",
-                12,
-                first,
-            ),
-            Self::Rally => TacticSpec::new("Rally", "Brood in this wave move 15% faster.", 8, 0),
-            Self::Harden => TacticSpec::new(
-                "Harden",
-                "Brood in this wave take 15% less damage.",
-                12,
-                first,
+            Self::Rush => OrderSpec::new("Rush", "Swarm brood move 10% faster."),
+            Self::Frenzy => OrderSpec::new("Frenzy", "Swarm brood deal 20% more damage per hit."),
+            Self::Stampede => OrderSpec::new("Stampede", "Armor brood move 20% faster."),
+            Self::Harden => OrderSpec::new("Harden", "Armor brood take 15% less damage."),
+            Self::Slipstream => OrderSpec::new("Slipstream", "Flying brood move 20% faster."),
+            Self::Veil => OrderSpec::new("Veil", "Flying brood take 15% less damage."),
+            Self::Ambush => {
+                OrderSpec::new("Ambush", "Burrowing brood deal 30% more damage per hit.")
+            }
+            Self::Camouflage => OrderSpec::new(
+                "Camouflage",
+                "Brood that fire venom, acid or needles take 20% less damage.",
             ),
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
-        self.spec().name
+    pub(crate) fn applies_to(self, kind: Kind) -> bool {
+        match self {
+            Self::Rush | Self::Frenzy => kind.brood_path() == BroodPath::Swarm,
+            Self::Stampede | Self::Harden => kind.brood_path() == BroodPath::Armor,
+            Self::Slipstream | Self::Veil => kind.flies(),
+            Self::Ambush => kind.burrows(),
+            Self::Camouflage => kind.spits(),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Tactic {
-    Formation(Formation),
-    Ability(WaveAbility),
+pub(crate) enum OrderCategory {
+    Formation,
+    Tactic,
 }
 
-impl Tactic {
-    pub(crate) fn all() -> impl Iterator<Item = Self> + Clone {
-        Formation::ALL
-            .into_iter()
-            .skip(1)
-            .map(Self::Formation)
-            .chain(WaveAbility::ALL.into_iter().skip(1).map(Self::Ability))
+impl OrderCategory {
+    pub(crate) fn choices(self) -> [WaveOrder; 8] {
+        match self {
+            Self::Formation => Formation::ALL.map(WaveOrder::Formation),
+            Self::Tactic => Tactic::ALL.map(WaveOrder::Tactic),
+        }
     }
+}
 
-    pub(crate) fn spec(self) -> TacticSpec {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaveOrder {
+    Formation(Formation),
+    Tactic(Tactic),
+}
+
+impl WaveOrder {
+    pub(crate) fn spec(self) -> OrderSpec {
         match self {
             Self::Formation(formation) => formation.spec(),
-            Self::Ability(ability) => ability.spec(),
+            Self::Tactic(tactic) => tactic.spec(),
         }
     }
 
     fn bit(self) -> u16 {
+        // Preserve the saved bit positions of the original formations and abilities.
         1 << match self {
             Self::Formation(formation) => formation as usize,
-            Self::Ability(ability) => Formation::ALL.len() + ability as usize,
+            Self::Tactic(tactic) => 8 + tactic as usize,
         }
     }
 }
 
-#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(super) struct TacticProgress {
     unlocked: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    latest: Option<Tactic>,
+    // Keep the draw sequence with the hive, including before the first purchase.
+    #[serde(default = "discovery_seed")]
+    seed: u64,
 }
 
-impl TacticProgress {
-    pub(super) fn is_empty(&self) -> bool {
-        *self == Self::default()
+fn discovery_seed() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        fastrand::u64(..)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (js_sys::Math::random() * u64::MAX as f64) as u64
+    }
+}
+
+impl Default for TacticProgress {
+    fn default() -> Self {
+        Self {
+            unlocked: 0,
+            seed: discovery_seed(),
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WaveSettings {
     pub formation: Formation,
-    pub ability: WaveAbility,
+    #[serde(alias = "ability")]
+    pub tactic: Tactic,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approach: Option<Approach>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,13 +400,9 @@ impl WaveSettings {
         self
     }
 
-    pub(crate) fn with_ability(mut self, ability: WaveAbility) -> Self {
-        self.ability = ability;
+    pub(crate) fn with_tactic(mut self, tactic: Tactic) -> Self {
+        self.tactic = tactic;
         self
-    }
-
-    fn tactic_cost(self) -> u32 {
-        self.formation.spec().essence + self.ability.spec().essence
     }
 }
 
@@ -415,8 +450,73 @@ impl AssaultPlan {
     pub(super) fn clear_tactics(&mut self) {
         for wave in &mut self.waves {
             wave.formation = Formation::Skirmish;
-            wave.ability = WaveAbility::None;
+            wave.tactic = Tactic::default();
         }
+    }
+}
+
+// Most recent night first. Only the approaches and tactics that actually
+// hatched count, so a redirect counts at its destination and empty waves lapse.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct AssaultRecord {
+    directions: [usize; Approach::ALL.len()],
+    tactics: [Option<(Formation, Tactic)>; AssaultPhase::ALL.len()],
+}
+
+impl AssaultRecord {
+    fn direction_credit(&self, approach: Approach) -> u32 {
+        let count = self.directions[approach as usize] as u128;
+        if count == 0 {
+            return 0;
+        }
+        let total: u128 = self.directions.iter().map(|&n| n as u128).sum();
+        // Even a small detachment earns one point, but only a concentrated
+        // attack can earn the full night's practice on a single side.
+        (count * u128::from(DIRECTION_STEP)).div_ceil(total) as u32
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AssaultMemory {
+    nights: [AssaultRecord; MEMORY_NIGHTS],
+}
+
+impl AssaultMemory {
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn direction_bonus(&self, approach: Approach) -> u32 {
+        self.nights
+            .iter()
+            .map(|record| record.direction_credit(approach))
+            .take_while(|&credit| credit > 0)
+            .sum()
+    }
+
+    pub(crate) fn last_tactics(&self, phase: AssaultPhase) -> Option<(Formation, Tactic)> {
+        self.nights[0].tactics[phase as usize]
+    }
+
+    pub(crate) fn tactic_bonus(&self, phase: AssaultPhase, order: WaveOrder) -> u32 {
+        let streak = self.nights.iter().take_while(|record| {
+            record.tactics[phase as usize].is_some_and(|(formation, tactic)| match order {
+                WaveOrder::Formation(choice) => formation == choice,
+                WaveOrder::Tactic(choice) => tactic == choice,
+            })
+        });
+        streak.count() as u32 * TACTIC_STEP
+    }
+
+    pub(crate) fn bonus(
+        &self,
+        phase: AssaultPhase,
+        settings: WaveSettings,
+        approach: Approach,
+    ) -> u32 {
+        self.direction_bonus(approach)
+            + self.tactic_bonus(phase, WaveOrder::Formation(settings.formation))
+            + self.tactic_bonus(phase, WaveOrder::Tactic(settings.tactic))
     }
 }
 
@@ -429,29 +529,32 @@ pub(crate) struct AssaultBonus {
 
 impl AssaultBonus {
     fn new(settings: WaveSettings, kind: Kind, decoy: bool) -> Self {
-        let formation = settings.formation;
-        let (mut speed, mut protection) = match formation {
-            Formation::Phalanx if !kind.flies() => (-0.10, 0.12),
-            Formation::Vanguard if formation.leads(kind) => (0., 0.12),
-            Formation::Spearhead if formation.leads(kind) => (0.18, 0.),
-            Formation::Diversion if decoy => (0.25, 0.),
-            _ => (0., 0.),
-        };
-        if settings.ability == WaveAbility::Rally {
-            speed += 0.15;
+        let mut bonus = Self::default();
+        match settings.formation {
+            Formation::Skirmish if kind.brood_path() == BroodPath::Swarm => bonus.protection = 0.05,
+            Formation::Concentrated if kind.brood_path() == BroodPath::Armor => bonus.damage = 0.10,
+            Formation::Encirclement if kind.flies() => bonus.protection = 0.10,
+            Formation::Pincer if kind.brood_path() == BroodPath::Swarm => bonus.damage = 0.10,
+            Formation::Phalanx if !kind.flies() => {
+                bonus.speed = -0.10;
+                bonus.protection = 0.12;
+            }
+            Formation::Vanguard if settings.formation.leads(kind) => bonus.protection = 0.12,
+            Formation::Spearhead if settings.formation.leads(kind) => bonus.speed = 0.18,
+            Formation::Diversion if decoy => bonus.speed = 0.25,
+            _ => {}
         }
-        if settings.ability == WaveAbility::Harden {
-            protection += 0.15;
+        if settings.tactic.applies_to(kind) {
+            match settings.tactic {
+                Tactic::Rush => bonus.speed += 0.10,
+                Tactic::Frenzy => bonus.damage += 0.20,
+                Tactic::Stampede | Tactic::Slipstream => bonus.speed += 0.20,
+                Tactic::Harden | Tactic::Veil => bonus.protection += 0.15,
+                Tactic::Ambush => bonus.damage += 0.30,
+                Tactic::Camouflage => bonus.protection += 0.20,
+            }
         }
-        Self {
-            speed,
-            damage: if settings.ability == WaveAbility::Frenzy {
-                0.20
-            } else {
-                0.
-            },
-            protection,
-        }
+        bonus
     }
 
     pub(crate) fn speed(self) -> f32 {
@@ -481,6 +584,26 @@ pub(crate) struct AssaultHatch {
 }
 
 impl Hive {
+    pub(crate) fn army_capacity(&self) -> ArmyCapacity {
+        let mut total = 0;
+        let mut brood = 0;
+        let mut lightest = usize::MAX;
+        for kind in Kind::HIVE {
+            let count = self.army_kind(kind);
+            if count > 0 {
+                let cost = kind.breeding_cost();
+                brood += count;
+                total += count * cost;
+                lightest = lightest.min(cost);
+            }
+        }
+        ArmyCapacity {
+            total,
+            brood,
+            lightest,
+        }
+    }
+
     pub(crate) fn wave_settings(&self, phase: AssaultPhase) -> WaveSettings {
         self.assault.waves[phase as usize]
     }
@@ -489,99 +612,92 @@ impl Hive {
         !self.assault.is_default()
     }
 
-    pub(crate) fn reserved_tactic_essence(&self) -> u32 {
-        self.assault
-            .waves
-            .iter()
-            .map(|wave| wave.tactic_cost())
-            .sum()
+    pub(crate) fn order_unlocked(&self, order: WaveOrder) -> bool {
+        matches!(
+            order,
+            WaveOrder::Formation(Formation::Skirmish) | WaveOrder::Tactic(Tactic::Rush)
+        ) || self.tactic_progress.unlocked & order.bit() != 0
     }
 
-    pub(crate) fn tactic_unlocked(&self, tactic: Tactic) -> bool {
-        tactic.spec().essence == 0 || self.tactic_progress.unlocked & tactic.bit() != 0
-    }
-
-    pub(crate) fn latest_tactic(&self) -> Option<Tactic> {
-        self.tactic_progress.latest
-    }
-
-    pub(super) fn discover_tactic(&mut self) -> bool {
+    pub(super) fn discover(&mut self, category: OrderCategory) -> bool {
         if self.essence() < TACTIC_DISCOVERY_COST {
             return false;
         }
-        let mut undiscovered = Tactic::all().filter(|&tactic| !self.tactic_unlocked(tactic));
-        let remaining = undiscovered.clone().count();
+        let mut choices = category
+            .choices()
+            .into_iter()
+            .filter(|&order| !self.order_unlocked(order));
+        let remaining = choices.clone().count();
         if remaining == 0 {
             return false;
         }
-        // Both LAN peers must reveal the same tactic when applying the order.
-        let seed = (self.army_size() as u64) << 16 | u64::from(self.tactic_progress.unlocked);
-        let index = fastrand::Rng::with_seed(seed).usize(..remaining);
-        let tactic = undiscovered.nth(index).unwrap();
+        let mut rng = fastrand::Rng::with_seed(self.tactic_progress.seed);
+        let order = choices.nth(rng.usize(..remaining)).unwrap();
         self.resources[2] -= TACTIC_DISCOVERY_COST;
-        self.tactic_progress.unlocked |= tactic.bit();
-        self.tactic_progress.latest = Some(tactic);
+        self.tactic_progress.unlocked |= order.bit();
+        self.tactic_progress.seed = rng.get_seed();
         true
     }
 
-    pub(crate) fn restore_tactic_unlocks(&mut self) {
-        for tactic in Tactic::all() {
-            if self.essence_gathered >= tactic.spec().gathered {
-                self.tactic_progress.unlocked |= tactic.bit();
-            }
-        }
-        for settings in self.assault.waves {
-            self.tactic_progress.unlocked |= Tactic::Formation(settings.formation).bit()
-                | Tactic::Ability(settings.ability).bit();
-        }
+    pub(super) fn unlock_all_orders(&mut self) {
+        self.tactic_progress.unlocked = u16::MAX;
     }
 
     pub(super) fn reset_assault(&mut self) -> bool {
         if !self.assault_edited() {
             return false;
         }
-        self.resources[2] = self
-            .essence()
-            .saturating_add(self.reserved_tactic_essence());
         self.assault = AssaultPlan::default();
         true
     }
 
-    pub(crate) fn can_afford_wave_settings(
-        &self,
-        phase: AssaultPhase,
-        settings: WaveSettings,
-    ) -> bool {
-        let reserved = self.wave_settings(phase).tactic_cost();
-        self.essence() >= settings.tactic_cost().saturating_sub(reserved)
-    }
-
     pub(super) fn change_wave(&mut self, phase: AssaultPhase, settings: WaveSettings) -> bool {
-        let current = self.wave_settings(phase);
-        let cost = settings.tactic_cost();
-        let reserved = current.tactic_cost();
         if settings
             .approach_mask
             .is_some_and(|mask| !WaveSettings::valid_mask(mask))
-            || !self.tactic_unlocked(Tactic::Formation(settings.formation))
-            || !self.tactic_unlocked(Tactic::Ability(settings.ability))
-            || !self.can_afford_wave_settings(phase, settings)
-            || settings == current
+            || !self.order_unlocked(WaveOrder::Formation(settings.formation))
+            || !self.order_unlocked(WaveOrder::Tactic(settings.tactic))
+            || settings == self.wave_settings(phase)
         {
             return false;
         }
-        self.resources[2] = (self.essence() - cost.saturating_sub(reserved))
-            .saturating_add(reserved.saturating_sub(cost));
         self.assault.waves[phase as usize] = settings;
         true
     }
 
-    pub(super) fn finish_tactic_preparations(&mut self, schedule: &[AssaultHatch]) {
-        for phase in AssaultPhase::ALL {
-            if !schedule.iter().any(|hatch| hatch.phase == phase) {
-                self.resources[2] = self
-                    .essence()
-                    .saturating_add(self.wave_settings(phase).tactic_cost());
+    pub(crate) fn restore_legacy_orders(&mut self, version: u32, day: bool) {
+        // Before v32, total harvest determined which orders could be prepared.
+        if version < 32 {
+            for (formation, threshold) in Formation::ALL
+                .into_iter()
+                .zip([0, 0, 12, 28, 12, 28, 28, 28])
+            {
+                if self.essence_gathered >= threshold {
+                    self.tactic_progress.unlocked |= WaveOrder::Formation(formation).bit();
+                }
+            }
+            for (tactic, threshold) in [
+                (Tactic::Stampede, 0),
+                (Tactic::Frenzy, 12),
+                (Tactic::Harden, 12),
+            ] {
+                if self.essence_gathered >= threshold {
+                    self.tactic_progress.unlocked |= WaveOrder::Tactic(tactic).bit();
+                }
+            }
+        }
+        for settings in self.assault.waves {
+            self.tactic_progress.unlocked |= WaveOrder::Formation(settings.formation).bit()
+                | WaveOrder::Tactic(settings.tactic).bit();
+            // v30–33 reserved Essence until nightfall. Return outstanding reservations once.
+            if version >= 30 && day {
+                let formation = [0, 8, 10, 16, 12, 14, 14, 14][settings.formation as usize];
+                let tactic = match settings.tactic {
+                    Tactic::Frenzy | Tactic::Harden => 12,
+                    Tactic::Stampede => 8,
+                    _ => 0,
+                };
+                self.resources[2] = self.essence().saturating_add(formation + tactic);
             }
         }
     }
@@ -608,56 +724,44 @@ impl Hive {
         self.deployment_with_overflow().0
     }
 
-    fn count_directions<'a>(
-        hatches: impl IntoIterator<Item = &'a Hatch>,
-    ) -> [usize; Approach::ALL.len()] {
-        let mut counts = [0; Approach::ALL.len()];
-        for hatch in hatches {
-            counts[hatch.approach as usize] += 1;
-        }
-        counts
+    pub(crate) fn restore_assault_history(&mut self) {
+        self.memory.nights[0].directions = std::mem::take(&mut self.legacy_directions);
     }
 
-    pub(super) fn record_assault_directions(&mut self) {
-        let spawned = self.spawned.min(self.assault_schedule.len());
-        if spawned > 0 {
-            self.previous_assault_directions =
-                Self::count_directions(self.wave.iter().take(spawned));
-        }
-    }
-
-    fn practiced_directions(&self, army_size: usize) -> [usize; Approach::ALL.len()] {
-        let previous_size: usize = self.previous_assault_directions.iter().sum();
-        if previous_size == 0 {
-            return [army_size; Approach::ALL.len()];
-        }
-        self.previous_assault_directions.map(|count| {
-            ((count as u128 * army_size as u128).div_ceil(previous_size as u128)) as usize
-        })
-    }
-
-    pub(crate) fn rerouted_brood(&self, waves: &[Vec<Hatch>; AssaultPhase::ALL.len()]) -> usize {
-        let allowed = self.practiced_directions(waves.iter().map(Vec::len).sum());
-        Self::count_directions(waves.iter().flatten())
-            .into_iter()
-            .zip(allowed)
-            .map(|(count, allowance)| count.saturating_sub(allowance))
-            .sum()
-    }
-
-    pub(crate) fn planned_hatch_bonus(
+    pub(super) fn memory_after(
         &self,
-        slot: usize,
-        hatch: Hatch,
-        mut bonus: AssaultBonus,
-    ) -> AssaultBonus {
-        let allowance = self.practiced_directions(self.wave.len())[hatch.approach as usize];
-        let previous = self.wave[..slot]
-            .iter()
-            .filter(|prior| prior.approach == hatch.approach);
-        if slot >= allowance && previous.take(allowance).count() == allowance {
-            bonus.damage = bonus.damage() * (1. - REROUTE_DAMAGE_PENALTY as f32 / 100.) - 1.;
+        hatches: impl Iterator<Item = (AssaultPhase, Hatch)>,
+    ) -> AssaultMemory {
+        let mut record = AssaultRecord::default();
+        for (phase, hatch) in hatches {
+            record.directions[hatch.approach as usize] += hatch.kind.breeding_cost();
+            let settings = self.wave_settings(phase);
+            record.tactics[phase as usize] = Some((settings.formation, settings.tactic));
         }
+        let mut memory = self.memory;
+        memory.nights.rotate_right(1);
+        memory.nights[0] = record;
+        memory
+    }
+
+    #[cfg(test)]
+    fn forecast_memory(&self, waves: &[Vec<Hatch>; AssaultPhase::ALL.len()]) -> AssaultMemory {
+        self.memory_after(
+            AssaultPhase::ALL
+                .into_iter()
+                .zip(waves)
+                .flat_map(|(phase, wave)| wave.iter().map(move |&hatch| (phase, hatch))),
+        )
+    }
+
+    pub(crate) fn memory_bonus(&self, phase: AssaultPhase, approach: Approach) -> u32 {
+        self.memory
+            .bonus(phase, self.wave_settings(phase), approach)
+    }
+
+    pub(crate) fn planned_hatch_bonus(&self, hatch: Hatch, planned: AssaultHatch) -> AssaultBonus {
+        let mut bonus = planned.bonus;
+        bonus.damage += self.memory_bonus(planned.phase, hatch.approach) as f32 / 100.;
         bonus
     }
 
@@ -668,10 +772,11 @@ impl Hive {
         [bool; Kind::HIVE.len()],
     ) {
         let roster = self.army_wave();
-        let total = roster.len();
-        let opening = total.div_ceil(4);
-        let opening_capacity = AssaultPhase::Opening.capacity(total);
-        let reserve = if total > 2 { (total / 5).max(1) } else { 0 };
+        let army = self.army_capacity();
+        let opening_limit = army.limit(AssaultPhase::Opening);
+        let mut opening_used = 0;
+        let mut default_opening = 0;
+        let mut remaining = army.total;
         let mut assignments = self.assault.assignments;
         for kind in Kind::HIVE {
             if let Some([opening, reserve]) = &mut assignments[kind.brood_index()] {
@@ -682,8 +787,22 @@ impl Hive {
         }
         let mut waves = std::array::from_fn(|_| Vec::new());
         let mut overflow = [false; Kind::HIVE.len()];
-        // Walk the existing species rotation once, retaining the approach of every hatch.
+        // Target a quarter of the capacity in Opening and a fifth in Reserve.
+        // Compute defaults independently of edits so moving one species leaves the others alone.
         for (index, hatch) in roster.into_iter().enumerate() {
+            let cost = hatch.kind.breeding_cost();
+            let default =
+                if army.brood > 2 && (remaining <= army.total / 5 || index + 1 == army.brood) {
+                    AssaultPhase::Reserve
+                } else if default_opening < army.total.div_ceil(4)
+                    && default_opening + cost <= opening_limit
+                {
+                    default_opening += cost;
+                    AssaultPhase::Opening
+                } else {
+                    AssaultPhase::Main
+                };
+            remaining -= cost;
             let phase = if let Some([opening, reserve]) = &mut assignments[hatch.kind.brood_index()]
             {
                 if *opening > 0 {
@@ -695,18 +814,17 @@ impl Hive {
                 } else {
                     AssaultPhase::Main
                 }
-            } else if index < opening {
-                AssaultPhase::Opening
-            } else if index >= total - reserve {
-                AssaultPhase::Reserve
             } else {
-                AssaultPhase::Main
+                default
             };
-            let phase = if phase == AssaultPhase::Opening
-                && waves[AssaultPhase::Opening as usize].len() >= opening_capacity
-            {
-                overflow[hatch.kind.brood_index()] = true;
-                AssaultPhase::Main
+            let phase = if phase == AssaultPhase::Opening {
+                if opening_used + cost <= opening_limit {
+                    opening_used += cost;
+                    phase
+                } else {
+                    overflow[hatch.kind.brood_index()] = true;
+                    AssaultPhase::Main
+                }
             } else {
                 phase
             };
@@ -718,9 +836,13 @@ impl Hive {
             (AssaultPhase::Reserve, AssaultPhase::Main),
         ] {
             let wave = &mut waves[from as usize];
-            if wave.len() > from.capacity(total)
-                && let Some(hatch) = wave.pop()
-            {
+            if army.brood > 1 && wave.len() == army.brood {
+                // A heavy brood may exceed the Opening limit on its own.
+                let lightest = wave
+                    .iter()
+                    .rposition(|hatch| hatch.kind.breeding_cost() == army.lightest)
+                    .unwrap();
+                let hatch = wave.remove(lightest);
                 overflow[hatch.kind.brood_index()] = true;
                 waves[to as usize].push(hatch);
             }
@@ -731,8 +853,14 @@ impl Hive {
                 let selected = Approach::ALL
                     .into_iter()
                     .filter(|&approach| settings.uses_approach(approach));
-                for (hatch, approach) in waves[phase as usize].iter_mut().zip(selected.cycle()) {
-                    hatch.approach = approach;
+                let mut loads = [0; Approach::ALL.len()];
+                for hatch in &mut waves[phase as usize] {
+                    let side = selected
+                        .clone()
+                        .min_by_key(|&side| loads[side as usize])
+                        .unwrap();
+                    hatch.approach = side;
+                    loads[side as usize] += hatch.kind.breeding_cost();
                 }
             }
         }
@@ -791,9 +919,8 @@ impl Hive {
         edit: impl FnOnce([usize; 3], [usize; 3]) -> Option<[usize; 3]>,
     ) -> bool {
         let (waves, overflow) = self.deployment_with_overflow();
-        let army_size = self.army_size();
-        let free =
-            AssaultPhase::ALL.map(|phase| phase.capacity(army_size) - waves[phase as usize].len());
+        let free = self.army_capacity().free(ArmyCapacity::used(&waves));
+        let slots = free.map(|capacity| capacity / kind.breeding_cost());
         let counts_for = |kind| -> [usize; AssaultPhase::ALL.len()] {
             std::array::from_fn(|index| {
                 waves[index]
@@ -802,7 +929,7 @@ impl Hive {
                     .count()
             })
         };
-        let Some(counts) = edit(counts_for(kind), free) else {
+        let Some(counts) = edit(counts_for(kind), slots) else {
             return false;
         };
         let opening = AssaultPhase::Opening as usize;
@@ -933,6 +1060,89 @@ impl Hive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_limits_and_edits_spend_whole_creatures_at_their_breeding_cost() {
+        let mut hive = Hive::default();
+        let [opening, main, reserve] = AssaultPhase::ALL;
+        let light = Kind::WoodAnt;
+        let heavy = Kind::StagBeetle;
+        hive.army[light.brood_index()][0] = 6;
+        hive.army[heavy.brood_index()][1] = 3;
+        hive.assault.assignments[light.brood_index()] = Some([1, 1]);
+        hive.assault.assignments[heavy.brood_index()] = Some([0, 0]);
+        let army = hive.army_capacity();
+        assert_eq!((army.brood, army.total), (9, 18));
+        assert_eq!(
+            AssaultPhase::ALL.map(|phase| army.limit(phase)),
+            [9, 17, 17]
+        );
+        assert_eq!(ArmyCapacity::used(&hive.deployment()), [1, 16, 1]);
+        assert!(!hive.set_wave_brood(heavy, opening, 3));
+        assert!(hive.set_wave_brood(heavy, opening, 2));
+        assert_eq!(ArmyCapacity::used(&hive.deployment()), [9, 8, 1]);
+        assert!(!hive.move_brood(light, reserve, opening, 1));
+        assert!(hive.move_brood(heavy, opening, main, 1));
+        assert!(hive.move_brood(light, main, opening, 4));
+        assert_eq!(ArmyCapacity::used(&hive.deployment()), [9, 8, 1]);
+        assert_eq!(hive.deployment()[0].len(), 6);
+    }
+
+    #[test]
+    fn small_armies_and_legacy_assignments_keep_the_heavy_brood_intact() {
+        let mut hive = Hive::default();
+        let [opening, main, reserve] = AssaultPhase::ALL;
+        let heavy = Kind::CrownTarantula;
+        hive.army[heavy.brood_index()][0] = 1;
+        assert_eq!(hive.army_capacity().limit(opening), 15);
+        assert!(hive.move_brood(heavy, opening, main, 1));
+        hive.army[heavy.brood_index()][0] = 2;
+        assert_eq!(hive.army_capacity().limit(main), 15);
+        assert_eq!(ArmyCapacity::used(&hive.deployment()), [15, 15, 0]);
+        assert!(!hive.move_brood(heavy, opening, main, 1));
+        assert!(hive.move_brood(heavy, main, reserve, 1));
+
+        hive.army[heavy.brood_index()][0] = 1;
+        hive.army[Kind::WoodAnt.brood_index()][1] = 1;
+        assert_eq!(hive.army_capacity().limit(opening), 8);
+        assert_eq!(ArmyCapacity::used(&hive.deployment()), [1, 15, 0]);
+        assert!(!hive.set_wave_brood(heavy, opening, 1));
+        assert_eq!(hive.schedule_assault().0.len(), 2);
+    }
+
+    #[test]
+    fn tunnels_balance_breeding_cost_when_purchasing_and_redirecting() {
+        let mut hive = Hive::default();
+        let light = Kind::WoodAnt;
+        let heavy = Kind::CrownTarantula;
+        hive.army[heavy.brood_index()][Approach::North as usize] = 1;
+        for side in [Approach::East, Approach::South, Approach::West] {
+            hive.army[light.brood_index()][side as usize] = 2;
+        }
+        assert_eq!(hive.hatch_for_purchase(light).approach, Approach::East);
+        hive.assault.assignments[light.brood_index()] = Some([1, 0]);
+        hive.assault.assignments[heavy.brood_index()] = Some([0, 0]);
+        let settings = WaveSettings::default()
+            .toggle_approach(Approach::South)
+            .toggle_approach(Approach::West);
+        assert!(hive.change_wave(AssaultPhase::Main, settings));
+        let [_, main, _] = hive.deployment();
+        let mut loads = [0; 4];
+        for hatch in main {
+            loads[hatch.approach as usize] += hatch.kind.breeding_cost();
+        }
+        assert_eq!(loads, [15, 5, 0, 0]);
+    }
+
+    #[test]
+    fn direction_memory_uses_the_breeding_capacity_that_actually_hatched() {
+        let mut hive = Hive::default();
+        hive.army[Kind::CrownTarantula.brood_index()][Approach::North as usize] = 1;
+        hive.army[Kind::WoodAnt.brood_index()][Approach::East as usize] = 5;
+        finish_assault(&mut hive);
+        assert_eq!(hive.memory.direction_bonus(Approach::North), 3);
+        assert_eq!(hive.memory.direction_bonus(Approach::East), 1);
+    }
 
     #[test]
     fn opening_capacity_limits_moves_and_legacy_deployments() {
@@ -1083,46 +1293,117 @@ mod tests {
         assert_eq!(east_only.toggle_approach(Approach::East), east_only);
     }
 
-    #[test]
-    fn shifting_the_army_weakens_only_brood_beyond_the_previous_route_share() {
-        let mut hive = Hive::default();
-        let kind = Kind::WoodAnt;
-        hive.army[kind.brood_index()][Approach::North as usize] = 7;
-        hive.army[kind.brood_index()][Approach::South as usize] = 1;
-        assert_eq!(hive.rerouted_brood(&hive.deployment()), 0);
+    fn finish_assault(hive: &mut Hive) {
+        let forecast = hive.forecast_memory(&hive.deployment());
         hive.begin_night();
         hive.spawned = hive.wave.len();
-        hive.end_wave();
-        assert_eq!(hive.rerouted_brood(&hive.deployment()), 0);
-        for phase in AssaultPhase::ALL {
-            let settings = hive
-                .wave_settings(phase)
-                .toggle_approach(Approach::North)
-                .toggle_approach(Approach::East)
-                .toggle_approach(Approach::West);
-            assert!(hive.change_wave(phase, settings));
+        hive.dawn();
+        assert!(hive.memory == forecast);
+    }
+
+    #[test]
+    fn consecutive_assaults_build_independent_direction_formation_and_tactic_bonuses() {
+        let mut hive = Hive::default();
+        hive.unlock_all_orders();
+        hive.army[Kind::WoodAnt.brood_index()][Approach::North as usize] = 1;
+        let phase = AssaultPhase::Opening;
+        let north = WaveSettings {
+            approach: Some(Approach::North),
+            formation: Formation::Concentrated,
+            tactic: Tactic::Frenzy,
+            ..Default::default()
+        };
+        assert!(hive.change_wave(phase, north));
+        for night in 0..=MEMORY_NIGHTS + 1 {
+            assert_eq!(hive.wave_settings(phase), north);
+            let streak = night.min(MEMORY_NIGHTS) as u32;
+            assert_eq!(hive.memory.direction_bonus(Approach::North), 4 * streak);
+            assert_eq!(hive.memory_bonus(phase, Approach::North), 8 * streak);
+            assert_eq!(hive.memory_bonus(phase, Approach::South), 4 * streak);
+            hive.begin_night();
+            let damage = hive
+                .planned_hatch_bonus(hive.wave[0], hive.assault_schedule[0])
+                .damage();
+            assert!((damage - (1.20 + 0.08 * streak as f32)).abs() < 1e-5);
+            hive.spawned = 1;
+            hive.dawn();
         }
-        assert_eq!(hive.rerouted_brood(&hive.deployment()), 7);
         let saved = ron::to_string(&hive).unwrap();
         let mut hive: Hive = ron::from_str(&saved).unwrap();
+        let south = WaveSettings {
+            approach: Some(Approach::South),
+            ..north
+        };
+        assert!(hive.change_wave(phase, south));
+        // Editing or resetting a plan never commits a change of approach.
+        assert!(hive.reset_assault());
+        assert!(hive.change_wave(phase, north));
+        assert_eq!(hive.memory_bonus(phase, Approach::North), 32);
+        assert!(hive.change_wave(phase, south));
+        assert_eq!(hive.memory_bonus(phase, Approach::South), 16);
+        finish_assault(&mut hive);
+        assert_eq!(hive.memory.direction_bonus(Approach::North), 0);
+        assert_eq!(hive.memory.direction_bonus(Approach::South), 4);
+        let changed = south.with_formation(Formation::Pincer);
+        assert!(hive.change_wave(phase, changed));
+        assert_eq!(hive.memory_bonus(phase, Approach::South), 12);
+        finish_assault(&mut hive);
+        assert!(hive.change_wave(phase, changed.with_tactic(Tactic::Rush)));
+        assert_eq!(hive.memory_bonus(phase, Approach::South), 10);
+        finish_assault(&mut hive);
+        assert!(hive.change_wave(phase, north));
+        assert_eq!(hive.memory_bonus(phase, Approach::North), 0);
+    }
+
+    #[test]
+    fn memory_follows_actual_hatches_and_lapses_for_unused_waves_and_sides() {
+        use super::super::Order;
+        let mut hive = Hive::default();
+        hive.army[Kind::WoodAnt.brood_index()][Approach::North as usize] = 4;
+        let [opening, main, reserve] = AssaultPhase::ALL;
+        let line = WaveOrder::Formation(Formation::Skirmish);
+        finish_assault(&mut hive);
+        assert_eq!(hive.memory.tactic_bonus(main, line), 2);
+        assert_eq!(
+            hive.memory
+                .tactic_bonus(main, WaveOrder::Tactic(Tactic::Rush)),
+            2
+        );
         hive.begin_night();
-        for (slot, &hatch) in hive.wave.iter().enumerate() {
-            let bonus = hive.planned_hatch_bonus(slot, hatch, hive.assault_schedule[slot].bonus);
-            let expected = if slot == 0 { 1. } else { 0.8 };
-            assert!((bonus.damage() - expected).abs() < 1e-5);
-        }
-        hive.spawned = hive.wave.len();
-        hive.end_wave();
-        assert_eq!(hive.rerouted_brood(&hive.deployment()), 0);
+        assert!(hive.apply(Order::Redirect(Approach::East), true, 0.));
+        let damage = |i: usize| {
+            hive.planned_hatch_bonus(hive.wave[i], hive.assault_schedule[i])
+                .damage()
+        };
+        assert!((damage(0) - 1.04).abs() < 1e-5);
+        assert!((damage(1) - 1.08).abs() < 1e-5);
+        hive.spawned = 2;
+        hive.dawn();
+        assert_eq!(hive.memory.direction_bonus(Approach::North), 6);
+        assert_eq!(hive.memory.direction_bonus(Approach::East), 2);
+        assert_eq!(hive.memory.tactic_bonus(opening, line), 4);
+        assert_eq!(hive.memory.tactic_bonus(main, line), 4);
+        assert_eq!(hive.memory.tactic_bonus(reserve, line), 0);
+        finish_assault(&mut hive);
+        assert_eq!(hive.memory.direction_bonus(Approach::East), 0);
+        assert_eq!(hive.memory.tactic_bonus(reserve, line), 2);
+        hive.army = Default::default();
+        finish_assault(&mut hive);
+        assert_eq!(hive.memory_bonus(opening, Approach::North), 0);
     }
 
     #[test]
     fn older_assault_assignments_extend_to_the_current_roster() {
         #[derive(Serialize)]
+        enum LegacyAbility {
+            None,
+        }
+
+        #[derive(Serialize)]
         struct LegacyWave {
             release: u8,
             formation: Formation,
-            ability: WaveAbility,
+            ability: LegacyAbility,
         }
 
         #[derive(Serialize)]
@@ -1135,7 +1416,7 @@ mod tests {
             waves: [0, 11, 22].map(|release| LegacyWave {
                 release,
                 formation: Formation::Skirmish,
-                ability: WaveAbility::None,
+                ability: LegacyAbility::None,
             }),
             assignments: [None; 20],
         };
@@ -1161,9 +1442,9 @@ mod tests {
         hive.evolution[48] = true;
 
         hive.restore_legacy_assault_tactics(7, true);
-        hive.restore_tactic_unlocks();
+        hive.restore_legacy_orders(29, false);
         assert_eq!(hive.essence(), 18);
-        assert!(hive.tactic_unlocked(Tactic::Ability(WaveAbility::Frenzy)));
+        assert!(hive.order_unlocked(WaveOrder::Tactic(Tactic::Frenzy)));
         assert_eq!(hive.wave_settings(phase).formation, Formation::Concentrated);
 
         hive.restore_legacy_assault_tactics(7, false);
@@ -1182,7 +1463,7 @@ fn deployment_orders_validate_tactics_and_keep_exact_brood_counts_after_refunds(
     let phase = AssaultPhase::Opening;
     let mut settings = hive.wave_settings(phase);
     settings.formation = Formation::Concentrated;
-    settings.ability = WaveAbility::Rally;
+    settings.tactic = Tactic::Stampede;
     assert!(!hive.apply(Order::ChangeWave(phase, settings), false, 0.));
     settings = settings.with_formation(Formation::Pincer);
     assert!(!hive.apply(Order::ChangeWave(phase, settings), false, 0.));
@@ -1192,13 +1473,13 @@ fn deployment_orders_validate_tactics_and_keep_exact_brood_counts_after_refunds(
     for _ in 0..14 {
         hive.dawn();
     }
-    hive.restore_tactic_unlocks();
+    assert!(!hive.apply(Order::ChangeWave(phase, settings), false, 0.));
+    hive.unlock_all_orders();
     hive.evolution_points = 0;
-    settings = settings.with_ability(WaveAbility::None);
     let essence = hive.essence();
     assert!(!hive.apply(Order::ChangeWave(phase, settings), true, 0.));
     assert!(hive.apply(Order::ChangeWave(phase, settings), false, 0.));
-    assert_eq!(hive.essence(), essence - 16);
+    assert_eq!(hive.essence(), essence);
     assert_eq!(hive.evolution_points(), 0);
     assert!(!hive.ready[super::Side::Hive.index()]);
     assert!(!hive.apply(Order::ChangeWave(phase, settings), false, 0.));
@@ -1228,93 +1509,115 @@ fn deployment_orders_validate_tactics_and_keep_exact_brood_counts_after_refunds(
 }
 
 #[test]
-fn tactics_spend_essence_for_one_assault_and_refund_empty_waves() {
-    use super::{Order, WorkerRole};
-
+fn discoveries_are_permanent_unique_and_limited_to_the_chosen_category() {
+    use super::Order;
     let mut hive = Hive::default();
-    let [opening, main, reserve] = AssaultPhase::ALL;
-    hive.essence_gathered = 12;
-    hive.restore_tactic_unlocks();
-    let concentrated = hive
-        .wave_settings(opening)
-        .with_formation(Formation::Concentrated);
-    let rally = concentrated.with_ability(WaveAbility::Rally);
-    assert!(hive.apply(Order::ChangeWave(opening, concentrated), false, 0.));
-    assert_eq!(hive.essence(), 0);
-    let main_rally = hive.wave_settings(main).with_ability(WaveAbility::Rally);
-    assert!(!hive.apply(Order::ChangeWave(main, main_rally), false, 0.));
-    assert!(!hive.apply(Order::ChangeWave(opening, rally), false, 0.));
-    hive.resources[2] = 8;
-    assert!(hive.apply(Order::ChangeWave(opening, rally), false, 0.));
-    assert_eq!(hive.essence(), 0);
-    assert_eq!(hive.reserved_tactic_essence(), 16);
-    assert_eq!(
-        hive.wave_settings(opening).formation,
-        Formation::Concentrated
-    );
-
-    assert!(hive.apply(
-        Order::Assign {
-            chamber: WorkerRole::Resin as usize,
-            workers: 1
-        },
-        false,
-        0.
-    ));
-    assert!(hive.apply(
-        Order::Assign {
-            chamber: WorkerRole::Essence as usize,
-            workers: 3
-        },
-        false,
-        0.
-    ));
-    let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
-    assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+    let categories = [OrderCategory::Formation, OrderCategory::Tactic];
+    let counts = |hive: &Hive| {
+        categories.map(|category| {
+            category
+                .choices()
+                .into_iter()
+                .filter(|&order| hive.order_unlocked(order))
+                .count()
+        })
+    };
+    assert_eq!(counts(&hive), [1, 1]);
+    let phase = AssaultPhase::Opening;
+    let starter = hive.wave_settings(phase);
+    assert_eq!(starter.formation, Formation::Skirmish);
+    assert_eq!(starter.tactic, Tactic::Rush);
+    for settings in [
+        starter.with_formation(Formation::Pincer),
+        starter.with_tactic(Tactic::Frenzy),
+    ] {
+        assert!(!hive.apply(Order::ChangeWave(phase, settings), false, 0.));
+    }
+    for (index, category) in categories.into_iter().enumerate() {
+        let order = Order::Discover(category);
+        hive.resources[2] = TACTIC_DISCOVERY_COST - 1;
+        assert!(!hive.apply(order, false, 0.));
+        assert_eq!(hive.essence(), TACTIC_DISCOVERY_COST - 1);
+        hive.resources[2] = TACTIC_DISCOVERY_COST * 8;
+        assert!(!hive.apply(order, true, 0.));
+        for _ in 1..8 {
+            let mut expected = counts(&hive);
+            expected[index] += 1;
+            let before = hive.essence();
+            assert!(hive.apply(order, false, 0.));
+            assert_eq!(counts(&hive), expected);
+            assert_eq!(hive.essence(), before - TACTIC_DISCOVERY_COST);
+        }
+        assert!(!hive.apply(order, false, 0.));
+        assert_eq!(hive.essence(), TACTIC_DISCOVERY_COST);
+    }
+    hive.resources[2] = 0;
+    let paired = starter
+        .with_formation(Formation::Pincer)
+        .with_tactic(Tactic::Frenzy);
+    for phase in AssaultPhase::ALL {
+        assert!(hive.apply(Order::ChangeWave(phase, paired), false, 0.));
+    }
+    hive.army[Kind::WoodAnt.brood_index()][Approach::West as usize] = 1;
     hive.begin_night();
-    assert_eq!(hive.wave_settings(opening), rally);
-    assert!((hive.assault_schedule[0].bonus.speed() - 1.15).abs() < 1e-5);
-    hive.dawn();
-    assert_eq!(hive.wave_settings(opening).ability, WaveAbility::None);
-    assert_eq!(hive.essence(), 6);
-    hive.dawn();
-    let diversion = hive
-        .wave_settings(reserve)
-        .with_formation(Formation::Diversion);
-    assert!(hive.apply(Order::ChangeWave(reserve, diversion), false, 0.));
     assert_eq!(hive.essence(), 0);
-    hive.begin_night();
-    assert_eq!(hive.essence(), 12);
-    assert!(hive.tactic_unlocked(Tactic::Formation(Formation::Diversion)));
-    assert!(!hive.tactic_unlocked(Tactic::Formation(Formation::Pincer)));
+    assert!((hive.assault_schedule[0].bonus.damage() - 1.30).abs() < 1e-5);
+    hive.dawn();
+    assert_eq!(hive.essence(), hive.income()[2]);
+    for phase in AssaultPhase::ALL {
+        assert_eq!(hive.wave_settings(phase), paired);
+    }
+    assert!(hive.apply(Order::ResetAssault, false, 0.));
+    let hive: Hive = ron::from_str(&ron::to_string(&hive).unwrap()).unwrap();
+    assert_eq!(hive.wave_settings(phase), starter);
+    assert_eq!(counts(&hive), [8, 8]);
 }
 
 #[test]
-fn tactic_discoveries_are_unique_and_survive_resets_and_saves() {
-    use super::Order;
-    let mut hive = Hive::default();
-    let order = Order::DiscoverTactic;
-    let total = Tactic::all().count();
-    hive.resources[2] = TACTIC_DISCOVERY_COST - 1;
-    assert!(!hive.apply(order, false, 0.));
-    hive.resources[2] = TACTIC_DISCOVERY_COST * (total as u32 + 1);
-    assert!(!hive.apply(order, true, 0.));
-    let mut seen = Vec::new();
-    for _ in 0..total {
-        assert!(hive.apply(order, false, 0.));
-        let tactic = hive.latest_tactic().unwrap();
-        assert!(!seen.contains(&tactic));
-        assert!(hive.tactic_unlocked(tactic));
-        seen.push(tactic);
+fn discovery_sequence_varies_by_seed_and_resumes_after_loading() {
+    let mut outcomes = std::collections::BTreeSet::new();
+    for seed in 0..32 {
+        let mut hive = Hive::default();
+        hive.tactic_progress.seed = seed;
+        hive.resources[2] = 18;
+        assert!(hive.discover(OrderCategory::Tactic));
+        outcomes.insert(hive.tactic_progress.unlocked);
+        let mut restored: Hive = ron::from_str(&ron::to_string(&hive).unwrap()).unwrap();
+        for category in [OrderCategory::Formation, OrderCategory::Tactic] {
+            assert!(hive.discover(category));
+            assert!(restored.discover(category));
+            assert_eq!(
+                hive.tactic_progress.unlocked,
+                restored.tactic_progress.unlocked
+            );
+        }
     }
-    assert!(!hive.apply(order, false, 0.));
-    let phase = AssaultPhase::Opening;
-    let settings = hive.wave_settings(phase).toggle_approach(Approach::West);
-    assert!(hive.apply(Order::ChangeWave(phase, settings), false, 0.));
-    assert!(hive.apply(Order::ResetAssault, false, 0.));
-    let saved = ron::to_string(&hive).unwrap();
-    let hive: Hive = ron::from_str(&saved).unwrap();
-    assert_eq!(hive.latest_tactic(), seen.last().copied());
-    assert!(seen.into_iter().all(|tactic| hive.tactic_unlocked(tactic)));
-    assert_eq!(hive.essence(), TACTIC_DISCOVERY_COST);
+    assert!(outcomes.len() > 1);
+}
+
+#[test]
+fn tactics_only_buff_matching_brood_and_stack_with_formations() {
+    for tactic in Tactic::ALL {
+        let settings = WaveSettings::default().with_tactic(tactic);
+        let mut matched = 0;
+        for kind in Kind::HIVE {
+            let bonus = AssaultBonus::new(settings, kind, false);
+            let mut baseline = AssaultBonus::default();
+            if kind.brood_path() == BroodPath::Swarm {
+                baseline.protection = 0.05;
+            }
+            assert_eq!(bonus != baseline, tactic.applies_to(kind));
+            matched += usize::from(bonus != baseline);
+        }
+        assert!((1..Kind::HIVE.len()).contains(&matched));
+    }
+    let air = WaveSettings::default()
+        .with_formation(Formation::Spearhead)
+        .with_tactic(Tactic::Slipstream);
+    assert!((AssaultBonus::new(air, Kind::FireWasp, false).speed() - 1.38).abs() < 1e-5);
+    assert!(AssaultBonus::new(air, Kind::StagBeetle, false).is_default());
+    let armor = WaveSettings::default()
+        .with_formation(Formation::Vanguard)
+        .with_tactic(Tactic::Harden);
+    assert!((AssaultBonus::new(armor, Kind::StagBeetle, false).damage_taken() - 0.73).abs() < 1e-5);
 }

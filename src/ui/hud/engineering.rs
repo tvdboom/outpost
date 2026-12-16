@@ -368,14 +368,11 @@ fn trap_stats(view: &mut egui::Ui, battle: &Battle, trap: &Trap) {
                 (Glyph::Damage, &format!("{PIT_DAMAGE} damage"), "Damage"),
                 (Glyph::Clock, &slow(PIT_SLOW_DURATION), "Slow duration"),
             ],
-            &[
-                (
-                    Glyph::Group,
-                    "No AoE",
-                    "Affects only the enemy that triggers it",
-                ),
-                (Glyph::Trap, &uses(), "Remaining uses"),
-            ],
+            &[(
+                Glyph::Trap,
+                &format!("{}/{} points", trap.charges, trap.kind.charges()),
+                "Remaining pit capacity",
+            )],
         ),
         TrapKind::Stakes | TrapKind::MetalBarrier | TrapKind::StoneBarrier => {
             let health = trap.barrier_health().ceil();
@@ -771,10 +768,7 @@ fn placed_trap_popover_shows_details_and_controls_by_phase() {
             TrapKind::Shock,
             &["36 damage", "6.8 m radius", "2.4s slow", "1 use left"],
         ),
-        (
-            TrapKind::Pit,
-            &["28 damage", "No AoE", "4.5s slow", "30 uses left"],
-        ),
+        (TrapKind::Pit, &["28 damage", "4.5s slow", "30/30 points"]),
         (TrapKind::Stakes, &["125/125 health"]),
         (TrapKind::MetalBarrier, &["230/230 health"]),
     ] {

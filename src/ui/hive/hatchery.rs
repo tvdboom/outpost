@@ -6,7 +6,10 @@ use crate::{
     hive::{Adaptations, BroodPath, Hive, Order, Side, mutation_power},
     ui::{
         day::{quantity_control, quantity_control_width},
-        hud::{Glyph, brood_combat_stats, brood_stat, brood_tactical_notes, inspector_balances},
+        hud::{
+            Glyph, brood_combat_stats, brood_stat, brood_tactical_notes, inspector_balances,
+            purchase::PurchaseBlocker,
+        },
         interface::{ACCENT, INK, MUTED, brood_portrait_uv, scrollbar_cursor},
         mobile,
     },
@@ -172,10 +175,19 @@ fn brood_row(
     let purchase_blocker = (affordable == 0).then(|| {
         let [biomass, resin] = hive.hatch_price(kind);
         match requirement {
-            Some(project) => format!("Requires {}", project.spec().name),
-            None if hive.resources[0] < biomass => "Not enough Biomass".to_owned(),
-            None if hive.resources[1] < resin => "Not enough Resin".to_owned(),
-            None => "Not enough breeding capacity today".to_owned(),
+            Some(project) => PurchaseBlocker::Research(format!("Requires {}", project.spec().name)),
+            None if hive.resources[0] < biomass => {
+                PurchaseBlocker::Resources("Not enough Biomass".into())
+            }
+            None if hive.resources[1] < resin => {
+                PurchaseBlocker::Resources("Not enough Resin".into())
+            }
+            None if hive.breeding_remaining() + hive.stored_eggs() >= kind.brood().breeding => {
+                PurchaseBlocker::Resources(
+                    "Assign eggs in the Fermentation chamber for more capacity".into(),
+                )
+            }
+            None => PurchaseBlocker::Resources("Not enough breeding capacity today".into()),
         }
     });
     let boss = kind == Kind::CrownTarantula;
@@ -216,17 +228,8 @@ fn brood_row(
             )
             .wrap(),
         );
-        if let Some(reason) = purchase_blocker.as_deref() {
-            let warning = egui::WidgetText::from(RichText::new(reason).color(Color32::LIGHT_RED))
-                .into_galley(
-                    view,
-                    Some(egui::TextWrapMode::Wrap),
-                    view.available_width(),
-                    egui::FontSelection::Default,
-                );
-            let space = portrait_bottom - view.next_widget_position().y - warning.size().y;
-            view.add_space(space.max(12.));
-            view.label(warning);
+        if let Some(blocker) = &purchase_blocker {
+            blocker.show_below(view, portrait_bottom);
         }
     };
     let notes = |view: &mut egui::Ui| {
@@ -249,15 +252,7 @@ fn brood_row(
             Layout::top_down(Align::Center),
             |view| {
                 view.set_width(controls_width);
-                quantity_controls(
-                    view,
-                    hive,
-                    kind,
-                    count,
-                    control_size,
-                    affordable,
-                    purchase_blocker.as_deref().unwrap_or("Hatch one"),
-                )
+                quantity_controls(view, hive, kind, count, control_size, affordable)
             },
         )
         .inner
@@ -371,7 +366,6 @@ fn quantity_controls(
     count: usize,
     size: f32,
     affordable: u32,
-    increase_hint: &str,
 ) -> Option<Order> {
     let count = u32::try_from(count).unwrap_or(u32::MAX);
     let refundable = hive.refundable_brood(kind);
@@ -386,7 +380,7 @@ fn quantity_controls(
         size,
         count,
         count.saturating_sub(refundable)..=count.saturating_add(affordable),
-        [&value_hint, increase_hint, decrease_hint],
+        [&value_hint, "Hatch one", decrease_hint],
     )?;
     if next > count {
         Some(Order::AddBrood(hive.hatch_for_purchase(kind), next - count))
@@ -444,12 +438,14 @@ mod tests {
                         .clone()
                         .find(|text| text.galley.text() == kind.brood().description)
                         .unwrap();
-                    assert_eq!(
-                        warning.galley.job.sections[0].format.color,
-                        Color32::LIGHT_RED
-                    );
+                    let color = if warning.galley.text().starts_with("Requires ") {
+                        PurchaseBlocker::Research(String::new()).style().text
+                    } else {
+                        crate::ui::hud::WALL_DANGER
+                    };
+                    assert_eq!(warning.galley.job.sections[0].format.color, color);
                     assert_eq!(warning.pos.x, description.pos.x);
-                    assert!(warning.pos.y - description.visual_bounding_rect().bottom() >= 12.);
+                    assert!(warning.pos.y > description.visual_bounding_rect().bottom());
                     if width >= 800. {
                         let portrait = output
                             .shapes

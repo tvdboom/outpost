@@ -20,8 +20,9 @@ mod work;
 
 const DROP_AT: f32 = 1.53;
 const LAND_AT: f32 = 2.13;
-const TUNNEL_SHRINK: f32 = 32.;
-const TUNNEL_FADE: f32 = 12.;
+// About three walking cycles from the entrance to the back of a passage.
+const TUNNEL_SHRINK: f32 = 68.;
+const TUNNEL_FADE: f32 = 34.;
 
 pub(super) fn draw(
     painter: &Painter,
@@ -38,9 +39,10 @@ pub(super) fn draw(
         (map.to, smoothstep(map.mix * 2. - 1.))
     };
     let floor = stage.floor();
-    let queen_width = queen::animated_width(painter.ctx(), hive.breeding_capacity());
+    let queen_width =
+        queen::animated_width(painter.ctx(), hive.daily_breeding_capacity(), scale(map));
     let (laying_spot, age) = work::laying_egg(stage, time);
-    let queen = queen::Queen::new(floor, queen_width, scale(map), time, age);
+    let mut queen = queen::Queen::new(floor, queen_width, scale(map), time, age);
     let mut workers = Vec::new();
     let mut residents = Vec::new();
     let mut add_workers = |workers: &mut Vec<Worker>, role: fn(usize) -> ResidentId| {
@@ -54,10 +56,27 @@ pub(super) fn draw(
     let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
     if fermentation_visible {
         fermentation::surface(painter, map, time, opened);
+        if let Some(egg) = ui.hive_egg {
+            // The two shallow shelves above the main pool each hold one clutch.
+            const SHELVES: [(Pos2, f32); Hive::EGG_LIMIT as usize] = [
+                (pos2(528., 606.), -0.3),
+                (pos2(544., 604.), 0.1),
+                (pos2(560., 602.), 0.38),
+                (pos2(494., 624.), -0.38),
+                (pos2(510., 624.), 0.22),
+                (pos2(526., 621.), 0.42),
+            ];
+            for (point, tilt) in SHELVES.into_iter().take(hive.stored_eggs() as usize) {
+                work::bed_egg(painter, map, egg, point, tilt, opened);
+            }
+        }
     }
     if ui.hive_worker.is_some() {
+        work::biomass_patch(painter, map, stage, opacity);
         work::chambers(&mut workers, stage, hive, time);
         add_workers(&mut workers, ResidentId::Researcher);
+        work::foragers(&mut workers, stage, hive, time, &mut queen);
+        add_workers(&mut workers, ResidentId::Forager);
         traffic::workers(&mut workers, stage, time);
         add_workers(&mut workers, ResidentId::Traveler);
         if fermentation_visible {
@@ -90,10 +109,7 @@ pub(super) fn draw(
         );
         if ui.hive_queen.is_some() {
             for (slot, worker) in work::attendants(stage, attendants, time, &queen).enumerate() {
-                residents.push((
-                    ResidentId::Attendant(slot),
-                    Resident::Attendant(worker, floor.queen_anchor.y),
-                ));
+                residents.push((ResidentId::Attendant(slot), Resident::Worker(worker)));
             }
         }
     }
@@ -110,13 +126,20 @@ pub(super) fn draw(
         time,
         ui.hive_worker,
     );
-    residents.sort_by(|(_, a), (_, b)| a.depth().total_cmp(&b.depth()));
-    let foreground =
-        residents.partition_point(|(_, resident)| resident.depth() < floor.queen_anchor.y);
+    // The queen's feet can sit well below her jaws. Keep workers touching
+    // her face in front of the sprite, including on the way back out.
+    let depth = |(id, resident): &(ResidentId, Resident)| match id {
+        ResidentId::Attendant(_) | ResidentId::Forager(_) => {
+            resident.depth().max(floor.queen_anchor.y)
+        }
+        _ => resident.depth(),
+    };
+    residents.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
+    let foreground = residents.partition_point(|resident| depth(resident) < floor.queen_anchor.y);
     let paint_residents = |residents: &[(ResidentId, Resident)]| {
         for (_, resident) in residents {
             match resident {
-                Resident::Worker(worker) | Resident::Attendant(worker, _) => {
+                Resident::Worker(worker) => {
                     if let Some(texture) = ui.hive_worker {
                         draw_worker(painter, map, texture, ui.hive_egg, worker, opacity);
                     }
@@ -163,8 +186,12 @@ struct Worker {
 }
 
 impl Worker {
+    fn width(&self) -> f32 {
+        46. * self.size * floor_perspective(self.ground)
+    }
+
     fn sprite_bounds(&self, feet: Pos2, scale: f32, texture: SizedTexture) -> Rect {
-        let width = 46. * self.size * floor_perspective(self.ground) * scale;
+        let width = self.width() * scale;
         let height = width * (texture.size.y / 6.) / (texture.size.x / WORKER_WALK_FRAMES as f32);
         Rect::from_min_size(feet - vec2(width * 0.5, height * 0.76), vec2(width, height))
     }
@@ -175,6 +202,7 @@ impl Worker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ResidentId {
     Researcher(usize),
+    Forager(usize),
     Traveler(usize),
     Stirrer(usize),
     Attendant(usize),
@@ -185,7 +213,6 @@ enum ResidentId {
 
 enum Resident {
     Worker(Worker),
-    Attendant(Worker, f32),
     Brood(traffic::Brood),
 }
 
@@ -193,7 +220,6 @@ impl Resident {
     fn depth(&self) -> f32 {
         match self {
             Self::Worker(worker) => worker.ground.y,
-            Self::Attendant(worker, queen_depth) => worker.ground.y.max(*queen_depth),
             Self::Brood(brood) => brood.ground().y,
         }
     }
@@ -202,10 +228,11 @@ impl Resident {
 enum Motion {
     Walk(f32),
     Work(f32),
+    Feed(f32),
 }
 
 fn tunnel_appearance(distance: f32) -> (f32, f32) {
-    let scale = egui::lerp(0.28..=1., smoothstep(distance / TUNNEL_SHRINK));
+    let scale = egui::lerp(0.42..=1., smoothstep(distance / TUNNEL_SHRINK));
     let opacity = smoothstep(distance / TUNNEL_FADE);
     (scale, opacity)
 }
@@ -226,7 +253,6 @@ fn draw_worker(
     let feet = project(map, worker.ground);
     let bounds = worker.sprite_bounds(feet, scale(map).x * tunnel_scale, texture);
     let width = bounds.width();
-    let height = bounds.height();
     let rows = 6.;
     let columns = WORKER_WALK_FRAMES as f32;
     let vertical = worker.heading.x.abs() * 0.67;
@@ -240,6 +266,7 @@ fn draw_worker(
     let (row, phase) = match worker.motion {
         Motion::Walk(distance) => (row, distance / (21. * worker.size.max(0.65))),
         Motion::Work(phase) => (row + 3., phase),
+        Motion::Feed(reach) => (5., 0.5 * reach),
     };
     let frame = phase.rem_euclid(1.) * columns;
     let texel = vec2(0.5 / texture.size.x, 0.5 / texture.size.y);
@@ -268,19 +295,12 @@ fn draw_worker(
     );
     if let Some(cargo) = &worker.cargo {
         let facing = if worker.heading.x < 0. { -1. } else { 1. };
-        let (reach, lip) = match row as u8 % 3 {
-            1 => (0.39, 0.74),
-            2 => (0.43, 0.54),
-            _ => (0.43, 0.64),
-        };
-        let pitch = (phase * std::f32::consts::TAU).cos();
-        let mouth =
-            bounds.center_top() + vec2(width * facing * reach, height * (lip + pitch * 0.023));
         cargo.paint(
             painter,
             map,
             egg,
-            (mouth, facing * pitch, tunnel_scale),
+            (bounds, row as u8, phase, facing),
+            tunnel_scale,
             alpha,
         );
     }
@@ -422,7 +442,7 @@ mod tests {
     };
 
     #[test]
-    fn colony_traffic_keeps_visible_bodies_apart_at_each_stage() {
+    fn colony_traffic_keeps_visible_bodies_apart_and_off_the_eggs_at_each_stage() {
         let residents = [
             SizedTexture::new(egui::TextureId::User(1), [2304., 768.]),
             brood_texture(egui::TextureId::User(2)),
@@ -439,9 +459,7 @@ mod tests {
             hive.apply_cheat(true);
         }
         hive.nests = 7;
-        for kind in crate::ui::assets::COLONY_BROOD_KINDS {
-            assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
-        }
+        hive.grant_brood(6);
         for role in [WorkerRole::Evolution, WorkerRole::Biomass] {
             assert!(hive.apply(
                 Order::Assign {
@@ -453,7 +471,7 @@ mod tests {
             ));
         }
 
-        for size in [ART_SIZE, vec2(390., 740.)] {
+        for size in [ART_SIZE, vec2(390., 740.), vec2(1680., 800.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             for stage in Stage::ALL {
@@ -483,7 +501,13 @@ mod tests {
                             }
                             seen[index] = true;
                             let extent = a.pos.distance(b.pos).max(a.pos.distance(c.pos));
-                            Some((mesh.calc_bounds().center(), extent))
+                            let center = mesh.calc_bounds().center();
+                            let delta = (center - project(&map, stage.floor().nest)) / scale(&map);
+                            assert!(
+                                delta.x.abs() > 44. || delta.y.abs() > 26.,
+                                "{stage:?} at {time}s, body on eggs at {delta:?}"
+                            );
+                            Some((center, extent))
                         })
                         .collect();
                     if step >= 30 {
@@ -520,14 +544,9 @@ mod tests {
                 for _ in 0..3 {
                     hive.apply_cheat(false);
                 }
-                let biomass = hive.population()
-                    - workers
-                    - hive.assigned(WorkerRole::Resin)
-                    - hive.assigned(WorkerRole::Essence);
-                for (role, workers) in [
-                    (WorkerRole::Evolution, workers),
-                    (WorkerRole::Biomass, biomass),
-                ] {
+                // The west ramp passes through the pool's bounding box.
+                for (role, workers) in [(WorkerRole::Biomass, 0), (WorkerRole::Evolution, workers)]
+                {
                     if hive.assigned(role) != workers {
                         assert!(hive.apply(
                             Order::Assign {
@@ -555,11 +574,63 @@ mod tests {
     }
 
     #[test]
+    fn biomass_assignments_add_visible_ants_up_to_the_chamber_limit() {
+        let vp = Rect::from_min_size(Pos2::ZERO, ART_SIZE);
+        let mut ui = Interface::default();
+        let texture = SizedTexture::new(egui::TextureId::User(10), [2304., 768.]);
+        ui.hive_worker = Some(texture);
+        let mut hive = Hive::default();
+        for _ in 0..3 {
+            hive.apply_cheat(false);
+        }
+        for stage in Stage::ALL {
+            let map = Map::new(vp, stage as usize as f32);
+            // Without the queen texture, unassigned attendants stay out of the count.
+            let count = |hive: &Hive, time| {
+                let mut output = egui::Context::default().run_ui(Default::default(), |view| {
+                    draw(view.painter(), &map, &ui, hive, time, 0.);
+                });
+                output.textures_delta.clear();
+                output
+                    .shapes
+                    .iter()
+                    .filter(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Mesh(mesh)
+                        if mesh.texture_id == texture.id && vp.contains_rect(mesh.calc_bounds()))
+                    })
+                    .count()
+            };
+            for time in [0., 4., 8.5, 12.] {
+                let mut baseline = 0;
+                for assigned in [0, 1, 3, 10, 12] {
+                    assert!(hive.apply(
+                        Order::Assign {
+                            chamber: WorkerRole::Biomass as usize,
+                            workers: assigned
+                        },
+                        false,
+                        0.,
+                    ));
+                    let visible = count(&hive, time);
+                    if assigned == 0 {
+                        baseline = visible;
+                    }
+                    assert_eq!(
+                        visible,
+                        baseline + assigned.min(10) as usize,
+                        "{stage:?} at {time}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn queen_grows_linearly_with_breeding_capacity_in_every_cavern() {
         let queen = SizedTexture::new(egui::TextureId::User(1), [900., 450.]);
         let mut ui = Interface::default();
         ui.hive_queen = Some(queen);
-        for size in [ART_SIZE, vec2(390., 740.)] {
+        for size in [ART_SIZE, vec2(390., 740.), vec2(1680., 800.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let maps = Stage::ALL.map(|stage| Map::new(vp, stage as usize as f32));
@@ -585,6 +656,13 @@ mod tests {
                     })
                     .unwrap();
                 assert!(map.rect.contains_rect(bounds), "{size:?} at {time}");
+                if matches!(map.from, Stage::Expanded | Stage::Mature) {
+                    let shelf = project(map, pos2(550., 190.));
+                    assert!(
+                        bounds.top() > shelf.y,
+                        "queen covers the rear shelf at {size:?}"
+                    );
+                }
                 bounds.width() / scale(map).x
             };
             let mut hive = Hive::default();
@@ -627,17 +705,17 @@ mod tests {
     }
 
     #[test]
-    fn workers_keep_their_size_until_the_tunnel_entrance() {
-        let (approach_scale, approach_opacity) = tunnel_appearance(40.);
-        let (mouth_scale, mouth_opacity) = tunnel_appearance(16.);
-        let (inside_scale, inside_opacity) = tunnel_appearance(6.);
+    fn tunnel_scale_eases_over_several_strides_before_fading() {
+        let (approach_scale, approach_opacity) = tunnel_appearance(75.);
+        let (mouth_scale, mouth_opacity) = tunnel_appearance(40.);
+        let (inside_scale, inside_opacity) = tunnel_appearance(17.);
         let (end_scale, end_opacity) = tunnel_appearance(0.);
 
         assert_eq!((approach_scale, approach_opacity), (1., 1.));
-        assert!(mouth_scale < approach_scale);
+        assert!(mouth_scale < approach_scale && mouth_scale > 0.7);
         assert_eq!(mouth_opacity, 1.);
         assert!(end_scale < inside_scale && inside_scale < mouth_scale);
-        assert!(end_opacity < inside_opacity && inside_opacity < mouth_opacity);
+        assert!((0.4..0.6).contains(&inside_opacity));
         assert_eq!(end_opacity, 0.);
     }
 
@@ -682,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_colony_draws_owned_small_brood_at_species_scale() {
+    fn starting_colony_animates_owned_brood_at_species_scale() {
         use crate::{
             hive::animation::{
                 COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_ROWS_PER_KIND,
@@ -699,23 +777,28 @@ mod tests {
         let texture = brood_texture(egui::TextureId::User(11));
         let mut ui = Interface::default();
         ui.hive_brood = Some(texture);
-        let kinds = [Kind::SandSpider, Kind::DustMite];
+        let kinds = [
+            Kind::SandSpider,
+            Kind::DustMite,
+            Kind::RootGrub,
+            Kind::RedScorpion,
+            Kind::BroodSpider,
+        ];
         hive.apply_cheat(true);
         for kind in kinds {
             assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
         }
 
-        let mut frames = [
-            std::collections::BTreeSet::new(),
-            std::collections::BTreeSet::new(),
-        ];
+        let mut frames = kinds.map(|_| std::collections::BTreeSet::new());
         let mut facings = frames.clone();
-        let mut largest = [0_f32; 2];
+        let mut largest = kinds.map(|_| 0_f32);
+        let mut seen_together = false;
         for step in 0..100 {
             let mut output = ctx.run_ui(Default::default(), |view| {
                 draw(view.painter(), &map, &ui, &hive, step as f32 * 0.2, 0.);
             });
             output.textures_delta.clear();
+            let mut visible = kinds.map(|_| false);
             for shape in output.shapes {
                 if let egui::Shape::Mesh(mesh) = shape.shape
                     && mesh.texture_id == texture.id
@@ -726,6 +809,7 @@ mod tests {
                         .iter()
                         .position(|kind| *kind == COLONY_BROOD_KINDS[row as usize])
                         .expect("only owned brood should be visible");
+                    visible[kind] = mesh.vertices[0].color.a() == 255;
                     frames[kind].insert(frame.x as u32 % COLONY_BROOD_FRAMES);
                     facings[kind].insert(
                         (frame.y as u32 % COLONY_BROOD_ROWS_PER_KIND) * COLONY_BROOD_VIEWS_PER_ROW
@@ -735,9 +819,13 @@ mod tests {
                     largest[kind] = largest[kind].max(bounds.width());
                 }
             }
+            seen_together |= visible.into_iter().all(|shown| shown);
         }
+        assert!(seen_together);
         assert!(frames.iter().all(|frames| frames.len() > 1));
         assert!(facings.iter().all(|facings| facings.len() > 1));
-        assert!(largest[1] < largest[0] * 0.5);
+        let [widow, gnawer, undermaw, hooktail, hatchmother] = largest;
+        assert!(gnawer < widow * 0.5);
+        assert!(hooktail.min(hatchmother) > undermaw * 1.3);
     }
 }

@@ -186,7 +186,7 @@ fn luma(rgb: [f32; 3]) -> f32 {
         .sum()
 }
 
-fn source_tile(atlas: &RgbaImage, row: u32, rig: &Rig) -> FloatImage {
+pub(super) fn source_tile(atlas: &RgbaImage, row: u32, rig: &Rig) -> FloatImage {
     let bounds = |offset| {
         (offset as f32 * atlas.width() as f32 / ATLAS_COLUMNS as f32).round_ties_even() as u32
     };

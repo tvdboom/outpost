@@ -111,6 +111,20 @@ pub(crate) const FLIGHT_WINGS_OPEN: f32 = 0.66;
 pub(crate) const FLIGHT_LIFTOFF: f32 = 0.83;
 pub(crate) const WORKER_WALK_FRAMES: usize = 16;
 
+pub(crate) fn worker_reach(phase: f32) -> f32 {
+    (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()).powf(1.5)
+}
+
+// Keep cargo in step with the reach and bob baked into the worker atlas.
+pub(crate) fn worker_pose(phase: f32, working: bool) -> (f32, f32) {
+    if working {
+        let reach = worker_reach(phase);
+        (reach, 0.9 + 4.8 * reach)
+    } else {
+        (0., 1.35 * (phase * 2. * std::f32::consts::TAU).cos())
+    }
+}
+
 // Twelve views around the ground plane, arranged in blocks of three per species.
 pub(crate) const COLONY_BROOD_FACINGS: u32 = 12;
 pub(crate) const COLONY_BROOD_FRAMES: u32 = 12;

@@ -38,7 +38,7 @@ pub(crate) use fence::FENCE_PANEL_WIDTH;
 pub use fence::FencePanel;
 use field_barriers::SEGMENTS_PER_SLOT;
 pub(crate) use field_barriers::{BarrierLine, BarrierLineStatus, BarrierSale, BarrierSegment};
-pub(crate) use guard::{Guard, GuardWeapon, Kick, WebAttack};
+pub(crate) use guard::{Guard, GuardWeapon, KnifeStrike, WebAttack};
 use report::NightHistory;
 pub(crate) use report::{NightReport, WeaponSource};
 use searchlight::strongest_beam;
@@ -52,8 +52,8 @@ pub(crate) use weapons::{
     MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE,
 };
 pub use weapons::{DamageKind, Gun, GunSpec, Mount, Rate, Target};
-pub(crate) use workforce::Job;
-use workforce::{Work, Workforce};
+use workforce::Work;
+pub(crate) use workforce::{Job, Workforce};
 
 #[cfg(test)]
 mod tests;
@@ -345,18 +345,20 @@ impl TrapKind {
         match self {
             Self::Mine => [46, 8, 0],
             Self::Pit => [38, 0, 0],
-            Self::Fire => [52, 0, 12],
+            Self::Fire => [52, 0, 2 * self.charges() as u32],
             Self::Stakes => [20, 0, 0],
             Self::MetalBarrier => [30, 0, 0],
             Self::StoneBarrier => [38, 0, 0],
-            Self::Shock => [54, 0, 10],
+            Self::Shock => [54, 0, self.charges() as u32],
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
             Self::Mine => "A passing ground enemy sets off a blast that deals heavy damage nearby.",
-            Self::Pit => "Injures the enemy that steps into it and slows it for 4.5 seconds.",
+            Self::Pit => {
+                "Damages and slows on contact. Each tiny enemy uses 1 point, small 2 and medium 3. Large and huge enemies walk over the pit."
+            }
             Self::Fire => {
                 "Ignites the ground for six seconds, setting enemies that pass through on fire."
             }
@@ -406,12 +408,20 @@ impl TrapKind {
         }
     }
 
+    pub(crate) fn capacity_label(self) -> String {
+        let unit = match self {
+            Self::Pit => "points",
+            Self::Mine => "use",
+            _ => "uses",
+        };
+        format!("{} {unit}", self.charges())
+    }
+
     pub(crate) const fn rearm_time(self) -> f32 {
         match self {
-            Self::Pit => 5.,
             Self::Fire => 9.,
             Self::Shock => 4.,
-            Self::Mine | Self::Stakes | Self::MetalBarrier | Self::StoneBarrier => 0.,
+            Self::Mine | Self::Pit | Self::Stakes | Self::MetalBarrier | Self::StoneBarrier => 0.,
         }
     }
 
@@ -481,6 +491,8 @@ pub struct Trap {
     pub kind: TrapKind,
     pub charges: u8,
     cooldown: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pit_victims: Vec<u64>,
     #[serde(
         default,
         rename = "stake_health",
@@ -496,6 +508,21 @@ pub struct Trap {
 }
 
 impl Trap {
+    fn catch_in_pit(&mut self, enemy: &Enemy) -> bool {
+        let cost = match enemy.kind.size_class(enemy.boss) {
+            EnemySize::Tiny => 1,
+            EnemySize::Small => 2,
+            EnemySize::Medium => 3,
+            EnemySize::Large | EnemySize::Huge => return false,
+        };
+        if self.charges < cost || self.pit_victims.contains(&enemy.id) {
+            return false;
+        }
+        self.charges -= cost;
+        self.pit_victims.push(enemy.id);
+        true
+    }
+
     pub(crate) fn barrier_health(&self) -> f32 {
         self.kind.barrier_max_health().map_or(0., |max| {
             self.barrier_health
@@ -1504,6 +1531,22 @@ impl Battle {
         (self.hive.is_some() && !self.lan).then(|| self.local_side.other())
     }
 
+    // The defender sees the same completed nights as the Hive. A tie gives
+    // no clear warning, and a second post requires more than one night's use.
+    pub(crate) fn defender_focus(&self) -> Option<(crate::hive::Approach, usize)> {
+        use crate::hive::{Approach, DIRECTION_STEP, Side};
+
+        if self.solo_opponent() != Some(Side::Outpost) || self.night < 2 {
+            return None;
+        }
+        let hive = self.hive.as_ref()?;
+        let mut sides = Approach::ALL.map(|side| (side, hive.memory.direction_bonus(side)));
+        sides.sort_by_key(|&(_, bonus)| std::cmp::Reverse(bonus));
+        let (side, bonus) = sides[0];
+        let posts = 1 + usize::from(self.night >= 3 && bonus > DIRECTION_STEP);
+        (bonus > sides[1].1).then_some((side, posts))
+    }
+
     fn prepare_defender(&mut self) {
         self.restore_wall_sections(WallTile::all());
         self.ammo = 1_000;
@@ -1515,14 +1558,42 @@ impl Battle {
             }
         }
 
+        // Redistribute the existing nightly reinforcements. Keep the center
+        // of every wall staffed and leave the camp post in place.
+        let focus = self.defender_focus();
+        let mut slots: Vec<_> = [0, 2]
+            .into_iter()
+            .flat_map(|offset| (offset..WALL_MOUNT_COUNT).step_by(WALL_MOUNTS_PER_SIDE))
+            .collect();
+        if let Some((side, posts)) = focus {
+            slots.sort_by_key(|&slot| {
+                if slot / WALL_MOUNTS_PER_SIDE != side as usize {
+                    1
+                } else if posts == 2 || slot % WALL_MOUNTS_PER_SIDE == 0 {
+                    0
+                } else {
+                    2
+                }
+            });
+        }
         let reinforcements = [
-            (2, 0, Gun::HeavyMachineGun),
-            (3, WALL_MOUNTS_PER_SIDE, Gun::Cannon),
-            (4, 2 * WALL_MOUNTS_PER_SIDE, Gun::HeavyMachineGun),
-            (5, 3 * WALL_MOUNTS_PER_SIDE, Gun::Cannon),
+            (2, slots[0], Gun::HeavyMachineGun),
+            (3, slots[1], Gun::Cannon),
+            (4, slots[2], Gun::HeavyMachineGun),
+            (5, slots[3], Gun::Cannon),
             (6, WALL_MOUNT_COUNT, Gun::Mortar),
-            (7, 2, Gun::Turret),
+            (7, slots[4], Gun::Turret),
         ];
+        for slot in slots {
+            if !reinforcements
+                .iter()
+                .any(|&(night, site, _)| night <= self.night && site == slot)
+                && let Some(mount) = self.mounts.get_mut(slot)
+                && mount.gun.is_some()
+            {
+                *mount = Mount::new(mount.pos, mount.outward, None);
+            }
+        }
         self.set_defender_gun_level(Gun::MachineGun, 1);
         for (first_night, slot, gun) in reinforcements {
             if self.night < first_night {
@@ -1537,9 +1608,17 @@ impl Battle {
             }
             self.set_defender_gun_level(gun, first_night);
         }
+        for mount in &mut self.mounts {
+            if mount.gun == Some(Gun::HeavyMachineGun) {
+                mount.anti_air_mode = if focus.is_some() {
+                    AntiAirMode::All
+                } else {
+                    AntiAirMode::Airborne
+                };
+            }
+        }
         if self.night >= 3 && !self.fence.built {
-            self.fence.built = true;
-            self.fence.restore_panels();
+            self.raise_fence();
         }
     }
 
@@ -2053,10 +2132,15 @@ impl Battle {
     pub fn build_fence(&mut self) {
         if self.phase == Phase::Day && !self.fence.built && self.scrap >= Self::FENCE_BUILD_COST {
             self.scrap -= Self::FENCE_BUILD_COST;
-            self.fence.built = true;
-            self.fence.restore_panels();
+            self.raise_fence();
             self.sounds.push(Sound::Construction(Construction::Fence));
         }
+    }
+
+    fn raise_fence(&mut self) {
+        self.fence.built = true;
+        self.fence.restore_panels();
+        self.sell_displaced_traps(Self::trap_overlaps_fence);
     }
 
     pub fn upgrade_fence(&mut self) {
@@ -2109,6 +2193,7 @@ impl Battle {
         if self.phase == Phase::Day && !self.moat && self.scrap >= Self::MOAT_COST {
             self.scrap -= Self::MOAT_COST;
             self.moat = true;
+            self.sell_displaced_traps(Self::trap_overlaps_moat);
             self.hidden_scenery = scenery::clear_moat(self.hidden_scenery);
             self.sounds.push(Sound::Construction(Construction::Moat));
         }
@@ -2356,6 +2441,7 @@ impl Battle {
         let radius = self.trap_for_construction(kind).footprint();
         self.can_build_trap(kind)
             && self.trap_ground_clear(pos, radius)
+            && !self.trap_overlaps_perimeter(pos, radius)
             && self.traps.iter().all(|other| {
                 other.barrier_segment().map_or_else(
                     || other.pos.distance_squared(pos) >= Self::trap_spacing(radius, other).powi(2),
@@ -2373,24 +2459,38 @@ impl Battle {
         edge > FORT + radius + 12.
             && edge + radius <= FIELD - 35.
             && pos.length() + radius <= self.sight_range()
-            && !(self.fence.built && (edge - FENCE).abs() < radius + 10.)
-            && !(self.moat
-                && (MOAT_INNER - radius - 4. ..=MOAT_OUTER + radius + 4.).contains(&edge))
-            && !self.trap_overlaps_gate_approach(pos, radius)
+            && !Self::overlaps_approach(pos, radius, self.outer_crossing())
             && !scenery::overlaps(self.hidden_scenery, pos, radius)
             && self.mounts[CAMP_MOUNT_COUNT..]
                 .iter()
                 .all(|mount| pos.distance(mount.pos) >= FIELD_EMPLACEMENT_RADIUS + radius)
     }
 
-    fn trap_overlaps_gate_approach(&self, pos: Vec2, radius: f32) -> bool {
-        let outer_edge = if self.moat {
+    fn trap_overlaps_perimeter(&self, pos: Vec2, radius: f32) -> bool {
+        (self.fence.built && Self::trap_overlaps_fence(pos, radius))
+            || (self.moat && Self::trap_overlaps_moat(pos, radius))
+    }
+
+    fn trap_overlaps_fence(pos: Vec2, radius: f32) -> bool {
+        (pos.abs().max_element() - FENCE).abs() < radius + 10.
+    }
+
+    fn trap_overlaps_moat(pos: Vec2, radius: f32) -> bool {
+        let edge = pos.abs().max_element();
+        (MOAT_INNER - radius - 4. ..=MOAT_OUTER + radius + 4.).contains(&edge)
+    }
+
+    fn outer_crossing(&self) -> f32 {
+        if self.moat {
             MOAT_OUTER
         } else if self.fence.built {
             FENCE
         } else {
             FORT
-        };
+        }
+    }
+
+    fn overlaps_approach(pos: Vec2, radius: f32, outer_edge: f32) -> bool {
         // The gates and bridge share a centerline. Leave room for a Jeep past the last crossing.
         let half_width = WALL_TILE_WIDTH * 0.5;
         let min = Vec2::new(GATE_POS.x - half_width, -outer_edge - JEEP_SIZE.y);
@@ -2481,6 +2581,7 @@ impl Battle {
             kind,
             charges: kind.charges(),
             cooldown: 0.,
+            pit_victims: Vec::new(),
             barrier_health: kind.barrier_max_health(),
             barrier_angle,
             barrier_span: None,
@@ -2494,17 +2595,37 @@ impl Battle {
     }
 
     pub(crate) fn sell_trap(&mut self, id: u64) -> bool {
-        if self.phase != Phase::Day {
+        self.phase == Phase::Day && self.sell_traps(|trap| trap.id == id)
+    }
+
+    fn sell_displaced_traps(&mut self, overlaps: impl Fn(Vec2, f32) -> bool) {
+        let outer_edge = self.outer_crossing();
+        let gate = |pos, radius| Self::overlaps_approach(pos, radius, outer_edge);
+        self.sell_traps(|trap| match trap.barrier_segment() {
+            Some(segment) => {
+                segment.overlaps_perimeter(&overlaps)
+                    || segment
+                        .placement_footprint()
+                        .any(|(pos, radius)| gate(pos, radius))
+            }
+            None => {
+                overlaps(trap.pos, trap.kind.footprint()) || gate(trap.pos, trap.kind.footprint())
+            }
+        });
+    }
+
+    fn sell_traps(&mut self, selected: impl Fn(&Trap) -> bool) -> bool {
+        let mut scrap = 0;
+        for trap in self.traps.extract_if(.., |trap| selected(trap)) {
+            if trap.kind.is_barrier() {
+                self.navigation.barriers = None;
+            }
+            scrap += trap.sell_value();
+        }
+        if scrap == 0 {
             return false;
         }
-        let Some(index) = self.traps.iter().position(|trap| trap.id == id) else {
-            return false;
-        };
-        let trap = self.traps.remove(index);
-        if trap.kind.is_barrier() {
-            self.navigation.barriers = None;
-        }
-        self.refund_sale(trap.sell_value());
+        self.refund_sale(scrap);
         true
     }
 
@@ -2691,13 +2812,15 @@ impl Battle {
         self.fire(dt);
         self.projectiles(dt);
         self.release_webbed_guards();
+        let opponent = self.solo_opponent();
+        let player_hive = self.hive.is_some() && opponent != Some(Side::Hive);
         let hive_finished = self
             .hive
             .as_ref()
             .is_none_or(|hive| hive.spawned == hive.wave.len());
-        if self.time >= self.duration && hive_finished && self.hostiles() == 0 {
+        if (player_hive || self.time >= self.duration) && hive_finished && self.hostiles() == 0 {
+            self.time = self.duration;
             self.night_history.finish();
-            let opponent = self.solo_opponent();
             let next_day = self.next_day();
             if let Some(hive) = &mut self.hive {
                 if opponent == Some(Side::Hive) {
@@ -2835,7 +2958,7 @@ impl Battle {
             else {
                 return;
             };
-            let bonus = hive.planned_hatch_bonus(slot, hatch, planned.bonus);
+            let bonus = hive.planned_hatch_bonus(hatch, planned);
             hive.spawned += 1;
             if let Some(next) = hive.assault_schedule.get(hive.spawned) {
                 hive.next_hatch = next.time;
@@ -4090,44 +4213,63 @@ impl Battle {
         }
     }
 
+    fn trigger_trap(&mut self, index: usize, dt: f32) -> bool {
+        let kind = self.traps[index].kind;
+        let trigger = self.trap_trigger(kind);
+        let trap = &mut self.traps[index];
+        let pos = trap.pos;
+        let in_range = |enemy: &Enemy| {
+            enemy.available() && !enemy.kind.flies() && enemy.pos.distance_squared(pos) < 35. * 35.
+        };
+        if kind == TrapKind::Pit {
+            let capacity = trap.charges;
+            for enemy in &mut self.enemies {
+                if !in_range(enemy) || !trap.catch_in_pit(enemy) {
+                    continue;
+                }
+                enemy.slow = enemy.slow.max(PIT_SLOW_DURATION);
+                if self
+                    .night_history
+                    .hit_enemy(enemy, PIT_DAMAGE, WeaponSource::Trap(kind))
+                {
+                    self.kills += 1;
+                    self.night_kills += 1;
+                }
+                if trap.charges == 0 {
+                    break;
+                }
+            }
+            return trap.charges < capacity;
+        }
+
+        trap.cooldown = (trap.cooldown - dt).max(0.);
+        let Some(TrapTrigger::AtLeast(minimum)) = trigger else {
+            return false;
+        };
+        if trap.cooldown > 0.
+            || !self
+                .enemies
+                .iter()
+                .any(|enemy| in_range(enemy) && enemy.kind.size_class(enemy.boss) >= minimum)
+        {
+            return false;
+        }
+        trap.charges -= 1;
+        trap.cooldown = kind.rearm_time();
+        true
+    }
+
     fn defenses(&mut self, dt: f32) {
         let mine_bonus = self.weapon_damage_bonus(DamageKind::Explosive);
         let mut i = 0;
         while i < self.traps.len() {
             let kind = self.traps[i].kind;
-            if kind.barrier_max_health().is_some() {
+            if kind.is_barrier() || !self.trigger_trap(i, dt) {
                 i += 1;
                 continue;
             }
-            let trigger = self.trap_trigger(kind);
-            let trap = &mut self.traps[i];
-            trap.cooldown = (trap.cooldown - dt).max(0.);
-            if trap.cooldown > 0. {
-                i += 1;
-                continue;
-            }
-            let pos = trap.pos;
-            let minimum_size = match trigger {
-                Some(TrapTrigger::Never) => {
-                    i += 1;
-                    continue;
-                }
-                Some(TrapTrigger::AtLeast(size)) => Some(size),
-                None => None,
-            };
-            let triggered = self.enemies.iter().position(|enemy| {
-                enemy.available()
-                    && !enemy.kind.flies()
-                    && enemy.pos.distance_squared(pos) < 35. * 35.
-                    && minimum_size.is_none_or(|size| enemy.kind.size_class(enemy.boss) >= size)
-            });
-            let Some(target) = triggered else {
-                i += 1;
-                continue;
-            };
-            trap.charges -= 1;
-            trap.cooldown = kind.rearm_time();
-            if trap.charges == 0 {
+            let pos = self.traps[i].pos;
+            if self.traps[i].charges == 0 {
                 self.traps.swap_remove(i);
             } else {
                 i += 1;
@@ -4161,15 +4303,6 @@ impl Battle {
                     unreachable!("Field barriers take damage during enemy attacks")
                 }
                 TrapKind::Pit => {
-                    let enemy = &mut self.enemies[target];
-                    enemy.slow = enemy.slow.max(PIT_SLOW_DURATION);
-                    if self
-                        .night_history
-                        .hit_enemy(enemy, PIT_DAMAGE, WeaponSource::Trap(kind))
-                    {
-                        self.kills += 1;
-                        self.night_kills += 1;
-                    }
                     self.effect(FxKind::Dirt, pos, Vec2::Y, 0.6, 48.);
                 }
                 TrapKind::Fire => {

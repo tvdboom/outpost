@@ -3,11 +3,11 @@ use std::f32::consts::TAU;
 use bevy_egui::egui::{Color32, Painter, Pos2, Rect, Vec2, load::SizedTexture, vec2};
 
 use super::{
-    Map, Motion, Path, Stage, Worker, floor_perspective, project, scale, shadow, smoothstep,
-    tunnel_appearance,
+    Map, Motion, Path, Stage, TUNNEL_SHRINK, Worker, floor_perspective, project, scale, shadow,
+    smoothstep, tunnel_appearance,
 };
 use crate::{
-    combat::Kind,
+    combat::{EnemySize, Kind},
     hive::{
         Hive,
         animation::{
@@ -39,6 +39,7 @@ const LARGE_PATHS: [(Passage, Passage); 6] = [
 
 const EARLY_BROOD_CIRCUIT: &[Passage] =
     &[Scavenger, Rear, Queen, Hatchery, LowerAssault, Scavenger];
+const WEST_BROOD_CIRCUIT: &[Passage] = &[Scavenger, Rear, Queen, Scavenger];
 const LATE_BROOD_CIRCUIT: &[Passage] = &[
     Scavenger,
     Rear,
@@ -48,7 +49,6 @@ const LATE_BROOD_CIRCUIT: &[Passage] = &[
     LowerAssault,
     Scavenger,
 ];
-const BROOD_WALK_SPEED: f32 = 53.;
 
 fn passages(stage: Stage) -> &'static [(Passage, Passage)] {
     if matches!(stage, Stage::Expanded | Stage::Mature) {
@@ -74,8 +74,8 @@ impl PassageTrip {
             (stride, 1.)
         };
         let recess = distance.min(path.length - distance);
-        let offset = direction * lane * smoothstep(recess / 40.);
-        let (ground, heading) = path.lane(distance, offset, 40.);
+        let offset = direction * lane * smoothstep(recess / TUNNEL_SHRINK);
+        let (ground, heading) = path.lane(distance, offset, 25.);
         Self {
             ground,
             heading: heading * direction,
@@ -130,14 +130,31 @@ impl Brood {
         self.trip.ground
     }
 
-    pub(super) fn sprite(&self, map: &Map) -> (Pos2, f32, f32) {
-        let (recess_scale, recess_alpha) = tunnel_appearance(self.trip.recess);
+    pub(super) fn tunnel_distance(&self) -> f32 {
+        self.trip.recess
+    }
+
+    fn sprite(&self, map: &Map, recess_scale: f32) -> (Pos2, f32) {
+        // The angled walk cels include room for extended feet and claws. Keep
+        // the battlefield size ratios, with a little more room for medium armor.
+        let kind = self.kind();
+        let width_factor = if kind.size_class(false) >= EnemySize::Medium {
+            2.
+        } else {
+            1.875
+        };
         let size =
-            self.kind().spec().size * 1.625 * floor_perspective(self.ground()) * recess_scale;
+            kind.spec().size * width_factor * floor_perspective(self.ground()) * recess_scale;
         let height_above_ground = COLONY_BROOD_FOOT_Y - COLONY_BROOD_HEIGHT as f32 * 0.5;
         let center = project(map, self.ground())
             - vec2(0., height_above_ground / COLONY_BROOD_WIDTH as f32 * size) * scale(map);
-        (center, size, recess_alpha)
+        (center, size)
+    }
+
+    pub(super) fn footprint(&self, map: &Map) -> (Pos2, f32) {
+        let (recess_scale, _) = tunnel_appearance(self.trip.recess);
+        let (center, size) = self.sprite(map, recess_scale);
+        (center, size * scale(map).x * 0.29 / recess_scale.sqrt())
     }
 
     pub(super) fn heading(&self) -> Vec2 {
@@ -152,11 +169,12 @@ impl Brood {
     }
 
     pub(super) fn draw(&self, painter: &Painter, map: &Map, texture: SizedTexture, opacity: f32) {
-        let (center, size, recess_alpha) = self.sprite(map);
+        let (recess_scale, recess_alpha) = tunnel_appearance(self.trip.recess);
         let alpha = recess_alpha * opacity;
         if alpha <= 0. {
             return;
         }
+        let (center, size) = self.sprite(map, recess_scale);
         let unit = scale(map);
         let ground = project(map, self.ground());
         shadow(
@@ -166,7 +184,11 @@ impl Brood {
             alpha * 0.78,
         );
         let cell = vec2(COLONY_BROOD_WIDTH as f32, COLONY_BROOD_HEIGHT as f32);
-        let step_length = (self.kind().spec().size * 0.64).max(16.);
+        // The Undermaw's six close-set pairs of legs take shorter steps.
+        let step_length = match self.kind() {
+            Kind::RootGrub => 16.,
+            kind => (kind.spec().size * 0.64).max(16.),
+        };
         let phase = self.trip.stride / step_length;
         let frame = (phase.fract() * COLONY_BROOD_FRAMES as f32) as u32;
         let heading = self.heading() / vec2(1., COLONY_BROOD_FLOOR_TILT);
@@ -187,47 +209,89 @@ impl Brood {
     }
 }
 
-pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
-    let owned: Vec<_> = COLONY_BROOD_KINDS
-        .into_iter()
-        .enumerate()
-        .map(|(row, kind)| (row, hive.army_kind(kind)))
-        .filter(|&(_, count)| count > 0)
-        .collect();
-    let slots = [2, 3, 3, 4][stage as usize].min(owned.iter().map(|&(_, count)| count).sum());
-    if slots == 0 {
-        return Vec::new();
+fn occasional(kind: Kind) -> bool {
+    kind.size_class(false) >= EnemySize::Medium
+        || matches!(kind, Kind::VenomTick | Kind::SpringCricket)
+}
+
+struct Roster {
+    rows: Vec<usize>,
+    slots: usize,
+    fixed: usize,
+}
+
+impl Roster {
+    fn new(hive: &Hive, larger: bool, limit: usize) -> Self {
+        let counts = COLONY_BROOD_KINDS.map(|kind| {
+            if occasional(kind) == larger {
+                hive.army_kind(kind)
+            } else {
+                0
+            }
+        });
+        // Take one of each owned species before repeating any. Finish the
+        // last round so the same species don't always get the spare slots.
+        let mut rows = Vec::new();
+        let mut fixed = 0;
+        for round in 0..limit {
+            fixed = rows.len();
+            for (row, count) in counts.into_iter().enumerate() {
+                if count > round {
+                    rows.push(row);
+                }
+            }
+            if rows.len() == fixed || rows.len() >= limit {
+                break;
+            }
+        }
+        Self {
+            slots: rows.len().min(limit),
+            rows,
+            fixed,
+        }
     }
 
-    let mut rows: Vec<_> = owned.iter().map(|&(row, _)| row).collect();
-    // Give each species a slot before adding more travelers of the same kind.
-    let extra = slots.saturating_sub(rows.len());
-    rows.extend(
-        owned
-            .into_iter()
-            .flat_map(|(row, count)| std::iter::repeat_n(row, count - 1))
-            .take(extra),
-    );
+    fn row(&self, slot: usize, departure: i64) -> usize {
+        if slot < self.fixed {
+            return self.rows[slot];
+        }
+        // Only the last round shares slots. Swap species inside tunnels.
+        let step = self.slots - self.fixed;
+        let choices = (self.rows.len() - slot).div_ceil(step);
+        let choice = departure.rem_euclid(choices as i64) as usize;
+        self.rows[slot + choice * step]
+    }
+}
 
-    let circuit_passages = match stage {
-        Stage::Starter | Stage::Growing => EARLY_BROOD_CIRCUIT,
-        Stage::Expanded | Stage::Mature => LATE_BROOD_CIRCUIT,
-    };
+pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
+    let capacity = [8, 12, 16, 20][stage as usize].min(4 + hive.army_size() / 2);
+    // Leave room for a pair of medium brood even in a small army.
+    let larger = Roster::new(hive, true, (capacity / 4).max(2));
+    let small = Roster::new(hive, false, capacity - larger.slots);
     let routes = stage.routes();
-    let paths = circuit_passages
-        .windows(2)
-        .map(|pair| routes.between(pair[0], pair[1]));
-    let circuit: f32 = paths.clone().map(|path| path.length).sum();
-    // Every leg leaves from the previous leg's destination. Alternate the direction
-    // of travel by slot and space departures so the entrances stay in use.
-    (0..slots)
-        .filter_map(|offset| {
-            let speed = if offset % 2 == 0 {
-                BROOD_WALK_SPEED
+    (0..small.slots + larger.slots)
+        .filter_map(|slot| {
+            // Worker commutes already cover the east. Keep a few brood on
+            // the shorter loop through the scavengers' ledge and rear tunnel.
+            let (passages, order) = if slot % 4 == 2 {
+                (WEST_BROOD_CIRCUIT, slot / 4)
             } else {
-                -BROOD_WALK_SPEED
+                let full = match stage {
+                    Stage::Starter | Stage::Growing => EARLY_BROOD_CIRCUIT,
+                    Stage::Expanded | Stage::Mature => LATE_BROOD_CIRCUIT,
+                };
+                (full, slot - (slot + 1) / 4)
             };
-            let distance = time * speed + circuit * (offset as f32 / slots as f32 - 0.14);
+            let paths = passages.windows(2).map(|p| routes.between(p[0], p[1]));
+            let circuit: f32 = paths.clone().map(|path| path.length).sum();
+            // Stagger starts by the golden ratio. A slot keeps its own pace,
+            // lane and place on the circuit as the army grows.
+            let mut rng = fastrand::Rng::with_seed(slot as u64);
+            let returning = order % 2 == 1;
+            let speed = 49. + rng.f32() * 19.;
+            let lane = 5. + rng.f32() * 9.;
+            let start = (order as f32 * 0.618_034).fract() - 0.14;
+            let distance = circuit * start + time * if returning { -speed } else { speed };
             let lap = (distance / circuit).floor() as i64;
             let mut stride = distance.rem_euclid(circuit);
             let (route, path) = paths.clone().enumerate().find(|&(_, path)| {
@@ -238,17 +302,24 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
                 false
             })?;
             let departure = lap * paths.len() as i64 + route as i64;
-            // Each slot cycles through its own share of the roster.
-            let choices = (rows.len() - offset).div_ceil(slots);
-            let choice = departure.rem_euclid(choices as i64) as usize;
-            let row = rows[offset + choice * slots];
-            let returning = speed < 0.;
-            let stride = if returning {
-                path.length - stride
+            let row = if slot < small.slots {
+                small.row(slot, departure)
             } else {
-                stride
+                larger.row(slot - small.slots, departure)
             };
-            let trip = PassageTrip::new(path, stride, returning, 7. + 2. * offset as f32);
+            if returning {
+                stride = path.length - stride;
+            }
+            // Brief bursts between tunnel mouths. Keep the feet in sync by
+            // advancing the animation and the position by the same distance.
+            let burst = match COLONY_BROOD_KINDS[row] {
+                Kind::SpringCricket => 9.,
+                Kind::SandSpider | Kind::NeedleThrips => 5.,
+                _ => 2.,
+            };
+            let open_floor = smoothstep(stride.min(path.length - stride) / TUNNEL_SHRINK - 1.);
+            stride += burst * (stride * 0.06).sin() * open_floor;
+            let trip = PassageTrip::new(path, stride, returning, lane);
             Some(Brood { row, trip })
         })
         .collect()
@@ -267,17 +338,49 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_traffic_rotates_through_owned_small_brood_at_every_stage() {
+    fn roaming_brood_keep_battle_size_order_and_scale_around_their_feet() {
+        use super::super::ART_SIZE;
+
+        let map = Map::new(Rect::from_min_size(Pos2::ZERO, ART_SIZE), 0.);
+        let ground = map.rect.center();
+        let mut widths = Vec::new();
+        for (row, kind) in COLONY_BROOD_KINDS.into_iter().enumerate() {
+            let walker = Brood {
+                row,
+                trip: PassageTrip {
+                    ground,
+                    heading: Vec2::X,
+                    stride: 0.,
+                    recess: 60.,
+                },
+            };
+            let (center, width) = walker.sprite(&map, 1.);
+            let (smaller, half) = walker.sprite(&map, 0.5);
+            assert_eq!(width * 0.5, half);
+            assert!(smaller.distance(ground.lerp(center, 0.5)) < 0.001);
+            widths.push((kind.spec().size, width));
+        }
+        widths.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Undermaw and Silt widow have the same battle size.
+        for &[(size_a, width_a), (size_b, width_b)] in widths.array_windows() {
+            assert_eq!(size_a.total_cmp(&size_b), width_a.total_cmp(&width_b));
+        }
+    }
+
+    #[test]
+    fn tunnel_traffic_rotates_through_owned_brood_at_every_stage() {
         let mut hive = Hive::default();
         hive.apply_cheat(true);
         hive.nests = 7;
         assert!(brood(Stage::Mature, &hive, 3.).is_empty());
 
         let kinds = COLONY_BROOD_KINDS;
-        for kind in [Kind::StagBeetle, Kind::FireWasp, Kind::LanternMoth] {
+        for kind in [Kind::RhinoBeetle, Kind::FireWasp, Kind::LanternMoth] {
             assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
         }
         assert!(brood(Stage::Mature, &hive, 3.).is_empty());
+        hive.begin_night();
+        hive.dawn();
         for kind in kinds {
             assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
         }
@@ -298,7 +401,7 @@ mod tests {
                         .unwrap();
                     assert!(!present[index], "{stage:?} at {time}");
                     present[index] = true;
-                    seen[index] |= traveler.trip.recess > 32.;
+                    seen[index] |= traveler.trip.recess > TUNNEL_SHRINK;
                 }
             }
             assert!(seen.into_iter().all(|visible| visible), "{stage:?}");
@@ -320,7 +423,8 @@ mod tests {
                 reaches_tunnel |= visibility < 0.5;
                 if visibility < 0.5 {
                     hidden_frames += 1;
-                    assert!(hidden_frames <= 5, "{stage:?} at {step}");
+                    // The two halves of the fade still fit within 0.7 s at walking pace.
+                    assert!(hidden_frames <= 14, "{stage:?} at {step}");
                 } else {
                     hidden_frames = 0;
                 }
@@ -336,10 +440,45 @@ mod tests {
         let mut hive = Hive::default();
         let kind = Kind::WoodAnt;
         assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 4), false, 0.));
-        for (stage, slots) in Stage::ALL.into_iter().zip([2, 3, 3, 4]) {
+        for stage in Stage::ALL {
             let travelers = brood(stage, &hive, 0.);
-            assert_eq!(travelers.len(), slots);
+            assert_eq!(travelers.len(), 4);
             assert!(travelers.iter().all(|traveler| traveler.kind() == kind));
+        }
+    }
+
+    #[test]
+    fn busy_armies_fill_the_paths_with_mostly_small_travelers() {
+        let mut hive = Hive::default();
+        hive.grant_brood(6);
+        for (stage, limit) in Stage::ALL.into_iter().zip([8, 12, 16, 20]) {
+            for time in 0..120 {
+                let travelers = brood(stage, &hive, time as f32);
+                assert_eq!(travelers.len(), limit);
+                let larger = travelers.iter().filter(|b| occasional(b.kind())).count();
+                assert!((1..=limit / 4).contains(&larger));
+                for kind in COLONY_BROOD_KINDS {
+                    let count = travelers.iter().filter(|b| b.kind() == kind).count();
+                    assert!(count <= hive.army_kind(kind));
+                    assert!(count > 0 || occasional(kind));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adding_more_of_a_kind_grows_traffic_without_moving_existing_walkers() {
+        let mut hive = Hive::default();
+        hive.apply_cheat(true);
+        hive.nests = 7;
+        let order = hive.hatch_for_purchase(Kind::WoodAnt);
+        assert!(hive.apply(Order::AddBrood(order, 10), false, 0.));
+        let before = brood(Stage::Mature, &hive, 27.);
+        assert!(hive.apply(Order::AddBrood(order, 20), false, 0.));
+        let after = brood(Stage::Mature, &hive, 27.);
+        assert!(after.len() > before.len());
+        for (a, b) in before.iter().zip(after) {
+            assert_eq!(a.ground(), b.ground());
         }
     }
 
@@ -369,17 +508,45 @@ mod tests {
     }
 
     #[test]
-    fn mature_assault_passages_keep_travelers_full_size_at_the_mouth() {
+    fn rear_passage_follows_the_ledge_and_keeps_moving_through_the_fade() {
+        for stage in [Stage::Expanded, Stage::Mature] {
+            let path = stage.routes().between(Scavenger, Rear);
+            for returning in [false, true] {
+                let mut previous = None;
+                let mut fading = 0;
+                for step in 0..path.length as usize {
+                    let trip = PassageTrip::new(path, step as f32, returning, 14.);
+                    let feet = trip.ground;
+                    if (390. ..=555.).contains(&feet.x) {
+                        assert!((163. ..=187.).contains(&feet.y), "{feet:?}");
+                    }
+                    let (size, alpha) = tunnel_appearance(trip.recess);
+                    if let Some((last, last_size, last_alpha)) = previous
+                        && alpha > 0.
+                        && alpha < 1.
+                    {
+                        fading += 1;
+                        assert!(feet.distance(last) > 0.65);
+                        assert!((size > last_size) == (alpha > last_alpha));
+                    }
+                    previous = Some((feet, size, alpha));
+                }
+                assert!(fading >= 60);
+            }
+        }
+    }
+
+    #[test]
+    fn mature_assault_passages_only_fade_inside_the_mouth() {
         let routes = Stage::Mature.routes();
         for (tunnel, lip) in [
             (LowerAssault, pos2(1140., 485.)),
             (UpperAssault, pos2(1113., 397.)),
         ] {
             let path = routes.between(Queen, tunnel);
-            assert_eq!(
-                tunnel_appearance(lip.distance(path.position(path.length))),
-                (1., 1.)
-            );
+            let (scale, opacity) = tunnel_appearance(lip.distance(path.position(path.length)));
+            assert!(scale > 0.85);
+            assert_eq!(opacity, 1.);
             assert_eq!(tunnel_appearance(0.).1, 0.);
         }
     }

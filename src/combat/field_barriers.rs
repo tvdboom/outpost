@@ -10,6 +10,7 @@ use super::{Battle, EngineeringBlocker, FIELD, Trap, TrapKind};
 pub(crate) const BARRIER_SEGMENT_LENGTH: f32 = 48.;
 const SNAP_DISTANCE: f32 = 14.;
 const SEGMENT_RADIUS: f32 = 13.;
+const END_CLEARANCE: f32 = 6.;
 const TRAP_EDGE_CLEARANCE: f32 = 0.5;
 const MIN_SEGMENT_LENGTH: f32 = 6.;
 pub(super) const SEGMENTS_PER_SLOT: usize = 2;
@@ -55,6 +56,69 @@ impl BarrierSegment {
             let fraction = index as f32 / intervals.max(1) as f32;
             self.pos + step * (2. * fraction - 1.)
         })
+    }
+
+    pub(super) fn placement_footprint(self) -> impl Iterator<Item = (Vec2, f32)> {
+        // The samples overlap across the whole ground footprint, including diagonal joints.
+        self.samples(0.).map(|pos| (pos, SEGMENT_RADIUS + 5.))
+    }
+
+    // A row needs its full width alongside a bank or rail, but only room for
+    // the last post where it runs up to one.
+    fn perimeter_radius(self, pos: Vec2) -> f32 {
+        let across = Vec2::from_angle(self.angle).perp().abs() * SEGMENT_RADIUS;
+        let width = if pos.x.abs() > pos.y.abs() {
+            across.x
+        } else {
+            across.y
+        };
+        width.max(END_CLEARANCE)
+    }
+
+    pub(super) fn overlaps_perimeter(self, overlaps: impl Fn(Vec2, f32) -> bool) -> bool {
+        self.samples(0.)
+            .any(|pos| overlaps(pos, self.perimeter_radius(pos)))
+    }
+
+    fn fit_perimeter(self, battle: &Battle, first: bool, last: bool) -> Option<Self> {
+        if !battle.fence.built && !battle.moat {
+            return Some(self);
+        }
+        let blocked = |pos| battle.trap_overlaps_perimeter(pos, self.perimeter_radius(pos));
+        let [a, b] = self.ends();
+        // Only trim a free end. Never leave a gap at a joint or cross a perimeter.
+        let reverse = first && !blocked(b);
+        let origin = if reverse { b } else { a };
+        if blocked(origin) {
+            return None;
+        }
+        let mut clear = origin;
+        for sample in self.samples(0.).skip(1) {
+            let mut stop = if reverse { a + (b - sample) } else { sample };
+            if !blocked(stop) {
+                clear = stop;
+                continue;
+            }
+            if !reverse && !last {
+                return None;
+            }
+            // Locate the edge within a fraction of a world unit.
+            for _ in 0..9 {
+                let mid = clear.midpoint(stop);
+                if blocked(mid) {
+                    stop = mid;
+                } else {
+                    clear = mid;
+                }
+            }
+            let length = origin.distance(clear);
+            return (length >= MIN_SEGMENT_LENGTH).then_some(Self {
+                pos: origin.midpoint(clear),
+                length,
+                ..self
+            });
+        }
+        Some(self)
     }
 
     pub(super) fn overlaps_trap(self, pos: Vec2, radius: f32) -> bool {
@@ -271,33 +335,48 @@ impl Battle {
                 .dot(heading)
                 .total_cmp(&a.as_vec2().normalize().dot(heading))
         });
-        let ground_clear = |segment: BarrierSegment| {
-            // The samples overlap across the whole ground footprint, including diagonal joints.
+        let fit = |segment: BarrierSegment, first, last| {
+            let segment = segment.fit_perimeter(self, first, last)?;
             segment
-                .samples(0.)
-                .all(|pos| self.trap_ground_clear(pos, SEGMENT_RADIUS + 5.))
+                .placement_footprint()
+                .all(|(pos, radius)| self.trap_ground_clear(pos, radius))
+                .then_some(segment)
         };
         let plan = |heading: IVec2, check_ground: bool| {
             let step = heading.as_vec2() * BARRIER_SEGMENT_LENGTH;
-            let first = if joint.is_some() {
-                BarrierSegment::new(start, start + step)
+            let anchor = if joint.is_some() {
+                start
             } else {
-                BarrierSegment::new(start - step * 0.5, start + step * 0.5)
+                start - step * 0.5
             };
-            if check_ground && !ground_clear(first) {
-                return None;
+            let mut first_end = anchor + step;
+            let mut first = BarrierSegment::new(anchor, first_end);
+            if check_ground {
+                first = fit(first, joint.is_none(), true)?;
             }
             if close {
                 return Some(vec![first]);
             }
-            let first_end = if joint.is_some() {
-                start + step
-            } else {
-                start + step * 0.5
-            };
-            let rest = find_route(first_end, end, |next| {
-                segments_clear(first.ends(), next.ends()) && (!check_ground || ground_clear(next))
+            // Start the grid at a clipped bank or fence instead of charging for
+            // a stub when there is room for a full section along the drag.
+            let edge = first.ends()[0];
+            if !edge.abs_diff_eq(anchor, 0.01)
+                && (end - edge).dot(step) >= step.length_squared()
+                && let Some(full) = fit(BarrierSegment::new(edge, edge + step), false, false)
+            {
+                first = full;
+                first_end = edge + step;
+            }
+            let mut rest = find_route(first_end, end, |next, last| {
+                segments_clear(first.ends(), next.ends())
+                    && (!check_ground || fit(next, false, last).is_some())
             })?;
+            if check_ground && let Some(last) = rest.last_mut() {
+                if !first.ends()[1].abs_diff_eq(first_end, 0.01) {
+                    return None;
+                }
+                *last = fit(*last, false, true)?;
+            }
             Some(std::iter::once(first).chain(rest).collect())
         };
         let route = directions
@@ -437,7 +516,7 @@ impl Trap {
 fn find_route(
     origin: Vec2,
     end: Vec2,
-    clear: impl Fn(BarrierSegment) -> bool,
+    clear: impl Fn(BarrierSegment, bool) -> bool,
 ) -> Option<Vec<BarrierSegment>> {
     let offset = (end - origin) / BARRIER_SEGMENT_LENGTH;
     // At a midpoint, prefer the nearer cell to the anchor and keep exact joins stable.
@@ -448,7 +527,7 @@ fn find_route(
     }
     if !DIRECTIONS
         .into_iter()
-        .any(|direction| clear(BarrierSegment::new(pos(goal - direction), pos(goal))))
+        .any(|direction| clear(BarrierSegment::new(pos(goal - direction), pos(goal)), true))
     {
         return None;
     }
@@ -494,7 +573,7 @@ fn find_route(
             let score = cost + estimate(next);
             if score <= limit
                 && visited.get(&next).is_none_or(|(old, _)| cost < *old)
-                && clear(BarrierSegment::new(pos(here), pos(next)))
+                && clear(BarrierSegment::new(pos(here), pos(next)), next == goal)
             {
                 visited.insert(next, (cost, here));
                 frontier.push(Reverse((score, -cost, next.x, next.y)));

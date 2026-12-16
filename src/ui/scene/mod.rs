@@ -1,5 +1,5 @@
 use crate::combat::orders::FortOrder;
-use crate::utils::math::smoothstep;
+use crate::utils::{math::smoothstep, paths::image_path};
 mod brood;
 mod brood_abilities;
 use std::collections::{HashMap, HashSet};
@@ -164,7 +164,7 @@ pub fn setup_camera(
     commands.spawn((Camera2d, Msaa::Off, FieldCamera));
     let cursor = |path, hotspot| {
         CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
-            handle: assets.load(path),
+            handle: assets.load(image_path(path)),
             hotspot,
             ..default()
         }))
@@ -251,7 +251,7 @@ pub fn camera_input(
     mut ui: ResMut<Interface>,
     mut battle: ResMut<Battle>,
 ) {
-    if ui.loading_reveal_active() || ui.hive_dawn_active() {
+    if ui.hive_dawn_active() {
         events.clear();
         *drag = Drag::default();
         return;
@@ -291,8 +291,7 @@ pub fn camera_input(
         ui.toggle_enemy_overview();
         *s_used_to_close |= close_overview;
     } else if !ui.gameplay_blocked()
-        && (battle.phase == Phase::Day
-            || (battle.local_side == crate::hive::Side::Hive && battle.winner().is_some()))
+        && matches!(battle.phase, Phase::Day | Phase::Lost)
         && keyboard.just_pressed(KeyCode::KeyR)
     {
         ui.toggle_night_report();
@@ -2456,6 +2455,7 @@ mod tests {
     fn spectators_can_inspect_and_pan_a_frozen_battlefield() {
         check_spectator_controls(Battle::new(true));
         check_spectator_controls(Battle::siege(Side::Outpost));
+        check_spectator_controls(Battle::siege(Side::Hive));
         let mut lan = Battle::siege(Side::Outpost);
         lan.lan = true;
         check_spectator_controls(lan);
@@ -2464,7 +2464,7 @@ mod tests {
     fn check_spectator_controls(battle: Battle) {
         use crate::{
             combat::{MOAT_INNER, MOAT_OUTER},
-            ui::interface::{DEFEAT_READY, DefeatView},
+            ui::interface::{MatchEnd, RESULTS_READY},
         };
         use bevy::{
             input::{
@@ -2547,15 +2547,15 @@ mod tests {
                     delta: None,
                 }));
         };
-        app.world_mut().resource_mut::<Interface>().defeat = Some(DefeatView::Results {
-            elapsed: DEFEAT_READY,
+        app.world_mut().resource_mut::<Interface>().match_end = Some(MatchEnd::Results {
+            elapsed: RESULTS_READY,
         });
         app.update();
         hover(&mut app, weapon);
         app.update();
         assert!(app.world().resource::<Interface>().hovered.is_none());
 
-        app.world_mut().resource_mut::<Interface>().defeat = Some(DefeatView::Spectating);
+        app.world_mut().resource_mut::<Interface>().match_end = Some(MatchEnd::Spectating);
         let snapshot = |app: &App| ron::to_string(app.world().resource::<Battle>()).unwrap();
         let final_battle = snapshot(&app);
         hover(&mut app, weapon);
@@ -2661,8 +2661,8 @@ mod tests {
             .press(KeyCode::Escape);
         app.update();
         assert!(matches!(
-            app.world().resource::<Interface>().defeat,
-            Some(DefeatView::Results { .. })
+            app.world().resource::<Interface>().match_end,
+            Some(MatchEnd::Results { .. })
         ));
     }
 

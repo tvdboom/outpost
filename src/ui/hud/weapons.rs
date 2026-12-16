@@ -3,19 +3,19 @@ use bevy_egui::egui::{self, Id, Rect, RichText};
 
 use super::{
     Glyph, day_panel_transform,
-    enemy::{OVERVIEW_MARGIN, OVERVIEW_MAX_WIDTH, PORTRAIT_SIZE, STAT_FONT, overview_heading},
+    enemy::{OVERVIEW_MARGIN, OVERVIEW_MAX_WIDTH, STAT_FONT, overview_heading},
     glyph_widget, inspector_panel,
-    report::weapon_thumbnail,
+    report::{thumbnail_frame, weapon_thumbnail},
 };
 use crate::{
     combat::{
         Battle, FIRE_TRAP_DAMAGE_PER_SECOND, FIRE_TRAP_DURATION, FIRE_TRAP_RADIUS, GuardWeapon,
-        Gun, Kick, MAX_GUN_LEVEL, MINE_BLAST_RADIUS, MINE_DAMAGE, Mount, PIT_DAMAGE,
+        Gun, KnifeStrike, MAX_GUN_LEVEL, MINE_BLAST_RADIUS, MINE_DAMAGE, Mount, PIT_DAMAGE,
         PIT_SLOW_DURATION, Phase, SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION,
         TrapKind, WeaponSource, world_to_meters,
     },
     ui::{
-        interface::{ACCENT, Interface, MUTED, scrollbar_cursor},
+        interface::{ACCENT, INK, Interface, MUTED, scrollbar_cursor},
         mobile,
     },
 };
@@ -58,39 +58,17 @@ pub(crate) fn overview(
                         );
                     }
                     section(view, "Infantry");
-                    for weapon in [GuardWeapon::Rifle, GuardWeapon::Bazooka] {
-                        entry(
-                            view,
-                            ui,
-                            WeaponSource::Guard(weapon),
-                            infantry_stats(weapon, false),
-                        );
+                    for marine in [false, true] {
+                        knife_entry(view, ui, marine);
+                        for weapon in [GuardWeapon::Rifle, GuardWeapon::Bazooka] {
+                            entry(
+                                view,
+                                ui,
+                                WeaponSource::infantry(weapon, marine),
+                                infantry_stats(weapon, marine),
+                            );
+                        }
                     }
-                    for weapon in [GuardWeapon::Rifle, GuardWeapon::Bazooka] {
-                        entry(
-                            view,
-                            ui,
-                            WeaponSource::Marine(weapon),
-                            infantry_stats(weapon, true),
-                        );
-                    }
-                    entry(
-                        view,
-                        ui,
-                        WeaponSource::Kick,
-                        vec![
-                            (
-                                Glyph::Damage,
-                                format!("{} damage", Kick::DAMAGE),
-                                "Base damage per kick",
-                            ),
-                            (
-                                Glyph::Clock,
-                                format!("{}s between kicks", Kick::INTERVAL),
-                                "Time between kicks",
-                            ),
-                        ],
-                    );
                     section(view, "Traps");
                     for kind in Battle::FIELD_TRAPS {
                         entry(view, ui, WeaponSource::Trap(kind), trap_stats(kind));
@@ -122,12 +100,13 @@ fn weapon_level(view: &mut egui::Ui, touch: bool) -> u8 {
                             .min_size(size),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("Show base weapon stats at level {option}"))
+                    .on_hover_text(format!("Show mounted weapon stats at level {option}"))
                     .clicked()
                 {
                     level = option;
                 }
             }
+            view.add_space(6.);
             view.label(RichText::new("Weapon level").size(13.).color(MUTED));
         },
     );
@@ -143,44 +122,96 @@ fn section(view: &mut egui::Ui, name: &str) {
 }
 
 fn entry(view: &mut egui::Ui, ui: &Interface, source: WeaponSource, stats: Vec<Stat>) {
-    let width = view.available_width();
-    let title = |view: &mut egui::Ui| {
-        view.label(RichText::new(source.name()).size(20.).strong());
-    };
-    let notes = |view: &mut egui::Ui| {
-        view.add(egui::Label::new(RichText::new(description(source)).size(13.)).wrap());
-    };
-    if width < 470. {
-        view.horizontal_top(|view| {
-            weapon_thumbnail(view, source, ui, 60.);
-            view.vertical(|view| {
-                title(view);
-                notes(view);
-            });
-        });
-        stat_grid(view, source.name(), &stats);
+    weapon_row(
+        view,
+        source.name(),
+        description(source),
+        &stats,
+        |view, size| {
+            weapon_thumbnail(view, source, ui, size);
+        },
+    );
+}
+
+// Night reports pool knife damage. The guide shows the two uniforms separately.
+fn knife_entry(view: &mut egui::Ui, ui: &Interface, marine: bool) {
+    let name = if marine {
+        "Marine knife"
     } else {
-        let notes_beside = width >= 710.;
-        let gap = view.spacing().item_spacing.x;
-        let details_width = width - PORTRAIT_SIZE - gap;
-        view.horizontal_top(|view| {
-            weapon_thumbnail(view, source, ui, PORTRAIT_SIZE);
-            view.vertical(|view| {
-                view.set_width(if notes_beside {
-                    STATS_WIDTH
-                } else {
-                    details_width
-                });
-                title(view);
-                stat_grid(view, source.name(), &stats);
-                if !notes_beside {
-                    notes(view);
-                }
-            });
-            if notes_beside {
-                notes(view);
+        "Soldier knife"
+    };
+    let stats = [
+        (
+            Glyph::Damage,
+            format!("{} damage", KnifeStrike::DAMAGE),
+            "Base damage per knife strike",
+        ),
+        (
+            Glyph::FiringRate,
+            format!("{:.2} strike/s", KnifeStrike::INTERVAL.recip()),
+            "Knife strikes per second",
+        ),
+    ];
+    weapon_row(
+        view,
+        name,
+        description(WeaponSource::Knife),
+        &stats,
+        |view, size| {
+            if let Some(texture) = ui.knife_portrait_texture {
+                let x = if marine { 0.5 } else { 0. };
+                let uv = Rect::from_min_size(egui::pos2(x, 0.), egui::vec2(0.5, 1.));
+                let rect = thumbnail_frame(view, size);
+                egui::Image::new((texture, rect.size()))
+                    .uv(uv)
+                    .corner_radius(4)
+                    .paint_at(view, rect.shrink(1.));
+            } else {
+                weapon_thumbnail(view, WeaponSource::Knife, ui, size);
             }
+        },
+    );
+}
+
+fn weapon_row(
+    view: &mut egui::Ui,
+    name: &str,
+    description: &str,
+    stats: &[Stat],
+    portrait: impl FnOnce(&mut egui::Ui, f32),
+) {
+    let width = view.available_width();
+    let wide = width >= 600.;
+    let portrait_size = if wide {
+        96.
+    } else if width >= 340. {
+        86.
+    } else {
+        72.
+    };
+    let gap = if wide { 16. } else { 8. };
+    let mut identity_width = width - portrait_size - gap;
+    if wide {
+        identity_width -= (width * 0.46).min(STATS_WIDTH) + gap;
+    }
+    let statistics = |view: &mut egui::Ui| {
+        view.label(RichText::new("Statistics").size(12.).strong().color(MUTED));
+        stat_grid(view, name, stats);
+    };
+    view.horizontal_top(|view| {
+        view.spacing_mut().item_spacing = egui::vec2(gap, 4.);
+        portrait(view, portrait_size);
+        view.vertical(|view| {
+            view.set_width(identity_width);
+            view.label(RichText::new(name).size(20.).strong().color(INK));
+            view.add(egui::Label::new(RichText::new(description).size(14.).color(MUTED)).wrap());
         });
+        if wide {
+            view.vertical(statistics);
+        }
+    });
+    if !wide {
+        statistics(view);
     }
     view.separator();
 }
@@ -219,13 +250,13 @@ fn description(source: WeaponSource) -> &'static str {
         }
         WeaponSource::Mount(gun) => gun.spec().role,
         WeaponSource::Guard(GuardWeapon::Rifle) | WeaponSource::Marine(GuardWeapon::Rifle) => {
-            "Shoots the nearest brood in its line of fire. Watchtowers extend its range."
+            "Hits the first brood in its path. Watchtowers extend its range."
         }
         WeaponSource::Guard(GuardWeapon::Bazooka) | WeaponSource::Marine(GuardWeapon::Bazooka) => {
-            "Fires rockets that splash against nearby ground brood. Watchtowers extend its range."
+            "Rockets damage groups of ground brood. Watchtowers extend their range."
         }
-        WeaponSource::Kick => {
-            "When ammo runs short, patrollers close in and kick brood inside the fort. Kicks barely hurt armored brood."
+        WeaponSource::Knife => {
+            "When ammo runs short, patrollers use knives against brood inside the fort. Armor absorbs most of the damage."
         }
         WeaponSource::Trap(TrapKind::Mine) => {
             "Ground brood trigger a single blast. Damage drops to half at the edge."
@@ -381,9 +412,7 @@ fn trap_stats(kind: TrapKind) -> Vec<Stat> {
             unreachable!("The weapons guide only lists field traps")
         }
     };
-    let uses = kind.charges();
-    let unit = if uses == 1 { "use" } else { "uses" };
-    stats.push((Glyph::Trap, format!("{uses} {unit}"), "Uses when new"));
+    stats.push((Glyph::Trap, kind.capacity_label(), "Capacity when new"));
     let rearm = kind.rearm_time();
     if rearm > 0. {
         stats.push((
@@ -465,8 +494,19 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
                     _ => None,
                 })
         };
+        let label = visible_text(&top, "Weapon level").unwrap();
         for level in 1..=MAX_GUN_LEVEL {
-            assert!(visible_text(&top, &level.to_string()).is_some());
+            let number = level.to_string();
+            assert!(top.shapes.iter().any(|clipped| {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    return false;
+                };
+                let rect = text.visual_bounding_rect();
+                text.galley.text() == number
+                    && clipped.clip_rect.contains_rect(rect)
+                    && label.right() < rect.left()
+                    && rect.y_range().contains(label.center().y)
+            }));
         }
         let [damage, range, rate, ammo, penetration] = mounted_stats(Gun::MachineGun, 1)
             .iter()
@@ -487,11 +527,15 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
         assert!(same_row(cannon_penetration, cannon_radius));
         assert!(same_column(range, cannon_radius));
 
+        let name = visible_text(&top, Gun::MachineGun.spec().name).unwrap();
         let notes = visible_text(&top, description(WeaponSource::Mount(Gun::MachineGun))).unwrap();
+        let heading = visible_text(&top, "Statistics").unwrap();
+        assert!(same_column(name, notes) && name.bottom() < notes.top());
+        assert!(heading.bottom() < damage.top());
         if night {
-            assert!(notes.left() > range.right() && notes.left() - damage.left() < 350.);
+            assert!(notes.right() < heading.left() && notes.right() < damage.left());
         } else {
-            assert!(notes.bottom() < damage.top());
+            assert!(notes.bottom() < heading.top());
         }
 
         let level_five = visible_text(&top, "5").unwrap().center();
@@ -505,16 +549,28 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
             }]);
         }
         let upgraded = frame(vec![Event::PointerMoved(vp.center())]);
-        assert!(visible_text(&upgraded, "24 base damage").is_some());
-        assert!(visible_text(&upgraded, "8 base damage").is_none());
+        assert!(visible_text(&upgraded, "40 base damage").is_some());
+        assert!(visible_text(&upgraded, "24 base damage").is_none());
 
+        let infantry = [
+            "Soldier knife",
+            "Soldier rifle",
+            "Soldier bazooka",
+            "Marine knife",
+            "Marine rifle",
+            "Marine bazooka",
+        ];
+        let mut seen_infantry = Vec::new();
         let mut labels = std::collections::BTreeSet::new();
         let mut collect = |output: egui::FullOutput| {
             for clipped in output.shapes {
                 if let egui::Shape::Text(text) = clipped.shape
                     && clipped.clip_rect.contains_rect(text.visual_bounding_rect())
                 {
-                    labels.insert(text.galley.text().to_owned());
+                    let label = text.galley.text();
+                    if labels.insert(label.to_owned()) && infantry.contains(&label) {
+                        seen_infantry.push(label.to_owned());
+                    }
                 }
             }
         };
@@ -527,13 +583,23 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
                 modifiers: Modifiers::NONE,
             }]));
         }
+        assert_eq!(seen_infantry, infantry, "infantry order at {size:?}");
         for label in [
             "Weapons",
             "Infantry",
-            "Soldier rifle",
-            "Marine bazooka",
+            "21 damage",
+            "31.5 damage",
+            "74 damage",
+            "111 damage",
+            "23.6 m range",
+            "31.4 m range",
+            "1.0 shots/s",
+            "1 ammo/shot",
+            "1 damage",
+            "0.87 strike/s",
             "Traps",
             "2400 max damage",
+            "30 points",
             "12 uses",
             "20 uses",
         ]
@@ -552,7 +618,10 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
         for label in [
             "Level 1 · Default settings",
             "Infantry weapons",
+            "Knife",
             "Mines and traps",
+            "5s rearm",
+            "30 uses",
             "Mines, fire traps, and shock traps can ignore smaller brood.",
             "Barriers",
             "Electric fence",

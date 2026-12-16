@@ -35,13 +35,32 @@ impl Job {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(super) struct Workforce([u32; Job::ALL.len()]);
+pub(crate) struct Workforce([u32; Job::ALL.len()]);
 
 impl Workforce {
     pub(super) const STARTING: Self = Self([3, 3, 4, 2, 0]);
 
-    fn count(self, job: Job) -> u32 {
-        self.0[job as usize]
+    pub(crate) fn assigned(self, battle: &Battle, job: Job) -> u32 {
+        if job == Job::Soldiers {
+            battle.population.saturating_sub(self.specialists())
+        } else {
+            self.0[job as usize]
+        }
+    }
+
+    fn reassignable_soldiers(self, battle: &Battle) -> u32 {
+        self.assigned(battle, Job::Soldiers)
+            .saturating_sub(battle.minimum_soldiers())
+    }
+
+    pub(crate) fn job_limit(self, battle: &Battle, job: Job) -> u32 {
+        self.assigned(battle, job) + self.reassignable_soldiers(battle)
+    }
+
+    pub(crate) fn assign(&mut self, battle: &Battle, job: Job, count: u32) {
+        if job != Job::Soldiers {
+            self.0[job as usize] = count.min(self.job_limit(battle, job));
+        }
     }
 
     fn specialists(self) -> u32 {
@@ -99,27 +118,13 @@ impl Battle {
         }
     }
 
-    fn workforce(&self) -> Workforce {
+    pub(crate) fn workforce(&self) -> Workforce {
         self.workforce
             .unwrap_or_else(|| self.work.migrate(self.population))
     }
 
     pub(crate) fn assigned(&self, job: Job) -> u32 {
-        let workforce = self.workforce();
-        if job == Job::Soldiers {
-            self.population.saturating_sub(workforce.specialists())
-        } else {
-            workforce.count(job)
-        }
-    }
-
-    pub(crate) fn job_limit(&self, job: Job) -> u32 {
-        self.assigned(job) + self.reassignable_soldiers()
-    }
-
-    fn reassignable_soldiers(&self) -> u32 {
-        self.assigned(Job::Soldiers)
-            .saturating_sub(self.minimum_soldiers())
+        self.workforce().assigned(self, job)
     }
 
     pub(crate) fn assign(&mut self, job: Job, count: u32) {
@@ -128,12 +133,13 @@ impl Battle {
         }
         self.restore_workforce();
         let mut workforce = self.workforce();
-        workforce.0[job as usize] = count.min(self.job_limit(job));
+        workforce.assign(self, job, count);
         self.workforce = Some(workforce);
     }
 
     pub(crate) fn expedition_crew(&self) -> u32 {
-        self.reassignable_soldiers()
+        self.workforce()
+            .reassignable_soldiers(self)
             .min(self.population.saturating_sub(RESERVE_CREW))
     }
 
@@ -142,9 +148,13 @@ impl Battle {
     }
 
     pub(crate) fn production(&self) -> Income {
-        let armorers = self.assigned(Job::Armory);
-        let scouts = self.assigned(Job::Expeditions);
-        let engineers = self.assigned(Job::Engineering);
+        self.production_for(self.workforce())
+    }
+
+    pub(crate) fn production_for(&self, workforce: Workforce) -> Income {
+        let armorers = workforce.assigned(self, Job::Armory);
+        let scouts = workforce.assigned(self, Job::Expeditions);
+        let engineers = workforce.assigned(self, Job::Engineering);
         let (ammo_bonus, scrap_bonus) = if self.solo_opponent() == Some(crate::hive::Side::Hive) {
             (20, 17)
         } else {
@@ -192,8 +202,8 @@ impl Battle {
                 scouts.saturating_mul(fuel_per_scout),
                 engineers.saturating_mul(scrap_per_engineer + scrap_bonus),
             ],
-            research: self
-                .assigned(Job::Research)
+            research: workforce
+                .assigned(self, Job::Research)
                 .saturating_mul(research_per_worker),
         }
     }

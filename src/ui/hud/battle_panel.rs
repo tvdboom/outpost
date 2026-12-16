@@ -1,8 +1,8 @@
-use bevy_egui::egui::{self, Align2, Id, Order, Rect, Stroke, Vec2, pos2, vec2};
+use bevy_egui::egui::{self, Align2, Id, Order, Rect, Stroke, Vec2, vec2};
 
 use super::{
     PANEL_INSET,
-    defenses::{HEADING_HEIGHT, Installed, WEAPON_DETAILS_HEIGHT, paint_heading},
+    defenses::{HEADING_HEIGHT, Installed, paint_heading},
     hud_transform, resupply, row_surface, scaled_panel, status,
 };
 use crate::{
@@ -45,27 +45,18 @@ pub(super) fn draw(
     );
     let clearance = (HUD_BOTTOM + 8.).max(status::desktop_bottom(vp) + 6.);
     let mut bounds = vp.shrink2(vec2(PANEL_INSET, clearance));
+    bounds.min.y = bounds.top().max(vp.top() + vp.height() * 0.2);
     // Keep room for the resupply buttons and at least one row of defenses below a toast.
     if let Some(bottom) = toast_bottom {
         bounds.min.y = bounds
             .top()
             .max((bottom + 8.).min(bounds.bottom() - (RESUPPLY_SPACE + 56.) * transform.scaling));
     }
-    let max_scroll_height = (bounds.height() / transform.scaling - RESUPPLY_SPACE).max(0.);
-    let expanded = defenses.expanded_height(false) <= max_scroll_height;
+    let scroll_height = (bounds.height() / transform.scaling - RESUPPLY_SPACE).max(0.);
+    let expanded = defenses.expanded_height(false) <= scroll_height;
     let fixed_heading = defenses.first_heading();
     let show_defenses = fixed_heading.is_some();
-    let (top, pivot, scroll_height) = if show_defenses && !expanded {
-        // Leave room for a preview below the names and keep the headers stationary as it opens.
-        let preview_height =
-            (defenses.collapsed_height(false) + WEAPON_DETAILS_HEIGHT).min(max_scroll_height);
-        let top = bounds.center().y - (preview_height + RESUPPLY_SPACE) * transform.scaling * 0.5;
-        let height = (bounds.bottom() - top) / transform.scaling - RESUPPLY_SPACE;
-        (top, Align2::RIGHT_TOP, height)
-    } else {
-        (vp.center().y, Align2::RIGHT_CENTER, max_scroll_height)
-    };
-    let anchor = transform.inverse() * pos2(bounds.right(), top);
+    let anchor = transform.inverse() * bounds.right_top();
     let area = egui::Area::new(panel_id).order(Order::Foreground);
     let layer = area.layer();
     let resting_panel = (openness > 0.).then(|| {
@@ -74,7 +65,7 @@ pub(super) fn draw(
         let outer_width = width + 2. * f32::from(PANEL_MARGIN) + 2.;
         slide.translation.x += (1. - openness) * outer_width * transform.scaling;
         let area = area
-            .pivot(pivot)
+            .pivot(Align2::RIGHT_TOP)
             .fixed_pos(anchor)
             .interactable(show && openness >= 1.);
         let area = scaled_panel(ctx, area, transform, bounds);

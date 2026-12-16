@@ -1,12 +1,17 @@
-use bevy_egui::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Stroke, vec2};
+use bevy_egui::egui::{self, Align2, Color32, FontId, Id, RichText, Stroke, vec2};
 
-use super::{PAD, WALL_DANGER, draw_enemy_details, gun_icon, report, row_surface};
+use super::{
+    PAD, WALL_DANGER, dismiss_overview_on_outside_click, draw_enemy_details, gun_icon, report,
+    row_surface, status,
+};
 use crate::{
     combat::{Battle, Gun, Mount, Rate, world_to_meters},
+    hive::Side,
     outposts::fort::FortTarget,
     ui::{
         interface::{
-            ACCENT, DEFEAT_READY, DefeatView, INK, Interface, MUTED, action, cover, window_frame,
+            ACCENT, INK, Interface, MUTED, MatchEnd, RESULTS_MAX_SIZE, RESULTS_READY, action,
+            cover, window_frame,
         },
         menu::paint_wordmark,
         mobile,
@@ -26,9 +31,15 @@ pub(super) fn draw(ctx: &egui::Context, battle: &Battle, ui: &mut Interface) -> 
     if ui.gameplay_blocked() {
         return None;
     }
-    match ui.defeat? {
-        DefeatView::Results { elapsed } => results(ctx, battle, ui, elapsed),
-        DefeatView::Spectating => {
+    if ui.night_report_open {
+        let panel = report::draw(ctx, ctx.content_rect(), battle, ui);
+        dismiss_overview_on_outside_click(&panel, ui);
+        return None;
+    }
+    match ui.match_end? {
+        MatchEnd::Results { elapsed } => panel(ctx, battle, ui, elapsed),
+        MatchEnd::Spectating => {
+            status::draw(ctx, ctx.content_rect(), battle, ui);
             let back = spectator_bar(ctx, ui.touch_input);
             if !draw_enemy_details(ctx, battle, ui)
                 && (ui.touch_input || !ctx.is_pointer_over_egui())
@@ -41,17 +52,12 @@ pub(super) fn draw(ctx: &egui::Context, battle: &Battle, ui: &mut Interface) -> 
     }
 }
 
-fn results(
-    ctx: &egui::Context,
-    battle: &Battle,
-    ui: &mut Interface,
-    elapsed: f32,
-) -> Option<Action> {
+fn panel(ctx: &egui::Context, battle: &Battle, ui: &mut Interface, elapsed: f32) -> Option<Action> {
     let vp = ctx.content_rect();
     let compact = mobile::compact(vp);
     let inset = if compact { mobile::INSET } else { 22. };
     let margin = if compact { 10 } else { 18 };
-    let available = (vp.size() - egui::Vec2::splat(2. * inset)).min(vec2(1080., 800.));
+    let available = (vp.size() - egui::Vec2::splat(2. * inset)).min(RESULTS_MAX_SIZE);
     let size =
         (available - egui::Vec2::splat(2. * f32::from(margin) + 2.)).max(egui::Vec2::splat(1.));
     let button_height = if compact { mobile::TAP_HEIGHT } else { 42. };
@@ -63,8 +69,12 @@ fn results(
         .find(|report| report.night == battle.night);
     const TITLE_START: f32 = 0.18;
     let dim = (elapsed / 0.34).clamp(0., 1.);
-    let opacity = ((elapsed - TITLE_START) / (DEFEAT_READY - TITLE_START)).clamp(0., 1.);
-    let id = Id::new("defeat-results");
+    let opacity = ((elapsed - TITLE_START) / (RESULTS_READY - TITLE_START)).clamp(0., 1.);
+    let edge = match battle.local_side {
+        Side::Outpost => WALL_DANGER,
+        Side::Hive => ACCENT,
+    };
+    let id = Id::new("match-results");
     egui::Modal::new(id)
         .area(egui::Modal::default_area(id).fade_in(false))
         .frame(egui::Frame::NONE)
@@ -72,7 +82,7 @@ fn results(
         .show(ctx, |view| {
             view.set_opacity(opacity);
             window_frame()
-                .stroke(Stroke::new(1., WALL_DANGER.gamma_multiply(0.45)))
+                .stroke(Stroke::new(1., edge.gamma_multiply(0.45)))
                 .inner_margin(egui::Margin::same(margin))
                 .shadow(egui::Shadow {
                     offset: [0, 10],
@@ -84,21 +94,24 @@ fn results(
                     view.set_width(size.x);
                     view.set_max_height(size.y);
                     view.spacing_mut().item_spacing.y = gap;
+                    // Leave room for both touch targets when the damage cards stack.
+                    let min_report_height = 2. * (mobile::TAP_HEIGHT + 8.) + 12.;
                     let banner_height = (size.x / 3.)
                         .min(size.y * 0.4)
-                        .min((size.y - button_height - 90.).max(1.));
-                    banner(view, ui, battle.night, vec2(size.x, banner_height), compact);
+                        .min((size.y - button_height - 2. * gap - min_report_height).max(1.));
+                    banner(view, ui, battle, vec2(size.x, banner_height), compact);
                     if let Some(report) = final_night {
                         let report_height = (view.available_height() - button_height - gap).max(0.);
                         report::details(view, report, ui, compact, report_height);
                     } else {
                         view.colored_label(MUTED, "Night report unavailable.");
                     }
-                    let enabled = elapsed >= DEFEAT_READY;
+                    let enabled = elapsed >= RESULTS_READY;
                     let can_retry = ui.can_retry_night(battle);
+                    let prefer_retry = can_retry && battle.local_side == Side::Outpost;
                     let buttons = [
-                        ("Retry", Action::Retry, can_retry, can_retry),
-                        ("Replay", Action::Replay, true, !can_retry),
+                        ("Replay", Action::Replay, true, !prefer_retry),
+                        ("Retry", Action::Retry, can_retry, prefer_retry),
                         ("Spectate", Action::Spectate, true, false),
                         ("Main menu", Action::MainMenu, true, battle.lan),
                     ];
@@ -132,37 +145,55 @@ fn results(
         .inner
 }
 
-fn banner(view: &mut egui::Ui, ui: &Interface, night: u32, size: egui::Vec2, compact: bool) {
+fn banner(view: &mut egui::Ui, ui: &Interface, battle: &Battle, size: egui::Vec2, compact: bool) {
     let (rect, response) = view.allocate_exact_size(size, egui::Sense::hover());
-    let night = format!("Night {night}");
+    let side = battle.local_side;
+    let (title, label) = match side {
+        Side::Outpost => ("DEFEAT", "Defeat"),
+        Side::Hive => ("VICTORY", "Hive victory"),
+    };
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Defeat · {night}"))
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            format!("{label} · Night {}", battle.night),
+        )
     });
     let painter = view.painter().with_clip_rect(rect);
-    cover(&painter, rect, ui.defeat_art, 1.);
+    cover(&painter, rect, ui.result_art[side.index()], 1.);
     painter.rect_filled(rect, 0, Color32::from_black_alpha(32));
 
-    let text = painter.layout_no_wrap(
-        night,
-        FontId::proportional(if compact { 14. } else { 20. }),
+    let scale = if compact { 0.72 } else { 1. };
+    let padding = vec2(13., 6.) * scale;
+    let number = painter.layout_no_wrap(
+        battle.night.to_string(),
+        FontId::proportional(28. * scale),
         INK,
     );
-    let padding = if compact { vec2(6., 3.) } else { vec2(12., 6.) };
-    let tag = Rect::from_min_size(
-        rect.right_bottom() - text.size() - 3. * padding,
-        text.size() + 2. * padding,
+    let tag_size = number.size() + vec2(32., 0.) * scale + 2. * padding;
+    let tag = Align2::RIGHT_BOTTOM.align_size_within_rect(tag_size, rect.shrink(10. * scale));
+    painter.rect_filled(tag, 5, Color32::from_black_alpha(205));
+    status::status_icon(
+        &painter,
+        tag.left_center() + vec2(24. * scale, 0.),
+        &status::StatusIcon::Night,
+        1.35 * scale,
     );
-    let title_height = (size.y * 0.49).min(2. * (tag.top() - rect.center().y - 2.).max(1.));
+    painter.galley(tag.min + padding + vec2(32. * scale, 0.), number, INK);
+
+    let mut bounds = vec2((size.x * 0.62).min(440.), size.y * 0.49);
+    if tag.top() < rect.center().y + bounds.y / 2. + 4. {
+        bounds.x = bounds
+            .x
+            .min(2. * (tag.left() - rect.center().x - 4.).max(1.));
+    }
     paint_wordmark(
         &painter,
         rect.center(),
-        "DEFEAT",
-        ui.defeat_wordmark
-            .map(|(texture, size)| (texture, vec2(size.x, size.y))),
-        vec2((size.x * 0.62).min(440.), title_height),
+        title,
+        ui.result_wordmarks[side.index()].map(|(texture, size)| (texture, vec2(size.x, size.y))),
+        bounds,
     );
-    painter.rect_filled(tag, 4, Color32::from_black_alpha(205));
-    painter.galley(tag.min + padding, text, INK);
 }
 
 fn spectator_bar(ctx: &egui::Context, touch: bool) -> bool {
@@ -331,25 +362,31 @@ fn stat(view: &mut egui::Ui, label: &str, value: String, size: f32) {
 
 #[cfg(test)]
 #[test]
-fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
-    for (practice, lan, checkpoint) in [
-        (true, false, true),
-        (false, false, true),
-        (false, false, false),
-        (false, true, false),
+fn results_offer_the_right_actions_for_each_side_in_solo_and_lan() {
+    for (side, practice, lan, checkpoint) in [
+        (Side::Outpost, true, false, true),
+        (Side::Outpost, false, false, true),
+        (Side::Outpost, false, false, false),
+        (Side::Outpost, false, true, false),
+        (Side::Hive, false, false, true),
+        (Side::Hive, false, false, false),
+        (Side::Hive, false, true, false),
     ] {
         let ctx = egui::Context::default();
         let mut interface = Interface::default();
         let mut battle = if practice {
             Battle::new(true)
         } else {
-            Battle::siege(crate::hive::Side::Outpost)
+            Battle::siege(side)
         };
         battle.lan = lan;
         if checkpoint {
             interface.begin_night(&mut battle);
         }
         battle.phase = crate::combat::Phase::Lost;
+        interface.match_end = Some(MatchEnd::Results {
+            elapsed: RESULTS_READY,
+        });
         let mut frame = |events| {
             let mut clicked = None;
             let mut output = ctx.run_ui(
@@ -361,7 +398,7 @@ fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
                     events,
                     ..Default::default()
                 },
-                |ui| clicked = results(ui.ctx(), &battle, &mut interface, DEFEAT_READY),
+                |ui| clicked = draw(ui.ctx(), &battle, &mut interface),
             );
             output.textures_delta.clear();
             (output, clicked)
@@ -379,7 +416,10 @@ fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
             })
         };
         assert_eq!(label_position("Retry").is_some(), !lan);
+        assert!(label_position("Night Report").is_none());
         assert_eq!(label_position("Replay").is_some(), !lan);
+        assert!(label_position("Main menu").is_some());
+        assert!(label_position("Spectate").is_some());
         for (label, expected) in [
             ("Main menu", Some(Action::MainMenu)),
             ("Spectate", Some(Action::Spectate)),
@@ -400,7 +440,7 @@ fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
             let (_, clicked) = frame(vec![button(false)]);
             assert_eq!(
                 clicked, expected,
-                "{label} with practice={practice}, LAN={lan}"
+                "{label} with side={side:?}, practice={practice}, LAN={lan}"
             );
         }
     }
@@ -408,10 +448,17 @@ fn defeat_actions_work_in_solo_and_spectating_works_in_lan() {
 
 #[cfg(test)]
 #[test]
-fn siege_defeat_displays_its_final_night_report() {
-    use crate::{combat::Phase, hive::Side};
+fn siege_results_display_the_final_night_for_both_sides() {
+    for side in Side::ALL {
+        check_final_report(side);
+    }
+}
 
-    let mut battle = Battle::siege(Side::Outpost);
+#[cfg(test)]
+fn check_final_report(side: Side) {
+    use crate::combat::Phase;
+
+    let mut battle = Battle::siege(side);
     for _ in 0..2 {
         battle.start_night();
         let hive = battle.hive.as_mut().unwrap();
@@ -420,18 +467,25 @@ fn siege_defeat_displays_its_final_night_report() {
     }
     battle.phase = Phase::Lost;
     battle.night = 2;
+    battle.hive.as_mut().unwrap().soldier_kills = 4;
 
-    for size in [vec2(1360., 850.), vec2(731., 354.), vec2(300., 280.)] {
+    for size in [
+        vec2(1360., 850.),
+        vec2(731., 354.),
+        vec2(613., 433.),
+        vec2(390., 740.),
+        vec2(300., 280.),
+    ] {
         let ctx = egui::Context::default();
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let texture = egui::TextureId::User(42);
         let wordmark = egui::TextureId::User(43);
         let mut interface = Interface::default();
-        interface.defeat = Some(DefeatView::Results {
-            elapsed: DEFEAT_READY,
+        interface.match_end = Some(MatchEnd::Results {
+            elapsed: RESULTS_READY,
         });
-        interface.defeat_art = Some((texture, bevy::math::vec2(1920., 640.)));
-        interface.defeat_wordmark = Some((wordmark, bevy::math::vec2(1040., 326.)));
+        interface.result_art[side.index()] = Some((texture, bevy::math::vec2(1920., 640.)));
+        interface.result_wordmarks[side.index()] = Some((wordmark, bevy::math::vec2(1040., 326.)));
         // The final report should select Night 2 even if Night 1 was selected during the day.
         interface.report_night = Some(1);
         let mut frame = || {
@@ -451,7 +505,7 @@ fn siege_defeat_displays_its_final_night_report() {
         frame();
         let output = frame();
         let panel = ctx
-            .memory(|memory| memory.area_rect(Id::new("defeat-results")))
+            .memory(|memory| memory.area_rect(Id::new("match-results")))
             .unwrap();
         assert!(
             viewport.contains_rect(panel),
@@ -484,22 +538,28 @@ fn siege_defeat_displays_its_final_night_report() {
                 })
         };
         let title = image_bounds(wordmark);
-        let night = label("Night 2").unwrap();
+        let night = label("2").unwrap();
         assert!(banner.contains_rect(title));
         assert!(title.center().distance(banner.center()) < 1.);
         assert!(banner.contains_rect(night));
         assert!(night.left() > banner.center().x && night.top() > banner.center().y);
-        assert!(title.bottom() < night.top());
-        let [home, spectate, replay, retry] =
-            ["Main menu", "Spectate", "Replay", "Retry"].map(|name| label(name).unwrap());
-        let activity = label("Brood activity").unwrap();
-        assert!(banner.bottom() < activity.top() && activity.bottom() < home.top());
-        assert!(home.right() < spectate.left());
-        assert!(spectate.right() < replay.left() && replay.right() < retry.left());
+        assert!(!title.intersects(night));
+        assert!(label("Night 2").is_none());
+        assert!(label("Enemies killed  4").is_none());
+        assert!(label("Night Report").is_none());
+        let actions = ["Main menu", "Spectate", "Retry", "Replay"];
+        let buttons = actions.map(|name| label(name).unwrap());
+        for heading in ["Brood damage", "Outpost damage"] {
+            let damage = label(heading).unwrap();
+            assert!(banner.bottom() < damage.top() && damage.bottom() < buttons[0].top());
+        }
+        assert!(
+            buttons
+                .windows(2)
+                .all(|pair| pair[0].right() < pair[1].left())
+        );
         assert!(label("Night 1").is_none());
         if size.x == 1360. {
-            let weapon = label("Weapon damage").unwrap();
-            assert!(banner.bottom() < weapon.top() && weapon.bottom() < home.top());
             assert!(label("Machine gun").is_some());
             assert!(label("Soldier rifle").is_some());
         }

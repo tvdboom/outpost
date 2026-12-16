@@ -1,4 +1,4 @@
-//! Builds the Hive sprite sheets and the soil and debris used during emergence.
+//! Builds the infantry and Hive sprite sheets and the soil and debris used during emergence.
 
 #[path = "../src/hive/animation.rs"]
 mod animation;
@@ -10,6 +10,8 @@ mod colony_brood;
 mod colony_worker;
 #[path = "assets/ground.rs"]
 mod ground;
+#[path = "assets/infantry.rs"]
+mod infantry;
 #[path = "assets/legs.rs"]
 mod legs;
 #[path = "assets/pixels.rs"]
@@ -81,7 +83,12 @@ fn run() -> Result<bool> {
     let brood_current = brood::build(&art.join("hive"), &options)?;
     let worker_current = colony_worker::build(&art.join("hive"), &options)?;
     let ground_current = ground::build(&art, &options)?;
-    Ok(colony_brood_current && brood_current && worker_current && ground_current)
+    let infantry_current = infantry::build(&art, &options)?;
+    Ok(colony_brood_current
+        && brood_current
+        && worker_current
+        && ground_current
+        && infantry_current)
 }
 
 fn update(image: &RgbaImage, path: &Path, options: &Options) -> Result<bool> {

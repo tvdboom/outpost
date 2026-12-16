@@ -310,15 +310,16 @@ impl EffectsPlayback {
         self.play(audio, &art.defeat, -2., settings.effects_level(), 1.);
     }
 
-    pub(crate) fn expedition_dispatch(
+    pub(crate) fn mission_dispatch(
         &mut self,
         settings: &AudioSettings,
         art: &Art,
         audio: &Audio,
+        side: Side,
     ) {
         self.play(
             audio,
-            &art.expedition_dispatch,
+            &art.mission_dispatch[side.index()],
             -5.,
             settings.effects_level(),
             1.,
@@ -760,6 +761,35 @@ mod tests {
                     .mix(west_wall)
                     .level
                     > 1.
+            );
+        }
+    }
+
+    #[test]
+    fn mission_dispatch_uses_the_local_faction_cue_and_respects_mute() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>();
+        let server = app.world().resource::<AssetServer>();
+        let art = Art::load(server, true);
+        let audio = Audio::default();
+        let mut settings = AudioSettings::default();
+        let mut effects = EffectsPlayback::default();
+        for (side, path) in [
+            (Side::Outpost, "audio/expedition-dispatch.ogg"),
+            (Side::Hive, "audio/scavenger-dispatch.ogg"),
+        ] {
+            settings.set_mode(AudioMode::Muted);
+            effects.mission_dispatch(&settings, &art, &audio, side);
+            assert!(effects.voices.is_empty());
+
+            settings.set_mode(AudioMode::Effects);
+            effects.mission_dispatch(&settings, &art, &audio, side);
+            assert_eq!(effects.voices.len(), 1);
+            assert_eq!(
+                effects.voices.pop().unwrap().source,
+                server.load::<AudioSource>(path).id()
             );
         }
     }

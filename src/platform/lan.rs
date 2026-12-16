@@ -17,7 +17,7 @@ use crate::{
 };
 
 const PORT: u16 = 27471;
-const VERSION: u16 = 32;
+const VERSION: u16 = 35;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(33);
 
@@ -437,7 +437,7 @@ mod tests {
     use super::*;
     use crate::{
         combat::Kind,
-        hive::{Approach, AssaultPhase, Evolution, Hatch, Order, WorkerRole},
+        hive::{Approach, AssaultPhase, Evolution, Hatch, Order, OrderCategory, WorkerRole},
     };
     use bevy::ecs::system::RunSystemOnce;
 
@@ -559,8 +559,14 @@ mod tests {
             let hive = hive_player.hive.as_ref().unwrap();
             let evolution_points = hive.evolution_points();
             let opening = hive.wave_settings(phase).toggle_approach(Approach::West);
-            assert!(hive_player.issue(PlayerOrder::Hive(Order::DiscoverTactic)));
-            let discovery = hive_player.hive.as_ref().unwrap().latest_tactic().unwrap();
+            let category = OrderCategory::Tactic;
+            assert!(hive_player.issue(PlayerOrder::Hive(Order::Discover(category))));
+            let discovery = category
+                .choices()
+                .into_iter()
+                .skip(1)
+                .find(|&order| hive_player.hive.as_ref().unwrap().order_unlocked(order))
+                .unwrap();
             assert!(hive_player.issue(PlayerOrder::Hive(Order::ChangeWave(phase, opening))));
             guest
                 .world_mut()
@@ -595,7 +601,7 @@ mod tests {
                             && hive.assigned(WorkerRole::Essence) == 2
                             && hive.assigned(WorkerRole::Queen) == 1
                             && hive.essence() == 13
-                            && hive.latest_tactic() == Some(discovery)
+                            && hive.order_unlocked(discovery)
                             && hive.evolution_points() == evolution_points
                             && hive.wave_settings(phase) == opening
                             && hive.assault_schedule[0].phase == phase
@@ -615,6 +621,21 @@ mod tests {
                     .sounds
                     .iter()
                     .any(|sound| matches!(sound, Sound::BroodEmerge { pos, .. } if *pos == opening))
+            });
+            {
+                let mut battle = host.world_mut().resource_mut::<Battle>();
+                battle.enemies.clear();
+                battle.time = battle.duration;
+                battle.tick(crate::combat::MAX_STEP);
+            }
+            send_snapshot(&mut host);
+            until(&mut host, &mut guest, |_, b| {
+                let guest = b.resource::<Battle>();
+                guest.phase == Phase::Day
+                    && guest.hive.as_ref().is_some_and(|hive| {
+                        hive.memory.direction_bonus(Approach::North) == 4
+                            && hive.memory_bonus(phase, Approach::North) == 8
+                    })
             });
         }
     }

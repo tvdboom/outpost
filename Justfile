@@ -25,7 +25,7 @@ build-release:
 
 # Check all native targets and features without producing binaries.
 check:
-    cargo check --all-targets --all-features
+    cargo check --workspace --all-targets --all-features
 
 # Check the browser target.
 check-wasm:
@@ -41,35 +41,35 @@ fmt-check:
 
 # Run Clippy and reject warnings.
 lint:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Run all tests. Additional arguments are passed to Cargo.
 test *args:
-    cargo test --all-targets --all-features {{ args }}
+    cargo test --workspace --all-targets --all-features {{ args }}
 
-# Refresh changed Hive sprite sheets, portraits, and emergence art.
+# Refresh changed infantry and Hive sprite sheets, portraits, and emergence art.
 assets:
     cargo run --locked --features asset-pipeline --bin build-assets
 
-# Rewrite all generated Hive sprite sheets, portraits, and emergence art.
+# Rewrite all generated infantry and Hive sprite sheets, portraits, and emergence art.
 assets-force:
     cargo run --locked --features asset-pipeline --bin build-assets -- --force
 
-# Verify that the generated Hive art matches its sources.
+# Verify that the generated infantry and Hive art matches its sources.
 assets-check:
     cargo run --locked --features asset-pipeline --bin build-assets -- --check
 
 # Run the full local quality gate.
 ci: fmt-check lint test assets-check check-wasm packaging-check
 
-# Verify both archive layouts without compiling the game.
+# Verify archive contents and check each WebP's dimensions and alpha.
 packaging-check:
     {{ package_command }} check
 
-# Package the native executable and assets for this platform in dist/.
+# Package the native executable and WebP artwork for this platform in dist/.
 package-native:
     {{ package_command }} native
 
-# Package the browser build in dist/outpost-html and dist/outpost-html.zip.
+# Package the size-optimized browser build and WebP artwork in dist/outpost-html and dist/outpost-html.zip.
 package-web:
     {{ package_command }} web

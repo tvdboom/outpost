@@ -31,19 +31,25 @@ By day, the Outpost assigns its workforce and builds defenses while the Hive for
 brood. At dusk, the brood emerge and attack the perimeter. The survivors repair, resupply, and
 prepare again at dawn.
 
+There is no night limit. The campaign continues until the Hive wins and the Outpost falls.
+Both results screens show the final night's damage. **Spectate** lets you inspect the battlefield.
+In solo play, **Retry** restores the day just before that night began, including your preparations.
+**Replay** starts a fresh campaign on the same side before Night 1.
+
 <br>
 
 ## 🎮 Gameplay
 
 ### Single player and LAN
 
-In solo play, select **Single Player**, choose **Outpost** or **Hive**, then select **Begin Night**
-when your preparations are complete. The computer plays the opposing faction. You can save, pause,
-and change combat speed in solo games. The browser version supports solo play on computers,
-phones, and tablets.
+On itch.io, select **Run game** and the main menu opens automatically after loading.
+To start a solo game, select **New Game** in the browser or **Single Player** on desktop.
+Choose **Outpost** or **Hive**, then select **Begin Night** when your preparations are complete.
+The computer plays the opposing faction. You can save, pause, and change combat speed in solo
+games. The browser version supports solo play on computers, phones, and tablets.
 
-In solo Outpost, each assigned Armorer produces 43 ammo and each assigned Engineer
-produces 26 scrap at dawn before research bonuses. The Hive hatches near the defenses
+In solo Outpost, each Armorer produces 43 ammo, each Scout produces 8 fuel, and each
+Engineer produces 26 scrap at dawn before research bonuses. The Hive hatches near the defenses
 and across the clearing. As nights advance, more low-level brood join the heavier units.
 
 1. For LAN play, both players open the desktop version and select **Multiplayer**.
@@ -75,9 +81,14 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   place it on visible, dry ground clear of other defenses. Inspect placed traps during the day to
   see their effects or sell them for half their scrap cost.
 - **Traps.** Land mines detonate once, dealing up to 2,400 base damage to nearby ground enemies.
-  Pits injure and slow one enemy (30 uses), fire traps leave a burn area for 6s (12 uses), and
-  shock traps damage and slow groups (20 uses). Reusable traps rearm between uses, and traps
-  carry their remaining uses into the next night. **Trap capacity** raises the limit from 20 to
+  Pits deal 28 damage and slow each ground enemy for 4.5 seconds on first contact. Each pit
+  has 30 points and can catch several enemies at once without rearming. Tiny enemies use
+  1 point each, small enemies use 2 and medium enemies use 3. Large and huge enemies walk
+  over pits, as do enemies that need more points than the pit has left.
+  Fire traps cost 24 fuel for 12 uses and burn the ground for 6 seconds. Shock traps cost
+  20 fuel for 20 uses and damage and slow groups. Both rearm between uses and cost fuel
+  when placed. Traps carry their remaining capacity into the next night.
+  **Trap capacity** raises the limit from 20 to
   50. **Expanded trap capacity** raises it to 70.
 - **Barriers.** In **Traps & Barriers**, choose wood, stone, or metal from the Barriers column.
   Click the start, move to preview the route and its cost, then click again to build. Routes turn
@@ -110,8 +121,9 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   5 shells per salvo at levels 1 through 5. Missile launchers gain range and fire rate while
   keeping the same damage per rocket. Their salvo limits by level are 3, 4, 6, 8, and 10 rockets.
 - **Expedition garage.** Send a road scout for 1–2 days, a salvage convoy for 2–3 days, or deep
-  recon for 3–4 days. Each trip uses available patrol soldiers. Each longer route triples the
-  ammo and fuel costs and quadruples the supply haul. Crews can return with resources, technology,
+  recon for 3–4 days. Each trip uses available patrol soldiers. Road scouts need 18 ammo and
+  36 fuel, convoys need 45 ammo and 80 fuel, and deep recon needs 95 ammo and 180 fuel.
+  **Route mapping** saves 25% of the fuel. Crews can return with resources, technology,
   recruits, or casualties, and they can go missing. Only one crew can be away at a time. Research
   **Jeep** to cut a day off every trip, to a minimum of one day.
   Returning crews arrive at dawn once the wave is clear.
@@ -128,21 +140,26 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
 - **Manage ammo and fuel.** Use the battle panel to change settings for every installed weapon of
   a type or buy emergency ammo or fuel with scrap.
   Select **Hold fire** to pause a weapon and keep its slider setting. Choose a target to resume.
-  Weapons spend supplies as they fire. At every upgrade level, a machine gun at 1 shot per second
-  spends 1 ammo per shot. Settings from 2 to 5 shots per second spend 3, 6, 10, and 15 ammo per
-  shot. Artillery spends 3, 5, or 8 ammo per shot at 1, 2, or 3 shots per second. Longer cannon
-  range costs more ammo and reduces accuracy. Anti-air guns and turrets also spend more ammo per
-  shot at faster settings. The Armory shows the cost ranges.
-  Flamethrowers spend 1 fuel per burst at 1× range, 4 at 2×, and 8 at 3×.
+  A soldier's rifle fires once per second for 1 ammo and 21 base damage. Ammo costs start
+  at 1 for the first 23 damage. Divide the remaining base damage by 46 and round up to find
+  the extra ammo per shot. At the same settings, upgrades keep the cost per shot unchanged.
+  A faster weapon can still use more ammo per second.
+  A machine gun deals 24 damage at level 1. Its settings from 1 to 5 shots per second cost
+  2, 3, 4, 5, and 6 ammo per shot. At the default 2 shots per second it spends 6 ammo per second.
+  Artillery costs 4, 5, or 6 ammo per shot at 1, 2, or 3 shots per second. Longer cannon range
+  costs more ammo and reduces accuracy. Anti-air guns use 2–5 ammo per shot depending on
+  the target mode and firing speed slider position. Turrets also spend more ammo per shot
+  at faster settings. The Armory shows the full cost range for each weapon.
+  Flamethrowers use 2, 3, 4, 6, or 8 fuel per burst at 1×, 1.5×, 2×, 2.5×, or 3× range.
 - **Set targets and salvos.** Turrets can target **Closest**, **Strongest** by maximum health,
   or **Density** to favor groups. Mortars and missile launchers fire their salvos simultaneously
   from separate tubes, up to the selected salvo size and available ammo. Mortars target enemies
   within 30° on either side of the main target's direction. Missile launchers can engage targets
   in any direction. Both can cover a tight group of smaller enemies with one blast. They can
   focus up to three projectiles on a Large enemy or up to five on a Huge enemy in one salvo,
-  based on how many hits the target is expected to need. Mortars start at 3 ammo per shell and
-  missile launchers at 4 ammo per missile. Each step above a one-shot salvo adds one ammo to the
-  cost of each projectile fired.
+  based on how many hits the target is expected to need. Mortars start at 4 ammo per shell and
+  missile launchers at 5 ammo per missile. Each step above a one-shot salvo adds one ammo to the
+  cost of each projectile fired. Unlocking a larger salvo costs no extra ammo until you select it.
 - **Control traps and visibility.** Set the minimum enemy size for mines, fire traps, and shock
   traps when placing them or in the battle panel. **Small** is the default. Choose **Medium** or
   **Large** to save charges for bigger brood, or **Never** to keep every trap of that type
@@ -151,14 +168,14 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
   can fire on revealed brood within range.
 - **Watch for breaches.** Wall sections take damage independently. Fort patrollers move to threatened
   sections as brood approach and cover gaps once they open. Tower crews stay at their posts.
-  Without enough ammo to fire, patrollers close in and kick brood inside the fort. A kick deals
-  just 1 damage before armor. Resupply to get soldiers shooting again.
+  Without enough ammo to fire, patrollers draw knives and close in on brood inside the fort.
+  Each strike deals just 1 damage before armor. Resupply to get soldiers shooting again.
   If the last patroller falls, the Hive wins even if tower crews survive. Injured soldiers show health
   bars, and casualties reduce the population. **Bazookas** equips one launcher for every four
   soldiers, rounded up. Each rocket spends three ammo and damages nearby brood. **Marines**
   follows **Bazookas** and gives all soldiers 150 health and 50% more damage with either weapon.
 
-At dawn, use the **Night Report** to see how much damage each weapon type dealt and which brood
+At dawn, use the **Night Report** to see how much damage each weapon or trap dealt and which brood
 you faced. Use it to decide what to repair, resupply, or upgrade before the next night.
 
 ### Commanding the Hive
@@ -178,22 +195,55 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   improve swarm, flying, and armored brood. In **Utility**, **Pool Sampling** leads to upgrades
   for Biomass, Resin, and Essence foraging. Separate branches improve worker production and
   daily breeding capacity. Use the mouse wheel to move sideways through each tree.
-  The **Fermentation chamber** converts Resin into Biomass once per day.
+- **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Biomass Foraging**,
+  then **Fermentation Chamber** to reveal the pool south of the queen. Once per day, turn
+  8 Resin into 24 Biomass, or 36 with **Efficient Fermentation**. At dusk the pool also
+  preserves one egg per unused point of breeding capacity, up to 6 eggs in total.
+  Assign eggs to the Hatchery for 1 extra point each that day, or spend 3 to hatch a
+  permanent worker. Unused eggs return to the pool at dusk. You can take them back
+  earlier with − and refund today's brood to free up eggs already used.
 - **Hatchery.** Browse all brood and filter by Swarm, Air, or Armor. Use + to buy one
   creature and − to refund one bought that day. Hold Shift to buy or refund up to five at
   once. Every creature uses Biomass and daily breeding capacity. Air, armored, and stronger
-  Swarm brood also cost Resin. New brood go to the
-  least populated tunnel. The entire army hatches at full health each night, including
-  brood lost during previous attacks. Unused breeding capacity expires each day.
-- **Assault tunnels.** Use the sliders or type exact counts to assign brood to Opening, Main,
-  and Reserve. Brood hatch gradually during their wave's time window from the directions you
-  select. In **Tactics**, spend 6 Essence to discover a formation or wave ability. Each wave
-  can use a formation and an ability together. Skirmish line is free, and clearing a prepared
-  tactic or leaving its wave empty returns the preparation cost.
+  Swarm brood also cost Resin. New brood go to the tunnel with the least breeding
+  capacity assigned. The entire army hatches at full health each night, including
+  brood lost during previous attacks. Any capacity the pool cannot preserve expires at dusk.
+- **Assault tunnels.** The insect icon shows the number of creatures across all waves.
+  The breeding capacity icon shows the sum of their breeding costs. A Bark ripper
+  counts as 1 and a Crown tarantula counts as 15. The Hatchery's daily allowance is
+  separate. Drag a number under Opening, Main, or Reserve to move whole
+  creatures between waves, or click it to type a count. Each wave shows its assigned
+  breeding capacity and its limit. With two or more creatures, leave at least one in a
+  different wave. Opening can use up to half the total breeding capacity, rounded up.
+  A lone creature can hatch in any wave.
+- **Wave orders.** Select a wave to set its directions, formation, and tactic. Brood hatch
+  gradually during that wave. For example, use the starting **Skirmish line** and **Rush**
+  to help Swarm brood survive and reach the wall early in Opening. In Main attack, send
+  Armor brood through the same gap with **Concentrated assault** and **Harden** for extra
+  damage and protection. Save fast flyers for a late Reserve on a different side.
+  In **Formations & Tactics** (**Orders** on small screens), spend 6 Essence to discover
+  a random new order in the column you choose.
+  There are eight formations and eight tactics. In **Deployment** (**Deploy** on narrow
+  screens), pair any unlocked formation and tactic for free. Each wave keeps its orders
+  until you change or reset them.
+  Resetting the plan keeps your discoveries.
   Research Hatchery Tunnels to gain a third night order.
+- **Hive memory.** Each side earns up to 4% extra damage per night. The game adds up the
+  breeding costs of the brood that hatched from each side across all waves, multiplies
+  each side's share by 4%, and rounds up. An even split between North and East earns
+  2% on each. Repeating a formation or tactic in the same wave adds
+  2% each for all brood in that wave. Changing Opening's tactic leaves Main attack's
+  bonuses intact. Direction, formation, and tactic bonuses stack up to 16%, 8%, and 8%
+  respectively, for a maximum of **32% extra damage per hit**. Skipping a side resets its
+  bonus. An empty wave loses both order bonuses at dawn.
 
 #### Attack the outpost
 
+- **Watch the reinforced side.** The solo Outpost shifts defenses toward the side with the
+  highest memory bonus. After three nights attacking only from North, another northern attack
+  gets +12% from that side. Switching to South avoids the buildup and keeps any repeated
+  tactics. **Deployment** previews each wave’s bonuses for tonight.
+  In LAN games, the Outpost player can check **Enemies** for bonuses the Hive has earned.
 - **Pick brood for the defenses.** Undermaws tunnel under moats and outer fences. Gravecoils
   tunnel under moats and attack outer fences. Large brood step over outer fences, stakes, and
   metal barriers. The fort wall still stops ground attackers. Ditchvaults leap over moats and
@@ -213,9 +263,9 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   hatches are already on the field.
 
 Open the **Night Report** next to **Weapons** during the day to review each completed assault.
-It shows damage dealt by brood type, damage taken by Outpost weapon, and casualties. Switch
-between totals and averages per deployed creature or weapon. The victory screen includes the
-final night and earlier reports.
+**Brood damage** lists losses, damage to structures, and soldiers killed by each brood type.
+**Outpost damage** shows how much damage each weapon or trap type dealt to the brood. Switch
+between totals and averages per weapon or trap. Scroll each list separately to compare them.
 
 <br>
 
@@ -235,7 +285,7 @@ final night and earlier reports.
 | `Enter` | Start a solo night or toggle LAN readiness. |
 | `E` | Open **Enemies** as the Outpost or **Weapons** as the Hive. Both pause solo combat and close with `E`, `S`, or `Esc`. |
 | `B` | Hide or show the Outpost's weapon and resupply panel at night. |
-| `R` | Open or close the Night Report during the day or after a Hive victory. |
+| `R` | Open or close the Night Report during the day or after the match ends. |
 | `Space` | Pause or resume solo combat. The timer's pause button does the same. |
 | `Ctrl` + `←` / `→` | Halve or double solo combat speed, from 0.25× to 8×. |
 | `Ctrl` + `↑` | Apply the resource cheat. As the Hive, also gain three workers. |

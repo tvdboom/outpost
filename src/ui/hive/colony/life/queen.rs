@@ -1,5 +1,5 @@
 use bevy_egui::egui::{
-    Color32, Context, Id, Painter, Pos2, Shape, Vec2, emath::Rot2, epaint::Vertex,
+    self, Color32, Context, Id, Painter, Pos2, Shape, Vec2, emath::Rot2, epaint::Vertex,
     load::SizedTexture, remap_clamp, vec2,
 };
 
@@ -8,21 +8,24 @@ use super::{DROP_AT, Floor, Map, grid, project, scale, shadow, smoothstep};
 const ART_SIZE: Vec2 = vec2(900., 450.);
 const OUTLET: Vec2 = vec2(857.7, 401.4);
 
-pub(super) fn animated_width(ctx: &Context, capacity: u32) -> f32 {
+pub(super) fn animated_width(ctx: &Context, capacity: u32, unit: Vec2) -> f32 {
     const STARTING_CAPACITY: u32 = 10;
     const FULL_SIZE_CAPACITY: u32 = 21;
-    // Widths are measured in map artwork coordinates.
-    let width = remap_clamp(
+    let growth = remap_clamp(
         capacity as f32,
         STARTING_CAPACITY as f32..=FULL_SIZE_CAPACITY as f32,
-        174. ..=485.,
+        0. ..=1.,
     );
     let duration = if capacity > STARTING_CAPACITY {
         0.7
     } else {
         0.
     };
-    ctx.animate_value_with_time(Id::new("hive-queen-growth"), width, duration)
+    let growth = ctx.animate_value_with_time(Id::new("hive-queen-growth"), growth, duration);
+    // The shell keeps its aspect ratio even when the map stretches. Leave
+    // the rear passage visible above a fully grown queen on wide screens.
+    let width_limit = 224. * (ART_SIZE.x / ART_SIZE.y) * unit.y / unit.x;
+    174. + (width_limit.min(485.) - 174.) * growth
 }
 
 pub(super) struct Queen {
@@ -32,6 +35,8 @@ pub(super) struct Queen {
 }
 
 impl Queen {
+    pub(super) const MOUTH: Vec2 = vec2(110., 358.);
+
     pub(super) fn new(floor: &Floor, width: f32, unit: Vec2, time: f32, age: f32) -> Self {
         Self {
             // Grow around the rear feet so they stay planted near the nest.
@@ -47,6 +52,21 @@ impl Queen {
 
     pub(super) fn contact(&self, point: Vec2) -> Pos2 {
         self.landmark(self.pose.bend(point))
+    }
+
+    pub(super) fn receive_food(&mut self, reach: f32, bite: f32) {
+        // Ease out of the idle gesture, lower the head and close on the
+        // offered leaf. The worker follows this same animated jaw seam.
+        let pose = &mut self.pose;
+        let nod = -0.085 + 0.045 * bite;
+        pose.head = Rot2::from_angle(egui::lerp(pose.head.angle()..=nod, reach));
+        pose.head_shift = egui::lerp(pose.head_shift..=vec2(-10., 6.), reach);
+        pose.jaw_closure = egui::lerp(pose.jaw_closure..=0.98 * bite, reach);
+    }
+
+    // Both sprites keep their aspect ratio on stretched maps.
+    pub(super) fn mouth_offset(&self, offset: Vec2) -> Pos2 {
+        self.contact(Self::MOUTH) + offset * (self.art_unit / self.art_unit.x)
     }
 
     pub(super) fn draw(
@@ -194,6 +214,19 @@ fn falloff(local: Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feeding_opens_the_jaws_before_a_bite_even_during_an_idle_chomp() {
+        let floor = super::super::Stage::Starter.floor();
+        let gap = |reach, bite| {
+            let mut queen = Queen::new(floor, 448., Vec2::ONE, 5.6, 0.);
+            queen.receive_food(reach, bite);
+            queen.contact(vec2(126., 352.)).x - queen.contact(vec2(94., 352.)).x
+        };
+        assert!(gap(0., 0.) < 1.);
+        assert!(gap(1., 0.) > 14.);
+        assert!(gap(1., 1.) < 1.);
+    }
 
     #[test]
     fn jaw_gesture_brings_the_inner_edges_together_then_reopens() {

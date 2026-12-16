@@ -10,7 +10,7 @@ mod utils;
 mod playtest;
 
 use bevy::{
-    asset::{AssetMetaCheck, AssetTrackingSystems},
+    asset::AssetMetaCheck,
     prelude::*,
     window::{WindowResizeConstraints, WindowResolution},
 };
@@ -114,19 +114,9 @@ fn run() {
         .add_systems(OnEnter(Screen::Menu), |mut commands: Commands| {
             commands.remove_resource::<Battle>();
         })
-        .add_systems(OnEnter(Screen::Loading), interface::load_field)
+        .add_plugins(interface::loading)
         .add_systems(OnEnter(Screen::Playing), scene::reset_camera)
         .add_systems(OnExit(Screen::Playing), scene::clear)
-        .add_systems(
-            PreUpdate,
-            interface::update_loading
-                .after(AssetTrackingSystems)
-                .run_if(in_state(Screen::Loading)),
-        )
-        .add_systems(
-            Update,
-            interface::prepare_hive_colony.run_if(in_state(Screen::Loading)),
-        )
         .add_systems(
             Update,
             (
@@ -188,7 +178,7 @@ fn run() {
 }
 
 fn simulate_battle(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
-    if battle.lan_guest || battle.winner().is_some() || ui.loading_reveal_active() {
+    if battle.lan_guest || battle.winner().is_some() {
         return;
     }
     if battle.lan {

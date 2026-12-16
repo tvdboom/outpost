@@ -1,0 +1,16 @@
+[package]
+name = "package-assets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "package-assets"
+path = "package-assets.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# libwebp's x86 SIMD sources need the matching compiler flags on Windows.
+libwebp-sys = { version = "0.9.6", features = ["sse41"] }
+walkdir = "2"
+webp = { version = "0.3.1", default-features = false }

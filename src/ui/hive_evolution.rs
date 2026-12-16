@@ -2,16 +2,13 @@ use bevy_egui::egui::{self, CursorIcon, Rect, Sense, load::SizedTexture};
 
 use crate::{
     hive::{Evolution, EvolutionBlocker, Hive, Order},
-    ui::{
-        hud::{
-            Glyph, inspector_tabs,
-            purchase::PurchaseBlocker,
-            research::{
-                COMPLETE, Node, RESEARCH_ACCENT, TechnologyCard, card_bounds, draw_link,
-                research_banner, scroll_horizontal_tree, technology_card,
-            },
+    ui::hud::{
+        Glyph, inspector_tabs,
+        purchase::PurchaseBlocker,
+        research::{
+            Node, RESEARCH_ACCENT, TechnologyCard, card_bounds, draw_link, scroll_horizontal_tree,
+            technology_card,
         },
-        interface::INK,
     },
 };
 
@@ -169,8 +166,11 @@ fn card(
             "Requires {}",
             parent.spec().name
         ))),
-        Some(EvolutionBlocker::Resources { .. }) => {
-            Some(PurchaseBlocker::Resources("Not enough resources".into()))
+        Some(EvolutionBlocker::Resources { essence, points }) => {
+            Some(PurchaseBlocker::technology_shortage(
+                ("Essence", essence),
+                ("Evolution Points", points),
+            ))
         }
         Some(EvolutionBlocker::Complete) | None => None,
     };
@@ -201,41 +201,17 @@ fn card(
             effect: spec.effect,
             texture,
             fit_art: false,
-            fit_effect: true,
             complete,
             locked,
             status: status.as_ref(),
             costs,
         },
     );
-    if response.hovered() {
-        let mut lines = match blocker {
-            Some(EvolutionBlocker::Resources { essence, points }) => [
-                (points > 0).then(|| format!("Not enough Evolution Points · {points} more needed")),
-                (essence > 0).then(|| format!("Not enough Essence · {essence} more needed")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            Some(EvolutionBlocker::Complete) => vec!["Researched".to_owned()],
-            _ => status
-                .iter()
-                .map(|status| status.reason().to_owned())
-                .collect(),
-        };
-        if effect_elided {
-            lines.push(spec.effect.into());
-        }
-        if !lines.is_empty() {
-            let color = status
-                .as_ref()
-                .map_or(if complete { COMPLETE } else { INK }, |status| {
-                    status.style().text
-                });
-            research_banner(&response, lines, color);
-        }
+    let clicked = ready && response.clicked();
+    if effect_elided {
+        response.on_hover_text(spec.effect);
     }
-    ready && response.clicked()
+    clicked
 }
 
 #[test]

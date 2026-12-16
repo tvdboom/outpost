@@ -14,9 +14,9 @@ assert_package_path() {
 
 write_archive() {
   local stage="$1" archive="$2"
-  cp -R assets scenery "$stage/"
-  cp README.md "$stage/"
-  (cd "$stage" && zip -qr "$archive" .)
+  shift 2
+  cargo run --locked -p package-assets -- "$stage" "$@"
+  (cd "$stage" && zip -9qr "$archive" .)
 }
 
 kind="${1:-}"
@@ -34,11 +34,16 @@ if [[ "$kind" == check ]]; then
   mkdir "$temp/check"
   cp web/index.html "$temp/check/"
   touch "$temp/check/"{outpost,outpost.js,outpost_bg.wasm}
-  write_archive "$temp/check" "$temp/check.zip"
+  write_archive "$temp/check" "$temp/check.zip" --check
   entries="$(unzip -Z1 "$temp/check.zip")"
-  for file in outpost index.html outpost.js outpost_bg.wasm assets/art/menu.jpg README.md; do
+  for file in outpost index.html outpost.js outpost_bg.wasm assets/art/menu.webp \
+      assets/art/hive/brood-walk.webp assets/audio/menu-music.ogg assets/outpost.ico README.md; do
     grep -Fxq "$file" <<< "$entries"
   done
+  if grep -Eiq '\.(png|jpe?g)$|^scenery/|/brood-atlas\.webp$' <<< "$entries"; then
+    echo "Source artwork found in package" >&2
+    exit 1
+  fi
   echo "Package archive layout verified"
   exit
 fi
@@ -46,6 +51,7 @@ fi
 cargo_target_dir="${CARGO_TARGET_DIR:-target}"
 if [[ "$kind" == web ]]; then
   target=wasm32-unknown-unknown
+  profile=wasm-release
   channel=html
   expected="$(tr -d '[:space:]' < scripts/wasm-bindgen-version.txt)"
   if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $expected" ]]; then
@@ -53,6 +59,7 @@ if [[ "$kind" == web ]]; then
     exit 1
   fi
 else
+  profile=release
   target="${TARGET:-$(rustc -vV | sed -n 's/^host: //p')}"
   case "$target" in
     *windows*) channel=windows; executable=outpost.exe ;;
@@ -62,12 +69,12 @@ else
 fi
 
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
-  cargo build --locked --release --target "$target" --target-dir "$cargo_target_dir" --bin outpost
+  cargo build --locked --profile "$profile" --target "$target" --target-dir "$cargo_target_dir" --bin outpost
 fi
 stage="$temp/outpost-$channel"
 mkdir "$stage"
 if [[ "$kind" == web ]]; then
-  wasm-bindgen "$cargo_target_dir/$target/release/outpost.wasm" \
+  wasm-bindgen "$cargo_target_dir/$target/$profile/outpost.wasm" \
     --target web --out-dir "$stage" --out-name outpost --no-typescript
   cp web/index.html "$stage/"
 else

@@ -26,16 +26,11 @@ function Assert-PackagePath {
     }
 }
 
-function Add-CommonFiles {
-    param([string]$Stage)
-    Copy-Item -LiteralPath (Join-Path $repository "assets") -Destination $Stage -Recurse
-    Copy-Item -LiteralPath (Join-Path $repository "README.md") -Destination $Stage
-    Copy-Item -LiteralPath (Join-Path $repository "scenery") -Destination $Stage -Recurse
-}
-
 function New-PackageArchive {
     param([string]$Stage, [string]$Archive)
-    Add-CommonFiles $Stage
+    $options = @()
+    if ($Kind -eq "check") { $options += "--check" }
+    Invoke-Checked { cargo run --locked -p package-assets -- $Stage @options }
     Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Archive -CompressionLevel Optimal
 }
 
@@ -58,8 +53,12 @@ try {
         $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
         try {
             $entries = $archive.Entries.FullName.Replace('\', '/')
-            foreach ($file in @("outpost.exe", "index.html", "outpost.js", "outpost_bg.wasm", "assets/art/menu.jpg", "README.md")) {
+            foreach ($file in @("outpost.exe", "index.html", "outpost.js", "outpost_bg.wasm", "assets/art/menu.webp",
+                    "assets/art/hive/brood-walk.webp", "assets/audio/menu-music.ogg", "assets/outpost.ico", "README.md")) {
                 if ($file -notin $entries) { throw "Missing from package: $file" }
+            }
+            if ($entries -match '\.(png|jpe?g)$|^scenery/|/brood-atlas\.webp$') {
+                throw "Source artwork found in package"
             }
         } finally {
             $archive.Dispose()
@@ -71,6 +70,7 @@ try {
     $cargoTargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
     if ($Kind -eq "web") {
         $Target = "wasm32-unknown-unknown"
+        $buildProfile = "wasm-release"
         $channel = "html"
         $expected = (Get-Content -LiteralPath "${PSScriptRoot}/wasm-bindgen-version.txt" -Raw).Trim()
         if (!(Get-Command wasm-bindgen -ErrorAction SilentlyContinue) -or
@@ -78,6 +78,7 @@ try {
             throw "Install the matching CLI with: cargo install wasm-bindgen-cli --version $expected --locked"
         }
     } else {
+        $buildProfile = "release"
         if (!$Target) {
             $Target = rustc -vV | ForEach-Object { if ($_ -match '^host: (.+)') { $Matches[1] } }
         }
@@ -85,13 +86,13 @@ try {
     }
 
     if (!$SkipBuild) {
-        Invoke-Checked { cargo build --locked --release --target $Target --target-dir $cargoTargetDir --bin outpost }
+        Invoke-Checked { cargo build --locked --profile $buildProfile --target $Target --target-dir $cargoTargetDir --bin outpost }
     }
     $stage = Join-Path $temp "outpost-$channel"
     $zip = "$stage.zip"
     New-Item -ItemType Directory -Path $stage | Out-Null
     if ($Kind -eq "web") {
-        $wasm = Join-Path $cargoTargetDir "$Target/release/outpost.wasm"
+        $wasm = Join-Path $cargoTargetDir "$Target/$buildProfile/outpost.wasm"
         Invoke-Checked { wasm-bindgen $wasm --target web --out-dir $stage --out-name outpost --no-typescript }
         Copy-Item -LiteralPath web/index.html -Destination $stage
     } else {

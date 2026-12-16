@@ -216,10 +216,17 @@ impl PurchaseCards<'_> {
             .zip(blocked_style.as_ref())
             .filter(|(blocker, _)| status != Some(blocker.reason()));
         let mut content_height = title.size().y;
-        let lines = [
+        let mut lines = [
             Some((summary, DESCRIPTION_SIZE, MUTED, DESCRIPTION_GAP)),
             status.map(|status| (status, DESCRIPTION_SIZE, ENGINEERING_ACCENT, STATUS_GAP)),
-            blocker.map(|(blocker, style)| (blocker.reason(), 12., style.text, BLOCKER_GAP)),
+            blocker.map(|(blocker, style)| {
+                (
+                    blocker.reason(),
+                    PurchaseBlocker::TEXT_SIZE,
+                    style.text,
+                    BLOCKER_GAP,
+                )
+            }),
         ]
         .map(|line| {
             line.map(|(text, size, color, gap)| {
@@ -230,6 +237,12 @@ impl PurchaseCards<'_> {
                 PurchaseCardLine { galley, color, top }
             })
         });
+        let height = content_height.max(CARD_ART_SIZE);
+        if price.blocker.is_some()
+            && let Some(warning) = lines.iter_mut().flatten().next_back()
+        {
+            warning.top += height - content_height;
+        }
         PurchaseCard {
             icon,
             price,
@@ -237,7 +250,7 @@ impl PurchaseCards<'_> {
             title_color,
             title,
             lines,
-            height: content_height.max(CARD_ART_SIZE) + 2. * CARD_PAD,
+            height: height + 2. * CARD_PAD,
         }
     }
 
@@ -292,7 +305,7 @@ impl PurchaseCards<'_> {
 
         let well = egui::Rect::from_min_size(
             rect.min + egui::Vec2::splat(CARD_PAD),
-            egui::Vec2::splat(CARD_ART_SIZE),
+            egui::vec2(CARD_ART_SIZE, height - 2. * CARD_PAD),
         );
         painter.rect_filled(well, 5, Color32::from_rgb(24, 31, 28));
         if let Some(texture) = self.art[icon as usize] {
@@ -484,7 +497,7 @@ fn outer_defense_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
             view,
             EngineeringArt::OuterFence,
             "Build fence",
-            "Adds an outer barrier that ground brood must break through to reach the wall.",
+            "Blocks ground brood until broken. Sells traps and barriers in its path.",
             Price::scrap(battle, Battle::FENCE_BUILD_COST),
         )
         .clicked()
@@ -497,7 +510,7 @@ fn outer_defense_cards(view: &mut egui::Ui, battle: &mut Battle, art: &Icons) {
                 view,
                 EngineeringArt::WaterMoat,
                 "Dig moat",
-                "Digs a water trench around the fort that slows ground brood as they cross.",
+                "Slows ground brood as they cross. Sells traps and barriers in its path.",
                 Price::scrap(battle, Battle::MOAT_COST),
             )
             .clicked()
@@ -607,12 +620,10 @@ fn trap_cards(
                 Cow::Borrowed(kind.description()),
             )
         } else {
-            let uses = kind.charges();
-            let unit = if uses == 1 { "use" } else { "uses" };
             (
                 kind.cost(),
                 battle.trap_build_blocker(kind),
-                Cow::Owned(format!("{} {uses} {unit}.", kind.description())),
+                Cow::Owned(format!("{} {}.", kind.description(), kind.capacity_label())),
             )
         };
         if cards
@@ -804,24 +815,28 @@ fn barrier_sell_button(view: &mut egui::Ui, refund: u32, height: f32) -> bool {
 const SHELTER_READOUT_ICON_SIZE: f32 = 18.;
 const SHELTER_READOUT_FONT_SIZE: f32 = 15.;
 
-pub fn shelter(
-    view: &mut egui::Ui,
-    battle: &mut Battle,
-    portraits: Option<egui::TextureId>,
-    marine_portrait: Option<egui::TextureId>,
-    body_height: f32,
-) {
+pub fn shelter(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface, body_height: f32) {
+    let portraits = ui.shelter_role_texture;
+    let marine_portrait =
+        ui.research_textures[Research::Marines as usize].map(|texture| texture.id);
     let rows = WorkforceRows::new(view, Job::ALL.len(), body_height);
-    let income = battle.production();
+    let workforce = ui.shelter_workforce(battle);
+    let income = battle.production_for(workforce);
     let [ammo, fuel, scrap] = income.supplies;
     let marines = battle.researched(Research::Marines);
     let troops = if marines { "marines" } else { "soldiers" };
+    let soldiers = workforce.assigned(battle, Job::Soldiers);
+    let tower_crew = battle.watchtower_crew_for(soldiers);
     let soldier_readouts = [
-        (Glyph::Patrol, battle.day_patrol_size(), "on patrol"),
-        (Glyph::Watchtower, battle.watchtower_crew(), "on tower duty"),
+        (
+            Glyph::Patrol,
+            Battle::day_patrol_size_for(soldiers - tower_crew),
+            "on patrol",
+        ),
+        (Glyph::Watchtower, tower_crew, "on tower duty"),
         (
             Glyph::Bazooka,
-            battle.bazooka_count(),
+            battle.bazooka_count(soldiers),
             "equipped with bazookas",
         ),
     ];
@@ -832,7 +847,7 @@ pub fn shelter(
         } else {
             job.name()
         };
-        let count = battle.assigned(job);
+        let count = workforce.assigned(battle, job);
         let portrait = if let Some(texture) = marine_portrait.filter(|_| soldiers && marines) {
             Some((texture, FULL_PORTRAIT))
         } else {
@@ -873,11 +888,11 @@ pub fn shelter(
                 view,
                 name,
                 count,
-                battle.job_limit(job),
+                workforce.job_limit(battle, job),
                 &format!("Transfer one of the {troops} to this role"),
                 &format!("Return a specialist to the {troops}"),
             ) {
-                battle.issue_fort(FortOrder::Assign(job, next));
+                ui.edit_shelter(battle, job, next);
             }
         });
     }

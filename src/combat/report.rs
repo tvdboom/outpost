@@ -9,11 +9,12 @@ pub(crate) enum WeaponSource {
     Trap(TrapKind),
     ElectricFence,
     Marine(GuardWeapon),
-    Kick,
+    #[serde(alias = "Kick")]
+    Knife,
 }
 
 impl WeaponSource {
-    pub(super) fn infantry(weapon: GuardWeapon, marine: bool) -> Self {
+    pub(crate) fn infantry(weapon: GuardWeapon, marine: bool) -> Self {
         if marine {
             Self::Marine(weapon)
         } else {
@@ -28,7 +29,7 @@ impl WeaponSource {
             Self::Guard(GuardWeapon::Bazooka) => "Soldier bazooka",
             Self::Marine(GuardWeapon::Rifle) => "Marine rifle",
             Self::Marine(GuardWeapon::Bazooka) => "Marine bazooka",
-            Self::Kick => "Kicks",
+            Self::Knife => "Knife",
             Self::Trap(trap) => trap.name(),
             Self::ElectricFence => "Electric fence",
         }
@@ -103,8 +104,8 @@ impl NightReport {
         if let Some(index) = self.weapons.iter().position(|row| row.source == source) {
             return &mut self.weapons[index];
         }
-        // Only show kicks in reports where the infantry actually used them.
-        let count = if source == WeaponSource::Kick {
+        // Only show knives in reports where the infantry actually used them.
+        let count = if source == WeaponSource::Knife {
             self.weapons
                 .iter()
                 .filter(|row| {

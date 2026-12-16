@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     combat::{Battle, GuardWeapon, NightReport, WeaponSource},
+    hive::Side,
     ui::{
         assets::EngineeringArt,
         interface::{
@@ -106,83 +107,95 @@ pub(super) fn details(
     compact: bool,
     height: f32,
 ) {
-    let output = egui::ScrollArea::vertical()
-        .id_salt(("night-report-body", report.night))
-        .max_height(height)
-        .min_scrolled_height(0.)
-        .auto_shrink([false, true])
-        .show(view, |view| {
+    let columns = view.available_width() >= 560.;
+    let gap = if compact { 12. } else { 24. };
+    let card_height = if columns { height } else { (height - gap) / 2. };
+    let padding = if compact { 9 } else { 14 };
+    let frame = window_frame()
+        .fill(Color32::from_rgb(28, 35, 31))
+        .inner_margin(egui::Margin::symmetric(
+            padding,
+            if card_height < 110. { 3 } else { padding },
+        ));
+    let mut card = |view: &mut egui::Ui, side: Side| {
+        frame.show(view, |view| {
+            view.set_min_width(view.available_width());
+            view.set_max_height((card_height - frame.total_margin().sum().y).max(0.));
             view.style_mut().interaction.selectable_labels = false;
-            let button_size = if compact { mobile::TAP_HEIGHT } else { 27. };
-            let card = window_frame()
-                .fill(Color32::from_rgb(28, 35, 31))
-                .inner_margin(egui::Margin::same(if compact { 9 } else { 14 }));
-            let brood_texture = ui.brood_texture;
-            let activity = |view: &mut egui::Ui| {
-                card.show(view, |view| {
-                    view.set_min_width(view.available_width());
-                    brood_table(view, report, brood_texture, button_size);
-                });
+            view.spacing_mut().item_spacing = vec2(8., 6.);
+            view.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt(("night-report-body", report.night, side.index()))
+                .min_scrolled_height(0.)
+                .auto_shrink([false, true]);
+            let mut contents = |view: &mut egui::Ui, rows| {
+                damage_heading(view, side, compact, &mut ui.report_average);
+                match side {
+                    Side::Hive => brood_table(view, report, ui.brood_texture, rows),
+                    Side::Outpost => weapon_chart(view, report, ui, rows),
+                }
             };
-            let mut damage = |view: &mut egui::Ui| {
-                card.show(view, |view| {
-                    view.set_min_width(view.available_width());
-                    view.horizontal(|view| {
-                        view.label(if ui.report_average {
-                            "Average damage per unit"
-                        } else {
-                            "Total damage"
-                        });
-                        damage_modes(view, button_size, &mut ui.report_average);
-                    });
-                    view.add_space(8.);
-                    brood_chart(view, report, ui);
-                    view.add_space(12.);
-                    weapon_chart(view, report, ui);
-                });
-            };
-            if view.available_width() >= 670. {
-                view.spacing_mut().item_spacing.x = 24.;
-                view.columns_const(|[left, right]| {
-                    activity(left);
-                    damage(right);
-                });
+            // Pin headings and totals when there is room for at least one full row below.
+            if view.available_height() >= 132. {
+                contents(view, Some(scroll));
             } else {
-                activity(view);
-                view.add_space(12.);
-                damage(view);
+                let output = scroll.show(view, |view| contents(view, None));
+                scrollbar_cursor(view, output);
             }
         });
-    scrollbar_cursor(view, output);
+    };
+    if columns {
+        view.spacing_mut().item_spacing.x = gap;
+        view.columns_const(|[left, right]| {
+            card(left, Side::Hive);
+            card(right, Side::Outpost);
+        });
+    } else {
+        card(view, Side::Hive);
+        view.add_space(gap - view.spacing().item_spacing.y);
+        card(view, Side::Outpost);
+    }
 }
 
-fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
-    view.spacing_mut().item_spacing.x = 8.;
+fn damage_heading(view: &mut egui::Ui, side: Side, compact: bool, average: &mut bool) {
+    let button_size = if compact { mobile::TAP_HEIGHT } else { 27. };
     view.horizontal(|view| {
-        view.heading("Weapon damage").on_hover_text(
-            "Brood health removed after armor and shields, up to the health the target had left.",
-        );
-        let damage = report.weapons.iter().map(|row| row.damage).sum();
-        // Each soldier already counts once under their issued weapon.
-        let count = report
-            .weapons
-            .iter()
-            .filter(|row| row.source != WeaponSource::Kick)
-            .map(|row| row.count)
-            .sum();
-        chart_damage(
-            view,
-            weapon_damage_label(damage_stat(damage, count, ui.report_average)),
-        );
+        view.set_height(button_size);
+        match side {
+            Side::Hive => {
+                view.heading("Brood damage");
+            }
+            Side::Outpost => {
+                view.heading("Outpost damage");
+                damage_modes(view, button_size, average);
+            }
+        }
     });
-    view.add_space(6.);
-    if report.weapons.is_empty() {
-        view.colored_label(MUTED, "No weapons deployed.");
-        return;
+}
+
+fn damage_rows(
+    view: &mut egui::Ui,
+    scroll: Option<egui::ScrollArea>,
+    rows: impl FnOnce(&mut egui::Ui),
+) {
+    if let Some(scroll) = scroll {
+        let output = scroll.show(view, rows);
+        scrollbar_cursor(view, output);
+    } else {
+        rows(view);
     }
+}
+
+fn weapon_chart(
+    view: &mut egui::Ui,
+    report: &NightReport,
+    ui: &Interface,
+    scroll: Option<egui::ScrollArea>,
+) {
     let mut rows: Vec<_> = report
         .weapons
         .iter()
+        .filter(|weapon| weapon.source != WeaponSource::ElectricFence)
         .map(|weapon| {
             let value = if ui.report_average {
                 weapon.damage_per_weapon()
@@ -192,94 +205,52 @@ fn weapon_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
             (weapon, value)
         })
         .collect();
+    if rows.is_empty() {
+        view.colored_label(MUTED, "No weapons or traps deployed.");
+        return;
+    }
+    view.horizontal(|view| {
+        view.colored_label(
+            ACCENT,
+            if ui.report_average {
+                "Average damage per unit"
+            } else {
+                "Total damage"
+            },
+        );
+        let damage = rows.iter().map(|(row, _)| row.damage).sum();
+        // Each soldier already counts once under their issued weapon.
+        let count = rows
+            .iter()
+            .filter(|(row, _)| row.source != WeaponSource::Knife)
+            .map(|(row, _)| row.count)
+            .sum();
+        chart_damage(
+            view,
+            weapon_damage_label(damage_stat(damage, count, ui.report_average)),
+            ACCENT,
+        );
+    });
+    view.add_space(6.);
     rows.sort_by(|(a, x), (b, y)| {
         y.total_cmp(x)
             .then_with(|| a.source.name().cmp(b.source.name()))
     });
     let scale = rows[0].1;
-    for (weapon, damage) in rows {
-        view.horizontal(|view| {
-            weapon_thumbnail(view, weapon.source, ui, THUMBNAIL);
-            view.vertical(|view| {
-                view.horizontal(|view| {
-                    view.label(weapon.source.name());
-                    chart_damage(view, weapon_damage_label(damage));
+    damage_rows(view, scroll, |view| {
+        for (weapon, damage) in rows {
+            view.horizontal(|view| {
+                weapon_thumbnail(view, weapon.source, ui, THUMBNAIL);
+                view.vertical(|view| {
+                    view.horizontal(|view| {
+                        view.label(weapon.source.name());
+                        chart_damage(view, weapon_damage_label(damage), INK);
+                    });
+                    damage_bar(view, damage, scale);
                 });
-                damage_bar(view, damage, scale);
             });
-        });
-    }
-}
-
-fn brood_chart(view: &mut egui::Ui, report: &NightReport, ui: &Interface) {
-    let average = ui.report_average && report.has_brood_stats;
-    let mut total_damage = 0.;
-    let mut total_spawned = 0;
-    let mut rows: Vec<_> = report
-        .enemies
-        .iter()
-        .map(|(kind, tally)| {
-            let soldiers = if report.has_brood_stats {
-                tally.soldier_damage
-            } else {
-                0.
-            };
-            let damage = tally.structure_damage + soldiers;
-            total_damage += damage;
-            total_spawned += tally.spawned;
-            (kind, damage_stat(damage, tally.spawned, average))
-        })
-        .collect();
-    rows.sort_by(|(a, x), (b, y)| {
-        y.total_cmp(x)
-            .then_with(|| a.spec().name.cmp(b.spec().name))
+        }
     });
-    view.spacing_mut().item_spacing.x = 8.;
-    view.horizontal(|view| {
-        let (heading, tooltip) = if report.has_brood_stats {
-            (
-                "Brood damage dealt",
-                "Health removed from Outpost defenses and by direct strikes on soldiers.",
-            )
-        } else {
-            (
-                "Brood structure damage",
-                "This night recorded total damage to structures.",
-            )
-        };
-        view.heading(heading).on_hover_text(tooltip);
-        chart_damage(
-            view,
-            damage_label(damage_stat(total_damage, total_spawned, average)),
-        );
-    });
-    view.add_space(6.);
-    let Some((_, scale)) = rows.first().copied() else {
-        view.colored_label(MUTED, "No brood deployed.");
-        return;
-    };
-    for (kind, damage) in rows {
-        view.horizontal(|view| {
-            let (rect, _) =
-                view.allocate_exact_size(egui::Vec2::splat(THUMBNAIL), egui::Sense::hover());
-            row_surface(view.painter(), rect, true, false);
-            if let Some(texture) = ui.brood_texture {
-                egui::Image::new((texture, rect.size()))
-                    .uv(brood_portrait_uv(*kind))
-                    .corner_radius(4)
-                    .paint_at(view, rect.shrink(1.));
-            } else {
-                glyph(view.painter(), rect.center(), Glyph::Ant, ACCENT, 0.9);
-            }
-            view.vertical(|view| {
-                view.horizontal(|view| {
-                    view.label(kind.spec().name);
-                    chart_damage(view, damage_label(damage));
-                });
-                damage_bar(view, damage, scale);
-            });
-        });
-    }
 }
 
 fn damage_stat(damage: f32, count: u32, average: bool) -> f32 {
@@ -290,9 +261,9 @@ fn damage_stat(damage: f32, count: u32, average: bool) -> f32 {
     }
 }
 
-fn chart_damage(view: &mut egui::Ui, label: String) {
+fn chart_damage(view: &mut egui::Ui, label: String, color: Color32) {
     view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-        view.label(RichText::new(label).monospace());
+        view.label(RichText::new(label).monospace().color(color));
     });
 }
 
@@ -361,14 +332,19 @@ fn damage_mode_button(
     response.clicked()
 }
 
+pub(super) fn thumbnail_frame(view: &mut egui::Ui, size: f32) -> egui::Rect {
+    let (rect, _) = view.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    row_surface(view.painter(), rect, true, false);
+    rect
+}
+
 pub(super) fn weapon_thumbnail(
     view: &mut egui::Ui,
     source: WeaponSource,
     ui: &Interface,
     size: f32,
 ) {
-    let (rect, _) = view.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
-    row_surface(view.painter(), rect, true, false);
+    let rect = thumbnail_frame(view, size);
     match source {
         WeaponSource::Mount(gun) => gun_icon(
             view.painter(),
@@ -399,7 +375,7 @@ pub(super) fn weapon_thumbnail(
                 glyph(view.painter(), rect.center(), Glyph::Soldier, ACCENT, 0.9);
             }
         }
-        WeaponSource::Kick => glyph(view.painter(), rect.center(), Glyph::Soldier, ACCENT, 0.9),
+        WeaponSource::Knife => glyph(view.painter(), rect.center(), Glyph::Soldier, ACCENT, 0.9),
         WeaponSource::Trap(trap) => {
             equipment_image(view, ui, trap.into(), rect.center(), size - 6.);
         }
@@ -419,24 +395,34 @@ fn brood_table(
     view: &mut egui::Ui,
     report: &NightReport,
     texture: Option<egui::TextureId>,
-    header_height: f32,
+    scroll: Option<egui::ScrollArea>,
 ) {
-    view.spacing_mut().item_spacing.x = 8.;
-    view.horizontal(|view| {
-        view.set_height(header_height);
-        view.heading("Brood activity");
-    });
-    view.add_space(6.);
     if report.enemies.is_empty() {
         view.colored_label(MUTED, "No brood encountered.");
         return;
     }
     let mut enemies: Vec<_> = report.enemies.iter().collect();
     enemies.sort_by_key(|(kind, _)| (kind.difficulty_level(), kind.spec().name));
-    let width = view.available_width();
-    let column_gap = if width >= 350. { 18. } else { 12. };
-    let tally_widths = [36., 60., 55.];
-    let name_width = (width - tally_widths.iter().sum::<f32>() - 3. * column_gap).max(60.);
+    // Reserve the same gutter for the fixed header and the scrolling tallies.
+    let gutter = if scroll.is_some() {
+        view.spacing().scroll.allocated_width()
+    } else {
+        0.
+    };
+    let width = view.available_width() - gutter;
+    let tally_widths = [36., 58., 50.];
+    let available = width - tally_widths.iter().sum::<f32>();
+    // Distribute spare width between the tallies instead of stretching the name column.
+    let column_gap = ((available - 150.) / 3.).max(7.).floor();
+    let name_width = (available - 3. * column_gap).max(60.);
+    let portrait = if name_width >= 110. {
+        Some(THUMBNAIL)
+    } else if name_width >= 84. {
+        Some(24.)
+    } else {
+        None
+    };
+    let portrait_space = portrait.map_or(0., |size| size + view.spacing().item_spacing.x);
     let tally_cell = |view: &mut egui::Ui, size, valign, text| {
         view.allocate_ui_with_layout(size, egui::Layout::right_to_left(valign), |view| {
             view.set_min_size(size);
@@ -449,84 +435,83 @@ fn brood_table(
         * view
             .fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(12.)))
             .ceil();
-    egui::Grid::new("night-report-brood")
-        .min_col_width(0.)
-        .spacing(vec2(column_gap, 8.))
-        .striped(true)
-        .show(view, |view| {
-            let size = vec2(name_width, heading_height);
-            view.allocate_ui_with_layout(
-                size,
-                egui::Layout::left_to_right(egui::Align::TOP),
-                |view| {
-                    view.set_min_size(size);
-                    view.label(heading("Unit"));
-                },
-            );
-            let headings = [
-                ("Killed", "Brood of this type killed by Outpost defenses."),
-                (
-                    "Structure\ndamage",
-                    "Damage this brood type dealt to Outpost structures.",
-                ),
-                (
-                    "Soldiers\nkilled",
-                    "Outpost soldiers killed by this brood type.",
-                ),
-            ];
-            for (width, (label, tooltip)) in tally_widths.into_iter().zip(headings) {
-                tally_cell(
-                    view,
-                    vec2(width, heading_height),
-                    egui::Align::TOP,
-                    heading(label),
-                )
-                .on_hover_text(tooltip);
-            }
-            view.end_row();
-            for (kind, tally) in enemies {
-                let name = egui::WidgetText::from(kind.spec().name).into_galley(
-                    view,
-                    Some(egui::TextWrapMode::Wrap),
-                    name_width - THUMBNAIL - view.spacing().item_spacing.x,
-                    egui::FontSelection::Default,
-                );
-                let height = name.size().y.max(THUMBNAIL);
-                let size = vec2(name_width, height);
-                view.allocate_ui_with_layout(
-                    size,
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |view| {
-                        view.set_min_size(size);
-                        let portrait_size = egui::Vec2::splat(THUMBNAIL);
-                        if let Some(texture) = texture {
-                            view.add(
-                                egui::Image::new((texture, portrait_size))
-                                    .uv(brood_portrait_uv(*kind))
-                                    .corner_radius(4),
-                            );
-                        } else {
-                            view.allocate_space(portrait_size);
-                        }
-                        view.label(name);
-                    },
-                );
-                let values = [
-                    tally.killed.to_string(),
-                    damage_label(tally.structure_damage),
-                    tally.soldiers_killed.to_string(),
-                ];
-                for (width, value) in tally_widths.into_iter().zip(values) {
-                    tally_cell(
+    view.horizontal(|view| {
+        view.spacing_mut().item_spacing.x = column_gap;
+        view.allocate_space(vec2(name_width, heading_height));
+        let headings = [
+            ("Killed", "Brood of this type killed by Outpost defenses."),
+            (
+                "Structure\ndamage",
+                "Damage this brood type dealt to Outpost structures.",
+            ),
+            (
+                "Soldiers\nkilled",
+                "Outpost soldiers killed by this brood type.",
+            ),
+        ];
+        for (width, (label, tooltip)) in tally_widths.into_iter().zip(headings) {
+            tally_cell(
+                view,
+                vec2(width, heading_height),
+                egui::Align::TOP,
+                heading(label),
+            )
+            .on_hover_text(tooltip);
+        }
+    });
+    damage_rows(view, scroll, |view| {
+        egui::Grid::new("night-report-brood")
+            .min_col_width(0.)
+            .spacing(vec2(column_gap, 8.))
+            .start_row(1)
+            .striped(true)
+            .show(view, |view| {
+                for (kind, tally) in enemies {
+                    let name = egui::WidgetText::from(kind.spec().name).into_galley(
                         view,
-                        vec2(width, height),
-                        egui::Align::Center,
-                        RichText::new(value).monospace(),
+                        Some(egui::TextWrapMode::Wrap),
+                        name_width - portrait_space,
+                        egui::FontSelection::Default,
                     );
+                    let height = name.size().y.max(THUMBNAIL);
+                    let size = vec2(name_width, height);
+                    view.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |view| {
+                            view.set_min_size(size);
+                            if let Some(portrait) = portrait {
+                                let portrait_size = egui::Vec2::splat(portrait);
+                                if let Some(texture) = texture {
+                                    view.add(
+                                        egui::Image::new((texture, portrait_size))
+                                            .uv(brood_portrait_uv(*kind))
+                                            .corner_radius(4),
+                                    );
+                                } else {
+                                    view.allocate_space(portrait_size);
+                                }
+                            }
+                            view.label(name);
+                        },
+                    );
+                    let values = [
+                        tally.killed.to_string(),
+                        damage_label(tally.structure_damage),
+                        tally.soldiers_killed.to_string(),
+                    ];
+                    for (width, value) in tally_widths.into_iter().zip(values) {
+                        tally_cell(
+                            view,
+                            vec2(width, height),
+                            egui::Align::Center,
+                            RichText::new(value).monospace(),
+                        );
+                    }
+                    view.end_row();
                 }
-                view.end_row();
-            }
-        });
+            });
+    });
 }
 
 fn weapon_damage_label(damage: f32) -> String {
@@ -682,16 +667,16 @@ fn day_overview_panels_open_and_dismiss_without_interrupting_report_controls() {
             "night-report-damage-mode",
             "Average damage per unit",
         )));
-        assert!(text_center("Total damage").x < total.left());
-        let activity = text_center("Brood activity");
-        let damage = text_center("Brood damage dealt");
+        let activity = text_center("Brood damage");
+        let damage = text_center("Outpost damage");
         assert!(report_panel.contains(activity));
         assert!(report_panel.contains(damage));
-        assert!(report_panel.contains(text_center("Weapon damage")));
+        assert!(damage.x < total.left());
         if mobile::compact(viewport) {
             assert!(activity.y < damage.y);
         } else {
             assert!(activity.x < damage.x);
+            assert!((activity.y - damage.y).abs() <= 1.);
         }
         assert!(total.right() <= average.left());
         assert_eq!(total.center().y, average.center().y);
@@ -785,7 +770,91 @@ fn crowded_night_tabs_scroll_horizontally_with_the_vertical_mouse_wheel() {
 
 #[cfg(test)]
 #[test]
-fn brood_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
+fn damage_lists_scroll_independently_in_columns_and_when_stacked() {
+    use crate::combat::Kind;
+    use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, TouchPhase};
+
+    let report = NightReport {
+        night: 1,
+        has_brood_stats: true,
+        enemies: Kind::HIVE
+            .into_iter()
+            .map(|kind| (kind, Default::default()))
+            .collect(),
+        weapons: ron::from_str(
+            "[
+            (source:Mount(MachineGun),count:1,damage:120.0),
+            (source:Mount(Cannon),count:1,damage:110.0),
+            (source:Mount(Mortar),count:1,damage:100.0),
+            (source:Mount(Missile),count:1,damage:90.0),
+            (source:Trap(Mine),count:1,damage:80.0),
+            (source:Knife,count:1,damage:70.0)
+        ]",
+        )
+        .unwrap(),
+    };
+    for size in [vec2(1020., 240.), vec2(370., 460.)] {
+        let ctx = egui::Context::default();
+        let mut ui = Interface::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |view| details(view, &report, &mut ui, size.x < 560., size.y),
+            );
+            output.textures_delta.clear();
+            [
+                "Grit gnawer",
+                "Machine gun",
+                "Brood damage",
+                "Outpost damage",
+                "Killed",
+                "Total damage",
+            ]
+            .map(|label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let center = text.visual_bounding_rect().center();
+                            clipped.clip_rect.contains(center).then_some(center)
+                        }
+                        _ => None,
+                    })
+            })
+        };
+        frame(vec![]);
+        let [brood, gun, left, right, killed, total] = frame(vec![]);
+        assert!(left.is_some() && right.is_some());
+        assert!(killed.is_some() && total.is_some());
+        let mut scroll = |pos| {
+            frame(vec![Event::PointerMoved(pos)]);
+            frame(vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., -600.),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }]);
+            frame(vec![])
+        };
+        assert_eq!(
+            scroll(brood.unwrap()),
+            [None, gun, left, right, killed, total]
+        );
+        assert_eq!(
+            scroll(gun.unwrap()),
+            [None, None, left, right, killed, total]
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn brood_damage_aligns_headers_and_centers_rows_in_difficulty_order() {
     use crate::combat::Kind;
     use egui::{ColorImage, Pos2, Rect, TextureOptions};
 
@@ -841,12 +910,17 @@ fn brood_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
                 .unwrap()
         };
         let text_rect = |label| text(label).visual_bounding_rect();
-        let header_y = text("Unit").pos.y;
+        let header_y = text("Killed").pos.y;
         for header in ["Killed", "Structure\ndamage", "Soldiers\nkilled"] {
             assert!((header_y - text(header).pos.y).abs() <= 1.);
             assert!(viewport.contains_rect(text_rect(header)));
         }
         assert!(text_rect("Grit gnawer").bottom() < text_rect("Crown tarantula").top());
+        if width > 670. {
+            let first_gap = text_rect("111").right() - text_rect("Crown tarantula").right();
+            let next_gap = text_rect("999.5").right() - text_rect("111").right();
+            assert!(first_gap <= next_gap * 1.3);
+        }
         for (short, long) in [("1", "111"), ("9.5", "999.5"), ("7", "77")] {
             assert!((text_rect(short).right() - text_rect(long).right()).abs() <= 1.);
         }
@@ -877,10 +951,12 @@ fn brood_activity_aligns_headers_and_centers_rows_in_difficulty_order() {
 
 #[cfg(test)]
 #[test]
-fn report_displays_damage_totals_and_averages_with_a_separate_unit_table() {
+fn report_charts_only_weapons_and_traps_alongside_brood_damage() {
     let report: NightReport = ron::from_str(
         "(night:1,has_brood_stats:true,
-          weapons:[(source:Mount(MachineGun),count:3,damage:63.0)],
+          weapons:[(source:Mount(MachineGun),count:3,damage:63.0),
+                   (source:Trap(Mine),count:2,damage:32.0),
+                   (source:ElectricFence,count:1,damage:150.0)],
           enemies:[(CrownTarantula,(spawned:2,killed:1,structure_damage:84.0,
                                    soldier_damage:40.0,soldiers_killed:1))])",
     )
@@ -888,8 +964,10 @@ fn report_displays_damage_totals_and_averages_with_a_separate_unit_table() {
     for width in [320., 890.] {
         let ctx = egui::Context::default();
         let vp = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 420.));
-        for (average, brood_damage, weapon_damage) in [(false, "124.0", "63"), (true, "62.0", "21")]
-        {
+        for (average, summary, total, weapon, trap) in [
+            (false, "Total damage", "95", "63", "32"),
+            (true, "Average damage per unit", "19", "21", "16"),
+        ] {
             let mut ui = Interface::default();
             ui.report_average = average;
             let mut output = ctx.run_ui(
@@ -901,8 +979,14 @@ fn report_displays_damage_totals_and_averages_with_a_separate_unit_table() {
             );
             output.textures_delta.clear();
             for label in [
-                brood_damage,
-                weapon_damage,
+                "Brood damage",
+                "Outpost damage",
+                summary,
+                total,
+                "Machine gun",
+                weapon,
+                "Land mine",
+                trap,
                 "Killed",
                 "Structure\ndamage",
                 "84.0",
@@ -913,10 +997,18 @@ fn report_displays_damage_totals_and_averages_with_a_separate_unit_table() {
                         && clipped.clip_rect.intersect(vp).contains_rect(text.visual_bounding_rect()))
                 }), "Missing {label} at {width} points (average {average})");
             }
+            for label in [summary, total] {
+                assert!(output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text)
+                        if text.galley.text() == label && text.galley.job.sections[0].format.color == ACCENT)
+                }), "Expected a gold {label}");
+            }
             assert!(!output.shapes.iter().any(|clipped| {
                 matches!(&clipped.shape, egui::Shape::Text(text) if {
                     let label = text.galley.text();
-                    label.starts_with("Structures ")
+                    matches!(label, "Unit" | "Brood damage dealt" | "Brood structure damage"
+                        | "124.0" | "62.0" | "Electric fence")
+                        || label.starts_with("Structures ")
                         || label.contains("deployed at dusk")
                         || label.contains("Lost 1")
                 })

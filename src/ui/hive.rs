@@ -21,6 +21,7 @@ use super::hive_evolution;
 
 mod assault;
 mod colony;
+mod fermentation;
 mod hatchery;
 mod scavenging;
 
@@ -399,7 +400,7 @@ pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         && !overview_open
         && let Some(hive) = &battle.hive
     {
-        scavenging::return_notice(ctx, hive, battle.night);
+        scavenging::notices(ctx, hive, battle.night, ui);
     }
 }
 
@@ -444,7 +445,7 @@ fn chamber_panel(
                 return;
             }
             if chamber == Chamber::Tunnels {
-                order = assault::draw(view, hive, ui);
+                order = assault::draw(view, battle, ui);
                 return;
             }
             let output = egui::ScrollArea::vertical()
@@ -454,7 +455,7 @@ fn chamber_panel(
                 .show(view, |view| {
                     order = match chamber {
                         Chamber::Queen => workforce_controls(view, hive, ui),
-                        Chamber::Fermentation => fermentation_controls(view, hive, ui),
+                        Chamber::Fermentation => fermentation::draw(view, hive, ui),
                         _ => unreachable!(),
                     };
                 });
@@ -463,10 +464,17 @@ fn chamber_panel(
     );
     if let Some(order) = order
         && battle.issue(PlayerOrder::Hive(order))
-        && matches!(order, Order::Scavenge(_))
     {
-        ui.scavenge_sent_at = Some((battle.night, ctx.input(|input| input.time) as f32));
-        ui.hive_chamber = None;
+        match order {
+            Order::Scavenge(_) => {
+                ui.scavenge_sent_at = Some((battle.night, ctx.input(|input| input.time) as f32));
+                ui.dispatch_sound = Some(Side::Hive);
+                ui.hive_chamber = None;
+            }
+            // Let the player see the southern pool open as soon as research finishes.
+            Order::Research(Evolution::FermentationChamber) => ui.hive_chamber = None,
+            _ => {}
+        }
     }
     response
 }
@@ -548,39 +556,6 @@ fn worker_row(
     order
 }
 
-fn fermentation_controls(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<Order> {
-    let mut order = None;
-    view.horizontal_wrapped(|view| {
-        if let Some(texture) = ui.evolution_textures[Evolution::FermentationChamber as usize] {
-            view.add(
-                egui::Image::new(texture)
-                    .fit_to_exact_size(vec2(96., 96.))
-                    .corner_radius(5),
-            );
-        }
-        view.vertical(|view| {
-            view.label("Ferment resin into biomass once per day.");
-            let label = if hive.fermented_today {
-                "Next batch at dawn".to_owned()
-            } else {
-                format!(
-                    "Convert {} Resin into {} Biomass",
-                    Hive::FERMENT_RESIN,
-                    hive.ferment_biomass()
-                )
-            };
-            let response = view.add_enabled(hive.can_ferment(), egui::Button::new(label));
-            if response.clicked() {
-                order = Some(Order::Ferment);
-            }
-            if !hive.fermented_today && hive.resources[1] < Hive::FERMENT_RESIN {
-                view.colored_label(MUTED, "Not enough Resin.");
-            }
-        });
-    });
-    order
-}
-
 fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
     let hive = battle.hive.as_ref().unwrap();
     let mut order = None;
@@ -630,7 +605,13 @@ fn night_orders(ctx: &egui::Context, battle: &mut Battle) {
                                     hive.charges > 0 && side != hatch.approach,
                                     egui::Button::new(Approach::NAMES[side as usize]),
                                 )
-                                .on_hover_text("Redirect the next brood")
+                                .on_hover_text(match hive.assault_schedule.get(hive.spawned) {
+                                    Some(next) => format!(
+                                        "Redirect the next brood\nHive memory adds {}% damage here.",
+                                        hive.memory_bonus(next.phase, side)
+                                    ),
+                                    None => "Redirect the next brood".to_owned(),
+                                })
                                 .clicked()
                             {
                                 order = Some(Order::Redirect(side));
@@ -712,45 +693,13 @@ fn night_waves(view: &mut egui::Ui, hive: &Hive, time: f64) {
         if total[index] > 0 {
             let settings = hive.wave_settings(phase);
             response.on_hover_text(format!(
-                "{} · Wave ability {}",
+                "Formation · {}\nTactic · {}",
                 settings.formation.name(),
-                settings.ability.name(),
+                settings.tactic.spec().name,
             ));
         }
     }
     view.separator();
-}
-
-pub(crate) fn victory(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &mut Interface) -> bool {
-    if ui.night_report_open {
-        let panel = report::draw(ctx, vp, battle, ui);
-        dismiss_overview_on_outside_click(&panel, ui);
-        return false;
-    }
-    egui::Area::new(Id::new("siege-result"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .fade_in(false)
-        .show(ctx, |view| {
-            window_frame()
-                .show(view, |view| {
-                    view.set_min_width(245.);
-                    view.vertical_centered(|view| {
-                        view.label(RichText::new("Hive Victory").size(34.).strong().color(INK));
-                        let kills = battle.hive.as_ref().unwrap().soldier_kills;
-                        view.label(format!("Enemies killed  {kills}"));
-                        view.label(format!("Night reached  {}", battle.night));
-                        view.add_space(8.);
-                        if action(view, "Night Report", true, false, 200., 40., 17.) {
-                            status::OverviewAction::NightReport.apply(ctx, ui);
-                        }
-                        action(view, "Main Menu", true, true, 200., 40., 17.)
-                    })
-                    .inner
-                })
-                .inner
-        })
-        .inner
 }
 
 #[cfg(test)]
@@ -759,7 +708,88 @@ mod tests {
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
-    fn sending_a_scavenger_mission_starts_the_crew_walk_and_shows_eta_on_the_route() {
+    fn fermentation_controls_require_research_and_spend_the_same_eggs() {
+        for size in [vec2(1360., 850.), vec2(390., 740.)] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, size);
+            let mut battle = Battle::siege(Side::Hive);
+            let mut ui = Interface::default();
+            ui.hive_chamber = Some(Chamber::Fermentation);
+            ui.evolution_textures
+                .fill(Some(egui::load::SizedTexture::new(
+                    egui::TextureId::User(50),
+                    [320., 320.],
+                )));
+            let frame = |battle: &mut Battle, ui: &mut Interface, events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        events,
+                        ..Default::default()
+                    },
+                    |view| play(view.ctx(), vp, battle, ui),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            frame(&mut battle, &mut ui, vec![]);
+            assert_eq!(ui.hive_chamber, None);
+            let hive = battle.hive.as_mut().unwrap();
+            hive.dawn();
+            hive.dawn();
+            for project in [
+                Evolution::EggStudies,
+                Evolution::ScavengerCastes,
+                Evolution::FermentationChamber,
+            ] {
+                assert!(hive.apply(Order::Research(project), false, 0.));
+            }
+            hive.begin_night();
+            hive.dawn();
+            let workers = hive.population();
+            ui.hive_chamber = Some(Chamber::Fermentation);
+            frame(&mut battle, &mut ui, vec![]);
+            for label in [
+                "Convert 8 Resin into 24 Biomass",
+                "+",
+                "Hatch worker  ·  3 eggs",
+            ] {
+                let output = frame(&mut battle, &mut ui, vec![]);
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| {
+                        let egui::Shape::Text(text) = &clipped.shape else {
+                            return None;
+                        };
+                        let rect = text.visual_bounding_rect();
+                        (text.galley.text() == label && clipped.clip_rect.contains_rect(rect))
+                            .then_some(rect.center())
+                    })
+                    .unwrap_or_else(|| panic!("{label} is clipped at {size:?}"));
+                let click = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(
+                    &mut battle,
+                    &mut ui,
+                    vec![Event::PointerMoved(pos), click(true)],
+                );
+                frame(&mut battle, &mut ui, vec![click(false)]);
+            }
+            let hive = battle.hive.unwrap();
+            assert!(hive.fermented_today);
+            assert_eq!(hive.breeding_remaining(), 11);
+            assert_eq!(hive.population(), workers + 1);
+            assert_eq!(hive.stored_eggs(), 2);
+        }
+    }
+
+    #[test]
+    fn sending_scavengers_starts_the_walk_and_shows_the_return_window() {
         for size in [vec2(1325., 808.), vec2(390., 740.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
@@ -777,7 +807,12 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |view| play(view.ctx(), vp, battle, ui),
+                    |view| {
+                        play(view.ctx(), vp, battle, ui);
+                        if ui.hive_chamber.is_none() {
+                            crate::ui::controls::draw(view.ctx(), &mut ui.menu, false);
+                        }
+                    },
                 );
                 output.textures_delta.clear();
                 output
@@ -810,6 +845,7 @@ mod tests {
             );
             frame(&mut battle, &mut ui, vec![click(false)]);
             assert_eq!(ui.hive_chamber, None);
+            assert_eq!(ui.dispatch_sound.take(), Some(Side::Hive));
             assert_eq!(ui.scavenge_sent_at.map(|(day, _)| day), Some(1));
             let active = battle.hive.as_ref().unwrap().scavenging.unwrap();
             assert_eq!(active.route, crate::hive::ScavengeRoute::RootHollows);
@@ -820,16 +856,29 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
                 })
             };
-            let dispatched = format!("{} dispatched", active.route.name());
             frame(&mut battle, &mut ui, vec![]);
             let output = frame(&mut battle, &mut ui, vec![]);
-            assert!(!has_label(&output, dispatched.as_str()));
+            assert_eq!(ui.dispatch_sound, None);
+            assert!(has_label(&output, "Scavengers dispatched"));
+            assert!(has_label(&output, "Returns day 2–3"));
+            assert!(!has_label(&output, active.route.name()));
+            let area = |id| ctx.memory(|memory| memory.area_rect(Id::new(id)).unwrap());
+            let toast = area("expedition-departure");
+            let controls = area("game-controls");
+            assert_eq!(toast.right(), controls.right());
+            assert!(toast.top() > controls.bottom() + 24.);
+            assert!(vp.contains_rect(toast));
+
+            ui.scavenge_sent_at.as_mut().unwrap().1 -= 5.;
+            let output = frame(&mut battle, &mut ui, vec![]);
+            assert!(!has_label(&output, "Scavengers dispatched"));
 
             ui.hive_chamber = Some(Chamber::Scavenger);
             frame(&mut battle, &mut ui, vec![]);
             let output = frame(&mut battle, &mut ui, vec![]);
             assert!(!has_label(&output, "Mission in progress"));
             assert!(has_label(&output, "Returns day 2–3"));
+            assert_eq!(ui.dispatch_sound, None);
         }
     }
 
@@ -863,9 +912,27 @@ mod tests {
             for _ in 0..6 {
                 hive.dawn();
             }
-            hive.restore_tactic_unlocks();
+            hive.restore_legacy_orders(31, true);
+            battle.night = 3;
+            for _ in 0..2 {
+                hive.resources[2] = 16;
+                for phase in AssaultPhase::ALL {
+                    let mut north = crate::hive::WaveSettings::default()
+                        .toggle_approach(Approach::West)
+                        .toggle_approach(Approach::South)
+                        .toggle_approach(Approach::East);
+                    if phase == AssaultPhase::Opening {
+                        north.formation = crate::hive::Formation::Concentrated;
+                        north.tactic = crate::hive::Tactic::Frenzy;
+                    }
+                    hive.apply(Order::ChangeWave(phase, north), false, 0.);
+                }
+                hive.begin_night();
+                hive.spawned = hive.wave.len();
+                hive.dawn();
+            }
+            assert!(hive.apply(Order::ResetAssault, false, 0.));
             hive.resources[2] = 28;
-            let breeding_capacity = hive.breeding_capacity().to_string();
             let mut frame = |events| {
                 let mut output = ctx.run_ui(
                     RawInput {
@@ -930,26 +997,62 @@ mod tests {
                 "Main attack",
                 "Reserve",
                 "Army deployment",
+                "North reinforced",
+                "+0–8%",
+                "Concentrated assault +4% available",
+                "Frenzy +4% available",
                 Kind::WoodAnt.brood().name,
             ] {
                 position(&output, label);
             }
             assert!(positions(&output, Kind::SandSpider.brood().name).is_empty());
-            let tabs = position(&output, "Tactics");
+            assert!(positions(&output, "Brood").is_empty());
+            let orders_tab = if size.x > 800. {
+                "Formations & Tactics"
+            } else {
+                "Orders"
+            };
+            let tabs = position(&output, orders_tab);
             let reset = position(&output, "Reset");
-            let capacity = positions(&output, &breeding_capacity)
-                .into_iter()
-                .min_by(|a, b| a.y.total_cmp(&b.y))
-                .unwrap();
-            assert!(capacity.x > tabs.x);
+            let in_toolbar = |label| {
+                let mut points = positions(&output, label);
+                points.retain(|pos| (pos.y - tabs.y).abs() < 3.);
+                points
+            };
+            // Each of the six wood ants costs one breeding capacity.
+            let mut totals = in_toolbar("6");
+            totals.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let [brood, capacity]: [Pos2; 2] = totals.try_into().unwrap();
+            assert!(tabs.x < brood.x && brood.x < capacity.x);
             assert!(reset.x > capacity.x);
             assert!((reset.y - tabs.y).abs() < 3.);
-            assert!((capacity.y - tabs.y).abs() < 3.);
+            for label in ["Army total", "Army", "28"] {
+                assert!(in_toolbar(label).is_empty());
+            }
             assert!(positions(&output, "Release at").is_empty());
+            for (phase, amount) in AssaultPhase::ALL.into_iter().zip(["2/3", "3/5", "1/5"]) {
+                let (start, end) = phase.window();
+                assert!(positions(&output, &format!("{start}–{end}s")).is_empty());
+                let title = position(&output, phase.name());
+                let stat = position(&output, amount);
+                assert!(stat.y > title.y && (stat.x - title.x).abs() < 40.);
+            }
             let main = positions(&output, "3")
                 .into_iter()
                 .max_by(|a, b| a.x.total_cmp(&b.x))
                 .unwrap();
+            assert!((main.x - position(&output, "Main").x).abs() < 2.);
+            let name = position(&output, Kind::WoodAnt.brood().name);
+            assert!(positions(&output, "1 each").is_empty());
+            let cost = positions(&output, "1")
+                .into_iter()
+                .min_by(|a, b| a.distance_sq(name).total_cmp(&b.distance_sq(name)))
+                .unwrap();
+            assert!(name.y < cost.y && cost.x < main.x);
+            assert!(
+                (main.y - (name.y + cost.y) * 0.5).abs() < 3.,
+                "Misaligned row at {size:?}: {main:?}, {name:?}, {cost:?}"
+            );
             click(&mut frame, main);
             frame(vec![Event::Text("1".to_owned())]);
             frame(vec![Event::Key {
@@ -962,42 +1065,114 @@ mod tests {
             let (output, counts) = frame(vec![]);
             assert_eq!(counts, [2, 1, 3]);
             let opening = position(&output, "2");
-            let rail = output
-                .shapes
-                .iter()
-                .find_map(|clipped| {
-                    let egui::Shape::Rect(shape) = &clipped.shape else {
-                        return None;
-                    };
-                    let rail = shape.rect;
-                    (rail.height() == 5.
-                        && rail.width() >= 44.
-                        && (rail.center().x - opening.x).abs() < 3.
-                        && (0. ..40.).contains(&(opening.y - rail.center().y)))
-                    .then_some(rail)
-                })
-                .expect("opening slider rail");
-            let (output, counts) = click(&mut frame, rail.right_center() - vec2(2., 0.));
+            let end = opening + vec2(16., 0.);
+            frame(vec![Event::PointerMoved(opening), pointer(opening, true)]);
+            frame(vec![Event::PointerMoved(end)]);
+            frame(vec![pointer(end, false)]);
+            let (output, counts) = frame(vec![]);
             assert_eq!(counts, [3, 0, 3]);
             let (output, counts) = click(&mut frame, position(&output, "Reset"));
             assert_eq!(counts, [2, 3, 1]);
-            let (output, _) = click(&mut frame, position(&output, "Tactics"));
+            let (output, _) = click(&mut frame, position(&output, orders_tab));
             assert!(positions(&output, "Opening").is_empty());
-            let (output, _) = click(&mut frame, position(&output, "Discover tactic · 6 Essence"));
-            position(&output, "Latest discovery");
+            let formation = position(&output, "Discover formation");
+            let tactic = position(&output, "Discover tactic");
+            assert!(formation.x < tactic.x && (formation.y - tactic.y).abs() < 2.);
+            assert_eq!(positions(&output, "6 Essence").len(), 2);
+            position(&output, "Skirmish line");
+            position(&output, "Rush");
+            let (output, _) = click(&mut frame, formation);
+            position(&output, "5/8");
+            let (output, _) = click(&mut frame, tactic);
+            assert_eq!(positions(&output, "5/8").len(), 2);
             let (output, _) = click(&mut frame, position(&output, "Deployment"));
             let (output, _) = click(&mut frame, position(&output, "West"));
             let (output, _) = click(&mut frame, position(&output, "South"));
             let (output, _) = click(&mut frame, position(&output, "Skirmish line"));
             let (output, _) = click(&mut frame, position(&output, "Concentrated assault"));
             position(&output, "Concentrated assault");
-            let (output, _) = click(&mut frame, position(&output, "None"));
-            let (output, _) = click(&mut frame, position(&output, "Rally"));
-            position(&output, "Rally");
+            let (output, _) = click(&mut frame, position(&output, "Rush"));
+            let (output, _) = click(&mut frame, position(&output, "Frenzy"));
+            position(&output, "Frenzy");
+            let damage = position(&output, "+8–16%");
+            let info = position(&output, "i");
+            assert!(info.x > damage.x && (info.y - damage.y).abs() < 3.);
+            assert!(positions(&output, "Hive memory").is_empty());
+            ctx.all_styles_mut(|style| {
+                style.interaction.tooltip_delay = 0.;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            // egui suppresses hover help for 100 ms after a click.
+            for _ in 0..7 {
+                frame(vec![]);
+            }
+            let mut hover = |pos| {
+                frame(vec![Event::PointerMoved(pos)]);
+                frame(vec![]);
+                frame(vec![]).0
+            };
+            position(&hover(brood), "Total individual units across all waves");
+            position(&hover(capacity), "Total breeding capacity across all waves");
+            position(&hover(cost), "6 × 1 = 6 breeding capacity across all waves");
+            for phase in AssaultPhase::ALL {
+                let help = hover(position(&output, phase.name()));
+                let (start, end) = phase.window();
+                position(&help, &format!("{} · {start}–{end}s", phase.name()));
+                if phase == AssaultPhase::Opening {
+                    position(
+                        &help,
+                        "Opening can use half the total breeding capacity, rounded up.",
+                    );
+                    position(&help, "Rush helps Swarm brood reach the wall sooner.");
+                } else {
+                    position(&help, "Keep at least one creature in another wave.");
+                }
+                assert!(!help.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text().starts_with("All waves ·")
+                            || text.galley.text().contains("capacity assigned"))
+                }));
+            }
+            for label in ["Formation", "Concentrated assault", "Tactic", "Frenzy"] {
+                hover(position(&output, label));
+                assert!(
+                    egui::Tooltip::seconds_since_last_tooltip(&ctx) > 0.,
+                    "{label}"
+                );
+            }
+            let hovered = hover(info);
+            assert_eq!(
+                hovered.platform_output.cursor_icon,
+                egui::CursorIcon::Default
+            );
+            let title = position(&hovered, "Hive memory");
+            let directions = position(&hovered, "Directions");
+            let orders = position(&hovered, "Formations and Tactics");
+            assert!(title.y < directions.y && directions.y < orders.y);
+            assert!(positions(&hovered, "Wave orders").is_empty());
+            for cap in ["+32%", "+16%", "+8% each"] {
+                assert!(hovered.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(cap))
+                }));
+            }
+            let bonus = hover(damage);
+            assert!(positions(&bonus, "Hive memory").is_empty());
+            position(&bonus, "Tonight’s damage bonus");
+            position(&bonus, "North +8%  ·  +16% total");
+            position(&bonus, "East +0%  ·  +8% total");
+            frame(vec![Event::PointerMoved(info), pointer(info, true)]);
+            let (released, _) = frame(vec![pointer(info, false)]);
+            assert!(
+                !released
+                    .platform_output
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::output::OutputEvent::Clicked(_)))
+            );
             let hive = battle.hive.as_ref().unwrap();
             assert_eq!(
-                hive.wave_settings(AssaultPhase::Opening).ability,
-                crate::hive::WaveAbility::Rally
+                hive.wave_settings(AssaultPhase::Opening).tactic,
+                crate::hive::Tactic::Frenzy
             );
             assert!(
                 hive.wave_settings(AssaultPhase::Opening)
@@ -1021,7 +1196,7 @@ mod tests {
                 hive.wave_settings(AssaultPhase::Opening).formation,
                 crate::hive::Formation::Concentrated
             );
-            assert_eq!(hive.essence(), 6);
+            assert_eq!(hive.essence(), 16);
         }
     }
 
@@ -1031,6 +1206,7 @@ mod tests {
         let vp = Rect::from_min_size(Pos2::ZERO, vec2(1325., 808.));
         let mut battle = Battle::siege(Side::Hive);
         battle.hive.as_mut().unwrap().grant_brood(1);
+        let totals = battle.hive.as_ref().unwrap().army_capacity();
         let mut ui = Interface::default();
         ui.hive_chamber = Some(Chamber::Tunnels);
         let mut frame = |events| {
@@ -1048,40 +1224,60 @@ mod tests {
             output
         };
         let label_pos = |output: &egui::FullOutput, label: &str| {
-            output.shapes.iter().find_map(|clipped| {
-                if let egui::Shape::Text(text) = &clipped.shape
-                    && text.galley.text() == label
-                {
-                    let rect = text.visual_bounding_rect();
-                    return clipped
-                        .clip_rect
-                        .intersect(vp)
-                        .contains_rect(rect)
-                        .then_some(rect.center());
-                }
-                None
-            })
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape
+                        && text.galley.text() == label
+                    {
+                        let rect = text.visual_bounding_rect();
+                        return clipped
+                            .clip_rect
+                            .intersect(vp)
+                            .contains_rect(rect)
+                            .then_some(rect.center());
+                    }
+                    None
+                })
+                .max_by(|a, b| a.x.total_cmp(&b.x))
         };
 
         frame(vec![]);
-        let reserve = label_pos(&frame(vec![]), "Reserve").unwrap();
-        let click = |pressed| Event::PointerButton {
-            pos: reserve,
+        let output = frame(vec![]);
+        let brood = label_pos(&output, &totals.brood.to_string()).unwrap();
+        let capacity = label_pos(&output, &totals.total.to_string()).unwrap();
+        assert!(brood.x < capacity.x && (brood.y - capacity.y).abs() < 3.);
+        let army = label_pos(&output, "Army deployment").unwrap();
+        let ant = label_pos(&output, Kind::WoodAnt.brood().name).unwrap();
+        let opening = label_pos(&output, "Opening").unwrap();
+        let main = label_pos(&output, "Main attack").unwrap();
+        let reserve = label_pos(&output, "Reserve").unwrap();
+        assert!(army.x < vp.center().x && opening.x > vp.center().x);
+        assert!(opening.x < main.x && main.x < reserve.x);
+        let orders = label_pos(&output, "Opening orders").unwrap();
+        assert!(reserve.y < orders.y);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text)
+                if text.galley.text() == "+0%"
+                    && (text.visual_bounding_rect().center().y - orders.y).abs() < 3.)
+        }));
+        let click = |pos, pressed| Event::PointerButton {
+            pos,
             pressed,
             button: PointerButton::Primary,
             modifiers: Modifiers::NONE,
         };
-        frame(vec![Event::PointerMoved(reserve), click(true)]);
-        frame(vec![click(false)]);
+        frame(vec![Event::PointerMoved(reserve), click(reserve, true)]);
+        frame(vec![click(reserve, false)]);
         let output = frame(vec![]);
-        let ant = label_pos(&output, Kind::WoodAnt.brood().name).unwrap();
+        assert_eq!(label_pos(&output, Kind::WoodAnt.brood().name), Some(ant));
         let mite = label_pos(&output, Kind::DustMite.brood().name).unwrap();
         let beetle = label_pos(&output, Kind::StagBeetle.brood().name).unwrap();
         assert!(ant.y < mite.y && mite.y < beetle.y);
         assert!(label_pos(&output, Kind::CrownTarantula.brood().name).is_none());
-        let army = label_pos(&output, "Army deployment").unwrap();
         let orders = label_pos(&output, "Reserve orders").unwrap();
-        assert!(orders.x > army.x);
+        assert!(orders.x > vp.center().x && reserve.y < orders.y);
 
         frame(vec![Event::PointerMoved(mite)]);
         for phase in [
@@ -1098,9 +1294,16 @@ mod tests {
         }
         let output = frame(vec![]);
         assert!(label_pos(&output, Kind::WoodAnt.brood().name).is_none());
-        assert!(label_pos(&output, Kind::CrownTarantula.brood().name).is_some());
+        let last_name = Kind::CrownTarantula.brood().name;
+        let last_y = label_pos(&output, last_name).unwrap().y;
         assert_eq!(label_pos(&output, "Reserve orders"), Some(orders));
         assert_eq!(label_pos(&output, "Army deployment"), Some(army));
+
+        frame(vec![Event::PointerMoved(main), click(main, true)]);
+        frame(vec![click(main, false)]);
+        let output = frame(vec![]);
+        assert!(label_pos(&output, "Main attack orders").is_some());
+        assert_eq!(label_pos(&output, last_name).unwrap().y, last_y);
     }
 
     #[test]

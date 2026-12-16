@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     combat::{Battle, Enemy, EnemySpec, Kind, Phase, world_to_meters},
-    hive::{Side, Trait},
+    hive::{Approach, AssaultMemory, AssaultPhase, Side, Trait, WaveOrder},
     ui::{
         interface::{
             ACCENT, INK, Interface, MUTED, brood_portrait_uv, scrollbar_cursor, window_frame,
@@ -56,6 +56,12 @@ pub(super) fn overview(
                 .show(view, |view| {
                     view.style_mut().interaction.selectable_labels = false;
                     view.spacing_mut().item_spacing = egui::vec2(12., 6.);
+                    if battle.lan
+                        && side == Side::Outpost
+                        && let Some(hive) = &battle.hive
+                    {
+                        hive_memory(view, &hive.memory);
+                    }
                     let mut kinds = Kind::HIVE;
                     kinds.sort_by_key(|kind| kind.difficulty_level());
                     let mut level = None;
@@ -78,6 +84,46 @@ pub(super) fn overview(
             scrollbar_cursor(view, output);
         },
     )
+}
+
+// Show the human defender the same history the solo defender can see.
+// The Hive's uncommitted orders are private.
+fn hive_memory(view: &mut egui::Ui, memory: &AssaultMemory) {
+    let directions = Approach::ALL.map(|side| memory.direction_bonus(side));
+    if directions == [0; Approach::ALL.len()] {
+        return;
+    }
+    view.label(
+        RichText::new("Hive memory")
+            .size(15.)
+            .strong()
+            .color(ACCENT),
+    );
+    view.colored_label(
+        MUTED,
+        "Brood deal more damage per hit when the Hive repeats these choices.",
+    );
+    view.horizontal_wrapped(|view| {
+        for (name, bonus) in Approach::NAMES.into_iter().zip(directions) {
+            if bonus > 0 {
+                view.colored_label(INK, format!("{name} +{bonus}%"));
+            }
+        }
+    });
+    for phase in AssaultPhase::ALL {
+        if let Some((formation, tactic)) = memory.last_tactics(phase) {
+            view.horizontal_wrapped(|view| {
+                view.colored_label(MUTED, phase.name());
+                for order in [WaveOrder::Formation(formation), WaveOrder::Tactic(tactic)] {
+                    let bonus = memory.tactic_bonus(phase, order);
+                    if bonus > 0 {
+                        view.colored_label(INK, format!("{} +{bonus}%", order.spec().name));
+                    }
+                }
+            });
+        }
+    }
+    view.separator();
 }
 
 pub(super) fn overview_heading(view: &mut egui::Ui, vp: Rect, title: &str, icon: Glyph) -> bool {

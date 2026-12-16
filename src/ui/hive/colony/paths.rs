@@ -3,9 +3,18 @@ use std::sync::OnceLock;
 use bevy_egui::egui::{Pos2, Vec2, pos2, vec2};
 
 use super::Stage;
+use crate::utils::math::smoothstep;
 
 // Coordinates in the 1200 x 800 reference view of each painted map.
 pub(super) const ART_SIZE: Vec2 = vec2(1200., 800.);
+
+// The rear shelf narrows between the rock outcrop and the drop.
+pub(super) fn rear_shelf(point: Pos2) -> f32 {
+    smoothstep((point.x - 270.) / 80.)
+        * smoothstep((640. - point.x) / 65.)
+        * smoothstep((250. - point.y) / 40.)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Passage {
     Queen,
@@ -23,7 +32,8 @@ pub(super) struct Floor {
     pub queen_anchor: Pos2,
     pub nest: Pos2,
     junction: Pos2,
-    west_approach: &'static [Pos2],
+    pub west_approach: &'static [Pos2],
+    pub hatchery_approach: &'static [Pos2],
     // Passage centerlines continue into the shadows behind each entrance.
     arms: [&'static [Pos2]; PASSAGES],
 }
@@ -40,6 +50,25 @@ impl Stage {
     }
 }
 
+impl Floor {
+    pub(super) fn hatchery_tunnel(&self) -> &[Pos2] {
+        self.arms[Passage::Hatchery as usize]
+    }
+
+    pub(super) fn scavenger_departure(&self, start: Pos2) -> Path {
+        // Leave the queen's platform through the front gap, then use the
+        // same ramp and fork as the residents coming up from the junction.
+        let mut points = vec![
+            start,
+            pos2(start.x.min(self.nest.x - 65.), start.y + 23.),
+            pos2(self.junction.x - 28., self.junction.y - 46.),
+        ];
+        points.extend_from_slice(self.west_approach);
+        points.extend_from_slice(self.arms[Passage::Scavenger as usize]);
+        Path::new(points)
+    }
+}
+
 #[rustfmt::skip]
 const FLOORS: [Floor; Stage::ALL.len()] = [
     Floor {
@@ -47,50 +76,55 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
         nest: pos2(644., 403.),
         junction: pos2(602., 555.),
         west_approach: &[
-            pos2(540., 570.), pos2(478., 564.), pos2(421., 542.), pos2(361., 498.),
-            pos2(321., 450.), pos2(276., 416.), pos2(233., 374.), pos2(203., 337.),
-            pos2(211., 301.), pos2(240., 261.), pos2(271., 233.), pos2(320., 204.),
-            pos2(375., 175.),
+            pos2(541., 559.), pos2(478., 553.), pos2(419., 529.), pos2(370., 489.),
+            pos2(320., 450.), pos2(274., 411.), pos2(234., 367.), pos2(215., 340.),
+            pos2(229., 310.), pos2(261., 280.), pos2(300., 260.), pos2(336., 241.),
+        ],
+        hatchery_approach: &[
+            pos2(666., 542.), pos2(726., 515.), pos2(778., 480.), pos2(833., 451.),
+            pos2(881., 420.), pos2(922., 391.), pos2(931., 369.), pos2(912., 344.),
+            pos2(879., 318.), pos2(850., 295.), pos2(876., 273.), pos2(913., 250.),
+            pos2(939., 217.), pos2(947., 186.),
         ],
         arms: [
-            &[pos2(612., 520.), pos2(623., 477.), pos2(632., 437.), pos2(635., 391.),
-              pos2(614., 351.), pos2(604., 319.), pos2(610., 292.), pos2(615., 272.)],
-            &[pos2(670., 552.), pos2(726., 530.), pos2(774., 494.), pos2(827., 461.), pos2(876., 427.),
-              pos2(918., 394.), pos2(928., 367.), pos2(906., 338.), pos2(875., 314.), pos2(849., 291.),
-              pos2(867., 269.), pos2(905., 246.), pos2(940., 214.), pos2(941., 185.), pos2(912., 161.),
-              pos2(887., 142.), pos2(873., 115.), pos2(871., 94.)],
-            &[pos2(670., 578.), pos2(741., 596.), pos2(799., 609.), pos2(852., 614.), pos2(906., 606.),
-              pos2(958., 590.), pos2(1002., 561.), pos2(1045., 533.), pos2(1082., 496.), pos2(1104., 463.),
-              pos2(1122., 446.), pos2(1138., 436.)],
+            &[pos2(601., 508.), pos2(584., 460.), pos2(573., 423.), pos2(574., 386.),
+              pos2(591., 354.), pos2(609., 321.), pos2(619., 287.)],
+            &[pos2(919., 168.), pos2(888., 146.), pos2(875., 121.), pos2(873., 91.)],
+            &[pos2(667., 573.), pos2(739., 599.), pos2(808., 611.), pos2(861., 601.), pos2(906., 576.),
+              pos2(957., 550.), pos2(1008., 529.), pos2(1054., 498.), pos2(1084., 473.),
+              pos2(1109., 456.), pos2(1141., 439.)],
             &[],
-            &[pos2(350., 150.), pos2(311., 140.), pos2(283., 123.), pos2(272., 106.), pos2(269., 91.)],
-            &[pos2(419., 165.), pos2(467., 167.), pos2(526., 178.), pos2(574., 177.),
-              pos2(604., 161.), pos2(614., 145.)],
+            &[pos2(292., 229.), pos2(254., 210.), pos2(243., 181.), pos2(258., 151.),
+              pos2(270., 122.), pos2(267., 95.)],
+            &[pos2(378., 221.), pos2(419., 207.), pos2(461., 204.), pos2(507., 206.),
+              pos2(551., 207.), pos2(584., 193.), pos2(602., 168.), pos2(611., 142.)],
         ],
     },
     Floor {
         queen_anchor: pos2(554., 411.),
         nest: pos2(648., 427.),
-        junction: pos2(605., 550.),
+        junction: pos2(605., 521.),
         west_approach: &[
-            pos2(548., 551.), pos2(492., 533.), pos2(431., 509.), pos2(371., 479.),
-            pos2(308., 444.), pos2(260., 403.), pos2(229., 363.), pos2(218., 321.),
-            pos2(233., 284.), pos2(273., 244.), pos2(326., 216.), pos2(381., 187.),
+            pos2(543., 510.), pos2(489., 498.), pos2(427., 487.), pos2(373., 463.),
+            pos2(324., 423.), pos2(278., 384.), pos2(247., 352.), pos2(237., 326.),
+            pos2(267., 296.), pos2(303., 275.), pos2(343., 254.), pos2(376., 236.),
+        ],
+        hatchery_approach: &[
+            pos2(673., 508.), pos2(733., 488.), pos2(790., 462.), pos2(844., 436.),
+            pos2(900., 407.), pos2(934., 381.), pos2(944., 356.), pos2(911., 329.),
+            pos2(868., 309.), pos2(832., 284.), pos2(864., 264.), pos2(903., 241.),
+            pos2(943., 217.),
         ],
         arms: [
-            &[pos2(628., 520.), pos2(661., 467.), pos2(673., 423.), pos2(674., 386.),
-              pos2(647., 343.), pos2(623., 314.), pos2(610., 288.), pos2(614., 265.)],
-            &[pos2(674., 548.), pos2(736., 524.), pos2(790., 492.), pos2(846., 462.), pos2(893., 427.),
-              pos2(930., 391.), pos2(943., 356.), pos2(907., 327.), pos2(869., 304.), pos2(849., 280.),
-              pos2(883., 254.), pos2(917., 231.), pos2(938., 209.), pos2(900., 190.), pos2(855., 163.),
-              pos2(850., 140.), pos2(863., 114.), pos2(868., 92.)],
-            &[pos2(667., 570.), pos2(727., 596.), pos2(804., 604.), pos2(872., 590.), pos2(928., 569.),
-              pos2(984., 541.), pos2(1039., 505.), pos2(1087., 468.), pos2(1119., 443.),
-              pos2(1140., 428.), pos2(1156., 418.)],
+            &[pos2(591., 488.), pos2(575., 451.), pos2(571., 415.), pos2(582., 376.),
+              pos2(604., 342.), pos2(620., 305.), pos2(628., 270.)],
+            &[pos2(901., 196.), pos2(854., 174.), pos2(836., 150.), pos2(853., 124.), pos2(875., 93.)],
+            &[pos2(666., 550.), pos2(731., 586.), pos2(799., 599.), pos2(862., 578.), pos2(931., 548.),
+              pos2(993., 517.), pos2(1042., 490.), pos2(1085., 464.), pos2(1121., 442.), pos2(1160., 420.)],
             &[],
-            &[pos2(340., 169.), pos2(306., 150.), pos2(283., 127.), pos2(275., 107.), pos2(273., 91.)],
-            &[pos2(435., 168.), pos2(486., 171.), pos2(540., 179.), pos2(584., 176.),
-              pos2(608., 162.), pos2(619., 145.)],
+            &[pos2(338., 209.), pos2(302., 190.), pos2(285., 164.), pos2(275., 134.), pos2(268., 97.)],
+            &[pos2(414., 217.), pos2(456., 205.), pos2(500., 198.), pos2(545., 194.),
+              pos2(581., 184.), pos2(601., 162.), pos2(611., 139.)],
         ],
     },
     Floor {
@@ -107,26 +141,29 @@ const MATURE_FLOOR: Floor = Floor {
     nest: pos2(655., 445.),
     junction: pos2(602., 540.),
     west_approach: &[
-        pos2(549., 539.), pos2(485., 526.), pos2(420., 504.), pos2(361., 474.),
-        pos2(305., 436.), pos2(252., 397.), pos2(209., 354.), pos2(169., 310.),
-        pos2(153., 268.), pos2(173., 231.), pos2(211., 198.), pos2(260., 176.), pos2(314., 153.),
+        pos2(543., 537.), pos2(486., 525.), pos2(421., 508.), pos2(353., 478.),
+        pos2(288., 447.), pos2(239., 406.), pos2(192., 366.), pos2(151., 326.),
+        pos2(123., 282.), pos2(160., 253.), pos2(204., 229.), pos2(265., 206.),
+    ],
+    hatchery_approach: &[
+        pos2(668., 534.), pos2(737., 508.), pos2(803., 470.), pos2(860., 436.),
+        pos2(918., 400.), pos2(966., 359.), pos2(1002., 316.), pos2(1027., 269.),
+        pos2(1038., 236.),
     ],
     arms: [
-        &[pos2(623., 511.), pos2(661., 469.), pos2(688., 430.), pos2(704., 389.),
-          pos2(679., 344.), pos2(647., 315.), pos2(617., 286.), pos2(606., 245.)],
-        &[pos2(671., 532.), pos2(727., 507.), pos2(776., 473.), pos2(828., 432.), pos2(872., 396.),
-          pos2(919., 364.), pos2(963., 329.), pos2(994., 296.), pos2(1007., 267.), pos2(993., 239.),
-          pos2(965., 211.), pos2(929., 189.), pos2(881., 173.), pos2(848., 157.), pos2(848., 131.),
-          pos2(862., 105.), pos2(874., 87.)],
-        &[pos2(667., 560.), pos2(729., 583.), pos2(801., 596.), pos2(877., 588.), pos2(947., 568.),
-          pos2(1003., 545.), pos2(1057., 514.), pos2(1109., 497.), pos2(1140., 485.),
-          pos2(1164., 474.), pos2(1183., 461.)],
-        &[pos2(667., 560.), pos2(729., 583.), pos2(801., 596.), pos2(877., 588.), pos2(947., 568.),
-          pos2(973., 522.), pos2(1011., 476.), pos2(1049., 436.), pos2(1080., 413.),
-          pos2(1113., 397.), pos2(1142., 383.), pos2(1161., 373.)],
-        &[pos2(294., 130.), pos2(275., 112.), pos2(265., 98.), pos2(263., 86.)],
-        &[pos2(364., 144.), pos2(421., 148.), pos2(474., 158.), pos2(526., 173.),
-          pos2(574., 171.), pos2(607., 160.), pos2(615., 146.)],
+        &[pos2(580., 504.), pos2(565., 454.), pos2(562., 413.), pos2(572., 364.),
+          pos2(591., 320.), pos2(606., 281.), pos2(612., 248.)],
+        &[pos2(993., 210.), pos2(946., 188.), pos2(900., 166.), pos2(873., 145.),
+          pos2(866., 118.), pos2(881., 83.)],
+        &[pos2(668., 534.), pos2(737., 508.), pos2(779., 526.), pos2(830., 541.),
+          pos2(893., 550.), pos2(958., 545.), pos2(1021., 531.), pos2(1072., 510.),
+          pos2(1110., 492.), pos2(1140., 475.), pos2(1178., 454.)],
+        &[pos2(668., 534.), pos2(737., 508.), pos2(779., 526.), pos2(830., 541.),
+          pos2(884., 513.), pos2(938., 489.), pos2(995., 462.), pos2(1050., 436.),
+          pos2(1096., 410.), pos2(1124., 389.), pos2(1149., 363.)],
+        &[pos2(281., 181.), pos2(286., 152.), pos2(275., 124.), pos2(265., 93.)],
+        &[pos2(318., 193.), pos2(372., 181.), pos2(425., 174.), pos2(467., 169.),
+          pos2(511., 176.), pos2(551., 181.), pos2(581., 176.), pos2(601., 158.), pos2(614., 134.)],
     ],
 };
 
@@ -140,6 +177,8 @@ impl Routes {
             let approach =
                 if index == Passage::Scavenger as usize || index == Passage::Rear as usize {
                     floor.west_approach
+                } else if index == Passage::Hatchery as usize {
+                    floor.hatchery_approach
                 } else {
                     &[]
                 };
@@ -223,10 +262,14 @@ impl Path {
     }
 
     pub fn lane(&self, distance: f32, offset: f32, lead: f32) -> (Pos2, Vec2) {
+        let center = self.position(distance);
         let chord = self.position(distance + lead) - self.position(distance - lead);
         // Only normalize the facing. The shorter chord on tight bends lets the
         // lane narrow so turning doesn't swing the body around the centerline.
         let sideways = chord.rot90() * (offset / (2. * lead));
-        (self.position(distance) + sideways, chord.normalized())
+        (
+            center + sideways * (1. - 0.7 * rear_shelf(center)),
+            chord.normalized(),
+        )
     }
 }

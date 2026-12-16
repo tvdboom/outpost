@@ -13,12 +13,12 @@ use super::{
     Shot, Sound, Trait, WALL_SIDES, WALL_TILE_WIDTH, WallTile, WeaponSource, report::NightHistory,
 };
 
-mod kick;
+mod melee;
 mod navigation;
 mod patrol;
 mod tower;
 mod web;
-pub(crate) use kick::Kick;
+pub(crate) use melee::KnifeStrike;
 use navigation::Yard;
 use tower::{TowerAccess, TowerPost};
 pub(crate) use web::WebAttack;
@@ -26,9 +26,8 @@ pub(crate) use web::WebAttack;
 pub(crate) const TOWER_CAPACITY: u32 = 2;
 pub(crate) const TOWER_FIRE_RANGE_BONUS: f32 = 95.;
 const POST_OFFSETS: [f32; 7] = [0., -2., 2., -1., 1., -3., 3.];
-const RIFLE_RANGE: f32 = 265.;
-const BAZOOKA_RANGE: f32 = 350.;
-const BAZOOKA_AMMO: u32 = 3;
+const RIFLE_RANGE: f32 = 245.;
+const BAZOOKA_RANGE: f32 = 325.;
 const BAZOOKA_SQUAD_SIZE: usize = 4;
 const GUARD_EDGE: f32 = FORT - 17.;
 const GUARD_HEALTH: f32 = 100.;
@@ -100,8 +99,8 @@ pub(crate) struct Guard {
     moving: bool,
     recoil: f32,
     cooldown: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) kick: Option<Kick>,
+    #[serde(default, alias = "kick", skip_serializing_if = "Option::is_none")]
+    pub(crate) melee: Option<KnifeStrike>,
     #[serde(default)]
     suppressed: f32,
     #[serde(default)]
@@ -142,11 +141,15 @@ pub(crate) enum GuardWeapon {
 }
 
 impl GuardWeapon {
-    pub(crate) const fn ammo(self) -> u32 {
+    const fn base_damage(self) -> u32 {
         match self {
-            Self::Rifle => 1,
-            Self::Bazooka => BAZOOKA_AMMO,
+            Self::Rifle => 21,
+            Self::Bazooka => 74,
         }
+    }
+
+    pub(crate) const fn ammo(self) -> u32 {
+        super::weapons::ammo_for_damage(self.base_damage())
     }
 
     pub(crate) fn range(self, in_tower: bool) -> f32 {
@@ -158,16 +161,12 @@ impl GuardWeapon {
     }
 
     pub(crate) fn damage(self, marine: bool) -> f32 {
-        let base = match self {
-            Self::Rifle => 23.,
-            Self::Bazooka => 82.,
-        };
-        base * if marine { MARINE_DAMAGE_MULTIPLIER } else { 1. }
+        self.base_damage() as f32 * if marine { MARINE_DAMAGE_MULTIPLIER } else { 1. }
     }
 
     pub(crate) const fn shot_interval(self) -> f32 {
         match self {
-            Self::Rifle => 0.91,
+            Self::Rifle => 1.,
             Self::Bazooka => 2.8,
         }
     }
@@ -189,7 +188,7 @@ impl Guard {
             moving: false,
             recoil: 0.,
             cooldown: 0.,
-            kick: None,
+            melee: None,
             suppressed: 0.,
             post_time: 0.,
             patrol_stop: 0,
@@ -560,10 +559,9 @@ fn patrol_post(yard: &Yard, index: usize, time: f32) -> Vec2 {
 }
 
 impl Battle {
-    pub(crate) fn bazooka_count(&self) -> u32 {
+    pub(crate) fn bazooka_count(&self, soldiers: u32) -> u32 {
         if self.researched(Research::Bazookas) {
-            self.assigned(Job::Soldiers)
-                .div_ceil(BAZOOKA_SQUAD_SIZE as u32)
+            soldiers.div_ceil(BAZOOKA_SQUAD_SIZE as u32)
         } else {
             0
         }
@@ -587,7 +585,11 @@ impl Battle {
     }
 
     pub(crate) fn watchtower_crew(&self) -> u32 {
-        let available = self.assigned(Job::Soldiers).saturating_sub(1) / TOWER_CAPACITY;
+        self.watchtower_crew_for(self.assigned(Job::Soldiers))
+    }
+
+    pub(crate) fn watchtower_crew_for(&self, soldiers: u32) -> u32 {
+        let available = soldiers.saturating_sub(1) / TOWER_CAPACITY;
         (self.active_watchtowers().count() as u32).min(available) * TOWER_CAPACITY
     }
 
@@ -1005,7 +1007,13 @@ impl Battle {
             }
             let suppressed = dt.min(guard.suppressed);
             guard.suppressed = (guard.suppressed - dt).max(0.);
-            guard.cooldown = (guard.cooldown - dt + suppressed * 0.58).max(0.);
+            // Carry a partial tick into the next shot, but never bank idle time.
+            let remaining = if guard.cooldown > 0. {
+                guard.cooldown - dt + suppressed * 0.58
+            } else {
+                0.
+            };
+            guard.cooldown = remaining.max(0.);
             guard.recoil = (guard.recoil - dt).max(0.);
             let breach = guard.breach.and_then(|tile| {
                 guard.rally = None;
@@ -1015,7 +1023,7 @@ impl Battle {
             let tower = self.garrison_post(guard);
             let can_shoot = self.ammo >= guard.weapon.ammo();
             if can_shoot || tower.is_some() {
-                guard.kick = None;
+                guard.melee = None;
             }
             let pace = (index * 7 % 11) as f32;
             let deploy_speed = DEPLOY_SPEED + pace * 1.8;
@@ -1045,7 +1053,7 @@ impl Battle {
                 guard.deployment = None;
             } else if guard.recoil > 0. {
                 guard.moving = false;
-            } else if !can_shoot && self.fight_unarmed(&mut guard, &yard, dt) {
+            } else if !can_shoot && self.fight_with_knife(&mut guard, &yard, dt) {
                 self.guards[index] = guard;
                 continue;
             } else if deploying {
@@ -1094,6 +1102,7 @@ impl Battle {
                 guard.moving = false;
                 guard.facing = (target - guard.pos).normalize_or_zero();
                 self.fire_guard(&mut guard, range);
+                guard.cooldown = (guard.cooldown + remaining).max(0.);
             }
             self.guards[index] = guard;
         }
@@ -1241,6 +1250,41 @@ mod tests {
     };
 
     #[test]
+    fn a_rifle_spends_one_ammo_per_second_of_sustained_fire() {
+        assert_eq!(GuardWeapon::Rifle.shot_interval(), 1.);
+        assert_eq!(GuardWeapon::Rifle.ammo(), 1);
+        assert_eq!(GuardWeapon::Bazooka.ammo(), 3);
+        for dt in [1. / 60., 0.037_f32] {
+            let mut battle = Battle::new(true);
+            let post = RallyPost {
+                tile: WallTile::at(Vec2::Y, Vec2::ZERO),
+                slot: 0,
+            };
+            let mut guard = Guard::new(post.position(0), Vec2::Y, GuardWeapon::Rifle);
+            guard.rally = Some(post);
+            battle.guards = vec![guard];
+            battle.guard_defense.until_review = 45.;
+            battle.spawn_enemy(
+                Kind::WoodAnt,
+                false,
+                guard.pos + Vec2::Y * 90.,
+                EnemyState::Advance,
+            );
+            battle.enemies[0].life = 2_000.;
+            let ammo = battle.ammo;
+            for _ in 0..(40. / dt).round() as usize {
+                battle.tick_guards(dt);
+            }
+            assert_eq!(ammo - battle.ammo, 40, "tick length {dt}");
+            let traces = battle
+                .effects
+                .iter()
+                .filter(|fx| matches!(fx.kind, FxKind::RifleTrace(_)));
+            assert_eq!(traces.count(), 40);
+        }
+    }
+
+    #[test]
     fn cinder_lance_prefers_a_tower_crew_while_outside_the_wall() {
         let mut battle = Battle::new(false);
         let pos = Vec2::new(0., FORT + 70.);
@@ -1294,7 +1338,7 @@ mod tests {
             .filter_map(|(index, guard)| (guard.weapon == GuardWeapon::Bazooka).then_some(index))
             .collect();
         assert_eq!(launchers, [0, 5, 8]);
-        assert_eq!(launchers.len() as u32, battle.bazooka_count());
+        assert_eq!(launchers.len() as u32, battle.bazooka_count(count as u32));
     }
 
     #[test]
@@ -1343,10 +1387,10 @@ mod tests {
             let range = guard.weapon.range(false);
             battle.fire_guard(guard, range);
         }
-        let rifle_damage = 23. * 1.5 * Kind::WoodAnt.damage_multiplier(DamageKind::Bullet, false);
+        let rifle_damage = 21. * 1.5 * Kind::WoodAnt.damage_multiplier(DamageKind::Bullet, false);
         assert_eq!(battle.enemies[0].life, 100. - rifle_damage);
         let ordnance_bonus = battle.weapon_damage_bonus(Gun::Missile.damage_kind());
-        assert_eq!(battle.shots[0].damage, 82. * 1.5 * ordnance_bonus);
+        assert_eq!(battle.shots[0].damage, 74. * 1.5 * ordnance_bonus);
 
         battle.projectiles(1.);
         let report = battle.night_history.current.as_ref().unwrap();
@@ -1858,10 +1902,10 @@ mod tests {
             let enemy = battle.enemies.last_mut().unwrap();
             enemy.life = 20.;
         }
-        battle.ammo = BAZOOKA_AMMO - 1;
+        battle.ammo = GuardWeapon::Bazooka.ammo() - 1;
         battle.tick_guards(0.05);
         assert!(battle.shots.is_empty());
-        battle.ammo = BAZOOKA_AMMO;
+        battle.ammo = GuardWeapon::Bazooka.ammo();
         battle.tick_guards(0.05);
         assert_eq!(battle.ammo, 0);
         assert_eq!(battle.guards[0].frame(), 3);

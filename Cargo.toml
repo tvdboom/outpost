@@ -6,6 +6,9 @@ description = "Asymmetric woodland siege with solo and LAN play"
 build = "scripts/windows-resource.rs"
 default-run = "outpost"
 
+[workspace]
+members = ["scripts"]
+
 [[bin]]
 name = "build-assets"
 path = "scripts/build-assets.rs"
@@ -20,7 +23,7 @@ bevy = { version = "0.19.1", default-features = false, features = [
     "bevy_asset", "bevy_color", "bevy_core_pipeline", "bevy_picking", "bevy_render",
     "bevy_sprite", "bevy_state", "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_window",
     "bevy_winit", "custom_cursor", "default_font", "serialize", "sprite_picking",
-    "ui_picking", "webgl2", "multi_threaded", "x11", "png", "jpeg"
+    "ui_picking", "webgl2", "multi_threaded", "x11", "webp"
 ] }
 bevy_egui = { version = "0.42.0", default-features = false, features = ["bevy_ui", "default_fonts", "manage_clipboard", "picking", "render"] }
 bevy_kira_audio = "0.26.0"
@@ -32,6 +35,8 @@ ron = "0.12.2"
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native development builds can also run directly from the original artwork.
+bevy = { version = "0.19.1", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.18.0"
 tempfile = "3"
 
@@ -54,3 +59,13 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"

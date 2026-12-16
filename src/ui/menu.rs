@@ -75,8 +75,13 @@ impl Menu {
                 });
         }
         let (size, text_size) = navigation_metrics(vp);
+        let start_label = if cfg!(target_arch = "wasm32") {
+            "New Game"
+        } else {
+            "Single Player"
+        };
         let mut actions = vec![
-            ("Single Player", Some(MainMenuAction::SelectSide)),
+            (start_label, Some(MainMenuAction::SelectSide)),
             #[cfg(not(target_arch = "wasm32"))]
             ("Multiplayer", Some(MainMenuAction::Multiplayer)),
             ("Load Game", Some(MainMenuAction::Load)),

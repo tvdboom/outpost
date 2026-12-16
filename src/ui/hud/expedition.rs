@@ -3,6 +3,7 @@ use bevy_egui::egui::{self, Align2, Color32, FontId, Id, RichText, Stroke, Textu
 
 use crate::{
     combat::Battle,
+    hive::Side,
     outposts::expeditions::Route,
     ui::{
         controls::HUD_INSET,
@@ -17,7 +18,7 @@ use super::{
 
 const REWARD: Color32 = Color32::from_rgb(175, 205, 143);
 const RISK: Color32 = Color32::from_rgb(240, 129, 121);
-pub(super) const FOOT_DEPARTURE_CALLOUT_SECS: f32 = 4.55;
+pub(in crate::ui) const FOOT_DEPARTURE_CALLOUT_SECS: f32 = 4.55;
 
 pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface, height: f32) {
     let body_top = view.cursor().top();
@@ -72,6 +73,7 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface,
     if let Some(route) = launch
         && battle.issue_fort(FortOrder::Launch(route))
     {
+        ui.dispatch_sound = Some(Side::Outpost);
         ui.selected = None;
         ui.hovered = None;
     }
@@ -388,25 +390,25 @@ fn crew_balance_matches_workshop_alignment() {
 fn route_cards_fill_the_garage_with_aligned_send_buttons() {
     use crate::outposts::fort::Site;
 
-    let mut battle = Battle::new(true);
-    battle.population = 30;
-    battle.fuel = 300;
-    let mut ui = Interface::default();
-
     for size in [[1360., 850.], [900., 664.], [760., 664.], [760., 570.]] {
+        let mut battle = Battle::new(true);
+        battle.population = 30;
+        battle.fuel = 300;
+        let mut ui = Interface::default();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
-        let mut frame = || {
+        let mut frame = |events| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
+                    events,
                     ..Default::default()
                 },
                 |_| super::inspector(&ctx, screen, &mut battle, &mut ui, Site::Garage),
             )
         };
-        frame().textures_delta.clear();
-        let output = frame();
+        frame(vec![]).textures_delta.clear();
+        let output = frame(vec![]);
         let visible_labels: Vec<_> = output
             .shapes
             .iter()
@@ -457,6 +459,16 @@ fn route_cards_fill_the_garage_with_aligned_send_buttons() {
                 "{expected} is clipped at {size:?}"
             );
         }
+        let pos = send_labels[0].1.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert_eq!(ui.dispatch_sound, Some(Side::Outpost));
     }
 }
 
@@ -538,6 +550,7 @@ fn dispatched_recon_shows_its_return_window_and_blocks_send_in_the_garage() {
     let mut ui = Interface::default();
     for (size, in_garage) in [
         ([1360., 850.], false),
+        ([390., 844.], false),
         ([1360., 850.], true),
         ([390., 844.], true),
     ] {
@@ -553,7 +566,7 @@ fn dispatched_recon_shows_its_return_window_and_blocks_send_in_the_garage() {
                     if in_garage {
                         super::inspector(&ctx, screen, &mut battle, &mut ui, Site::Garage);
                     } else {
-                        callout(&ctx, route, window);
+                        callout(&ctx, route.spec().name, window);
                     }
                 },
             );
@@ -573,11 +586,22 @@ fn dispatched_recon_shows_its_return_window_and_blocks_send_in_the_garage() {
         };
         if in_garage {
             assert!(has_label(&output, "Expedition in progress"));
-        }
-        if size[0] > 720. {
+        } else {
+            assert!(has_label(&output, "Deep recon dispatched"));
             assert!(has_label(&output, "Returns day 5–6"));
+            let toast =
+                ctx.memory(|memory| memory.area_rect(Id::new("expedition-departure")).unwrap());
+            let (inset, top) = if mobile::compact(screen) {
+                (mobile::INSET, 108.)
+            } else {
+                (HUD_INSET, RIGHT_HUD_TOP)
+            };
+            assert_eq!(toast.right(), screen.right() - inset);
+            assert_eq!(toast.top(), screen.top() + top);
+            assert!(screen.contains_rect(toast));
         }
         if in_garage && size[0] > 720. {
+            assert!(has_label(&output, "Returns day 5–6"));
             assert!(has_label(&output, "88%"));
             let send_buttons: Vec<_> = output
                 .shapes
@@ -614,25 +638,46 @@ pub(in crate::ui) fn return_eta((earliest, latest): (u32, u32)) -> String {
     }
 }
 
-pub(super) fn callout(ctx: &egui::Context, route: Route, return_window: (u32, u32)) {
-    let timing = return_eta(return_window);
-    let top = 88_f32.max(status::desktop_bottom(ctx.content_rect()) + 8.);
-    egui::Area::new(Id::new("expedition-departure"))
-        .anchor(Align2::CENTER_TOP, [0., top])
-        .fade_in(false)
+pub(in crate::ui) fn toast_area(id: Id, vp: egui::Rect) -> (egui::Area, f32) {
+    let inset = if mobile::compact(vp) {
+        mobile::INSET
+    } else {
+        HUD_INSET
+    };
+    let top = if mobile::stack_status(vp) {
+        108.
+    } else {
+        RIGHT_HUD_TOP.max(status::desktop_bottom(vp) + 8.)
+    };
+    let width = 344_f32.min(vp.width() - 2. * inset);
+    let area = egui::Area::new(id)
+        .anchor(Align2::RIGHT_TOP, [-inset, top])
+        .order(egui::Order::Foreground)
+        .fade_in(false);
+    (area, width)
+}
+
+pub(in crate::ui) fn callout(ctx: &egui::Context, crew: &str, return_window: (u32, u32)) -> f32 {
+    let (area, width) = toast_area(Id::new("expedition-departure"), ctx.content_rect());
+    area.interactable(false)
         .show(ctx, |view| {
+            view.set_max_width(width);
             window_frame()
                 .inner_margin(egui::Margin::symmetric(16, 8))
                 .show(view, |view| {
+                    view.set_width(view.available_width().min(212.));
                     view.label(
-                        RichText::new(format!("{} dispatched", route.spec().name))
+                        RichText::new(format!("{crew} dispatched"))
                             .color(ACCENT)
                             .size(17.)
                             .strong(),
                     );
-                    view.label(RichText::new(timing).color(MUTED));
+                    view.label(RichText::new(return_eta(return_window)).color(MUTED));
                 });
-        });
+        })
+        .response
+        .rect
+        .bottom()
 }
 
 pub(super) fn return_toasts(
@@ -645,20 +690,10 @@ pub(super) fn return_toasts(
     }
 
     let compact = mobile::compact(vp);
-    let stacked = (compact || ui.touch_input) && mobile::stack_status(vp);
-    let inset = if compact { mobile::INSET } else { HUD_INSET };
-    let top = if stacked {
-        108.
-    } else {
-        RIGHT_HUD_TOP.max(status::desktop_bottom(vp) + 8.)
-    };
-    let width = 344_f32.min(vp.width() - 2. * inset);
+    let (area, width) = toast_area(Id::new("expedition-returns"), vp);
     let padding = if compact { 9 } else { 12 };
     let line_size = if compact { 14. } else { 15. };
-    let area = egui::Area::new(Id::new("expedition-returns"))
-        .anchor(Align2::RIGHT_TOP, [-inset, top])
-        .order(egui::Order::Foreground)
-        .fade_in(false)
+    let bottom = area
         .show(ctx, |view| {
             view.spacing_mut().item_spacing.y = 6.;
             ui.expedition_toasts.retain(|toast| {
@@ -805,8 +840,11 @@ pub(super) fn return_toasts(
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             });
-        });
-    Some(area.response.rect.bottom())
+        })
+        .response
+        .rect
+        .bottom();
+    Some(bottom)
 }
 
 #[test]

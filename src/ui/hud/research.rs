@@ -1,7 +1,7 @@
 use crate::combat::orders::FortOrder;
 use bevy_egui::egui::{
-    self, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    emath::GuiRounding, load::SizedTexture, pos2, vec2,
+    self, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, emath::GuiRounding,
+    load::SizedTexture, pos2, vec2,
 };
 
 use super::{Glyph, PurchaseBlocker, currency_amount, inspector_tabs};
@@ -13,8 +13,7 @@ use crate::{
 
 use Research::*;
 
-pub(crate) const COMPLETE: Color32 = Color32::from_rgb(179, 205, 146);
-pub(crate) const SHORTFALL: Color32 = Color32::from_rgb(222, 151, 124);
+const COMPLETE: Color32 = Color32::from_rgb(179, 205, 146);
 pub(crate) const RESEARCH_ACCENT: Color32 = Color32::from_rgb(218, 164, 125);
 const CARD_WIDTH: f32 = 288.;
 const MIN_CARD_HEIGHT: f32 = 64.;
@@ -264,12 +263,12 @@ fn card(
             "Requires {}",
             parent.spec().name
         ))),
-        Some(ResearchBlocker::Resources { .. }) => {
-            Some(PurchaseBlocker::Resources("Not enough resources".into()))
+        Some(ResearchBlocker::Resources { scrap, points }) => Some(
+            PurchaseBlocker::technology_shortage(("scrap", scrap), ("research points", points)),
+        ),
+        Some(ResearchBlocker::Daylight) => {
+            Some(PurchaseBlocker::Unavailable("Available during the day"))
         }
-        Some(ResearchBlocker::Daylight) => Some(PurchaseBlocker::Unavailable(
-            "Research is available during the day",
-        )),
         Some(ResearchBlocker::Retired) => Some(PurchaseBlocker::Unavailable("Research retired")),
         Some(ResearchBlocker::Complete) | None => None,
     };
@@ -286,26 +285,6 @@ fn card(
         }
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, label)
     });
-    if response.hovered()
-        && let Some(status) = &status
-    {
-        let color = status.style().text;
-        if let Some(ResearchBlocker::Resources { scrap, points }) = blocker {
-            research_banner(
-                &response,
-                [
-                    (scrap > 0).then(|| format!("Not enough scrap \u{b7} {scrap} more needed")),
-                    (points > 0)
-                        .then(|| format!("Not enough research points \u{b7} {points} more needed")),
-                ]
-                .into_iter()
-                .flatten(),
-                color,
-            );
-        } else {
-            research_banner(&response, [status.reason().to_owned()], color);
-        }
-    }
 
     technology_card(
         view,
@@ -322,7 +301,6 @@ fn card(
                     | ExpandedTrapCapacity
                     | StoneBarriers
             ),
-            fit_effect: false,
             complete: completed,
             locked,
             status: status.as_ref(),
@@ -339,7 +317,6 @@ pub(crate) struct TechnologyCard<'a> {
     pub effect: &'a str,
     pub texture: Option<SizedTexture>,
     pub fit_art: bool,
-    pub fit_effect: bool,
     pub complete: bool,
     pub locked: bool,
     pub status: Option<&'a PurchaseBlocker>,
@@ -380,7 +357,16 @@ pub(crate) fn technology_card(
         illustration(view, texture, art, card.locked);
     }
 
-    let heading_height = rect.height().min(30.);
+    // Keep the five rows at their existing height, even on short Hive screens.
+    let compact = rect.height() < 74.;
+    let single_row = rect.height() < 32.;
+    let heading_height = if single_row {
+        rect.height()
+    } else if compact {
+        (rect.height() - 17.).min(22.)
+    } else {
+        30.
+    };
     let right = pos2(rect.right() - 8., rect.top() + heading_height * 0.5);
     let cost_color = |has_enough| {
         if card.complete {
@@ -390,7 +376,7 @@ pub(crate) fn technology_card(
         } else if has_enough {
             RESEARCH_ACCENT
         } else {
-            SHORTFALL
+            super::WALL_DANGER
         }
     };
     let mut cost_left = right.x + COST_GAP;
@@ -405,9 +391,33 @@ pub(crate) fn technology_card(
         );
     }
 
-    let left = pos2(art.right() + 8., rect.top() + heading_height * 0.2);
-    let title_width = cost_left - 7. - left.x;
-    let title_font = 16_f32.min(heading_height * 0.7);
+    let left = art.right() + 8.;
+    let text_width = right.x - left;
+    let mut title_width = cost_left - 7. - left;
+    let mut effect_bottom = rect.bottom() - 3.;
+    if let Some(status) = card.status {
+        let color = status.style().text;
+        let size = if single_row {
+            9_f32.min(heading_height * 0.65)
+        } else if rect.height() < 40. {
+            10.
+        } else {
+            PurchaseBlocker::TEXT_SIZE
+        };
+        let warning =
+            painter.layout_no_wrap(status.reason().into(), FontId::proportional(size), color);
+        let origin = if single_row {
+            title_width -= warning.size().x + 6.;
+            pos2(left + title_width + 6., right.y - warning.size().y * 0.5)
+        } else {
+            let top = art.bottom() - warning.size().y;
+            effect_bottom = top - if compact { 1. } else { 3. };
+            pos2(left, top)
+        };
+        painter.galley(origin, warning, color);
+    }
+
+    let title_font = 16_f32.min(heading_height * 0.75);
     let title = painter.layout_no_wrap(
         card.name.into(),
         FontId::proportional(title_font),
@@ -422,41 +432,25 @@ pub(crate) fn technology_card(
     } else {
         title
     };
-    let effect_offset = (rect.height() * 0.38).clamp(if card.fit_effect { 23. } else { 28. }, 39.);
-    let effect_top = pos2(left.x, rect.top() + effect_offset);
-    painter.galley(left, title, title_color);
-    let effect_font = FontId::proportional(11.5);
-    let mut effect = egui::text::LayoutJob::simple(
-        card.effect.into(),
-        effect_font.clone(),
-        MUTED,
-        right.x - left.x,
-    );
-    if card.fit_effect {
-        let line_height = view.fonts_mut(|fonts| fonts.row_height(&effect_font));
-        effect.wrap.max_rows = ((rect.bottom() - effect_top.y - 3.) / line_height) as usize;
-        if effect.wrap.max_rows == 0 {
-            return true;
-        }
+    let title_top = right.y - title.size().y * 0.5;
+    let title_bottom = title_top + title.size().y;
+    painter.galley(pos2(left, title_top), title, title_color);
+
+    let effect_font = FontId::proportional(if compact { 10. } else { 11.5 });
+    let mut effect =
+        egui::text::LayoutJob::simple(card.effect.into(), effect_font, MUTED, text_width);
+    let line_height = if compact { 11. } else { 13. };
+    effect.sections[0].format.line_height = Some(line_height);
+    effect.wrap.max_rows = ((effect_bottom - title_bottom) / line_height) as usize;
+    if effect.wrap.max_rows == 0 {
+        return true;
     }
     let galley = painter.layout_job(effect);
+    let preferred_top = rect.top() + (rect.height() * 0.38).clamp(28., 39.);
+    let effect_top = preferred_top.min(effect_bottom - galley.size().y);
     let elided = galley.elided;
-    painter.galley(effect_top, galley, MUTED);
+    painter.galley(pos2(left, effect_top), galley, MUTED);
     elided
-}
-
-pub(crate) fn research_banner(
-    response: &egui::Response,
-    lines: impl IntoIterator<Item = String>,
-    color: Color32,
-) {
-    egui::Tooltip::for_widget(response)
-        .at_pointer()
-        .show(|view| {
-            for line in lines {
-                view.label(RichText::new(line).color(color));
-            }
-        });
 }
 
 fn art_well(view: &egui::Ui, rect: Rect) -> Rect {
@@ -490,11 +484,49 @@ fn illustration(view: &egui::Ui, texture: SizedTexture, art: Rect, locked: bool)
 }
 
 #[test]
+fn workshop_shortages_fit_below_wrapped_effects() {
+    let ctx = egui::Context::default();
+    let mut battle = Battle::new(true);
+    battle.mark_researched(SalvageSorting);
+    let spec = MetalBarriers.spec();
+    for (height, scrap, points, warning) in [
+        (MIN_CARD_HEIGHT, 0, spec.points, "Not enough scrap"),
+        (90., spec.scrap, 0, "Not enough research points"),
+        (96., 0, 0, "Not enough resources"),
+    ] {
+        battle.scrap = scrap;
+        battle.research_points = points;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(CARD_WIDTH, height));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |view| {
+            card(view, &mut battle, MetalBarriers, None, rect);
+        });
+        output.textures_delta.clear();
+        let bounds = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        assert!(!text.galley.elided);
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label} at {height}"))
+        };
+        assert!(bounds(spec.name).bottom() < bounds(spec.effect).top());
+        assert!(bounds(spec.effect).bottom() < bounds(warning).top());
+        assert_eq!(bounds(warning).bottom(), rect.bottom() - 5.);
+    }
+}
+
+#[test]
 fn utility_tree_only_shows_scrollbars_for_overflowing_axes() {
     for (size, expected) in [
         (vec2(1300., 560.), [false, false]),
         (vec2(1100., 560.), [true, false]),
         (vec2(760., 560.), [true, false]),
+        (vec2(760., 415.), [true, false]),
         (vec2(1300., 360.), [false, true]),
         (vec2(760., 360.), [true, true]),
     ] {
@@ -533,7 +565,8 @@ fn research_and_evolution_match_weapons_card_and_art_sizes() {
         let card_dimensions = |evolution: bool, tab: usize, title: &str| {
             let ctx = egui::Context::default();
             let mut battle = Battle::new(true);
-            let hive = Hive::default();
+            let mut hive = Hive::default();
+            hive.resources[2] = 0;
             let texture = Some(SizedTexture::new(egui::TextureId::User(50), [192., 192.]));
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -585,6 +618,15 @@ fn research_and_evolution_match_weapons_card_and_art_sizes() {
                     _ => None,
                 })
                 .unwrap();
+            if evolution {
+                assert!(output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text)
+                        if text.galley.text() == "Not enough Essence"
+                            && text.fallback_color == super::WALL_DANGER
+                            && card.contains(text.pos)
+                            && (text.pos.y + text.galley.size().y - art.bottom()).abs() < 1.)
+                }));
+            }
             [card.size(), art.size()]
         };
         let weapons = card_dimensions(false, 0, "Cannon");

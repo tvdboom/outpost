@@ -2,9 +2,7 @@ use std::sync::OnceLock;
 
 use bevy_egui::egui::{Pos2, pos2, vec2};
 
-use super::{CHAMBER_WORKER_LIMIT, Path, Stage};
-
-type Point = (f32, f32);
+use super::{CHAMBER_WORKER_LIMIT, Path, Queen, Stage};
 
 pub(super) struct Station {
     pub path: Path,
@@ -12,20 +10,65 @@ pub(super) struct Station {
     pub destination: Pos2,
 }
 
-fn route(points: &[Point]) -> Path {
-    Path::new(points.iter().map(|&(x, y)| pos2(x, y)).collect())
-}
-
 pub(super) const FERMENTATION: [(Pos2, Pos2); 2] = [
     (pos2(550., 669.), pos2(571., 665.)),
     (pos2(636., 671.), pos2(615., 666.)),
 ];
+
+pub(super) fn biomass_source(stage: Stage) -> Pos2 {
+    match stage {
+        Stage::Starter => pos2(176., 158.),
+        Stage::Growing => pos2(135., 160.),
+        Stage::Expanded | Stage::Mature => pos2(82., 132.),
+    }
+}
 
 pub(super) struct Routes {
     pub delivery: Path,
     pub emergence: Path,
     pub tray: Pos2,
     pub study: [Station; CHAMBER_WORKER_LIMIT],
+}
+
+#[rustfmt::skip]
+pub(super) fn biomass_station(stage: Stage, queen: &Queen) -> Station {
+    let mut points = match stage {
+        Stage::Starter => vec![
+            pos2(163., 161.), pos2(235., 179.), pos2(253., 209.), pos2(295., 232.),
+        ],
+        Stage::Growing => vec![
+            pos2(121., 163.), pos2(202., 179.), pos2(259., 187.), pos2(303., 195.), pos2(341., 218.),
+        ],
+        Stage::Expanded | Stage::Mature => vec![
+            pos2(66., 135.), pos2(151., 151.), pos2(203., 153.), pos2(250., 170.), pos2(261., 202.),
+        ],
+    };
+    // Leave the ramp at the bend. As the queen grows, the crossing to her
+    // front gets shorter. Idle head movement must not move the whole trail.
+    let wide = matches!(stage, Stage::Expanded | Stage::Mature);
+    let ramp_end = if wide { 366. } else { 340. };
+    points.extend(stage.floor().west_approach.iter().rev().skip(1).take_while(|p| p.y <= ramp_end));
+    let bend = *points.last().unwrap();
+    let destination = queen.landmark(Queen::MOUTH);
+    let feet = destination + vec2(-29., 19.);
+    // Keep both lanes on the sloping bank above the pool. On the wider
+    // maps the bank extends farther right, almost to a grown queen's feet.
+    let turn = if wide {
+        let x = ((bend.x + feet.x) * 0.5 + 10.).min(feet.x - 20.);
+        pos2(x, (feet.y + 24.).min(396. + (x - 212.) * 0.85))
+    } else {
+        let x = ((bend.x + feet.x) * 0.5 - 24.).max(212.);
+        let turn = pos2(x, (feet.y + 27.).min(376. + (x - 212.) * 0.6));
+        points.push(bend.lerp(turn, 0.55) - vec2(12., 0.));
+        turn
+    };
+    let incline = pos2(feet.x - 19., (feet.y + 17.).min(turn.y));
+    points.extend([turn, incline, feet]);
+    Station {
+        path: Path::new(points),
+        source: biomass_source(stage),
+        destination,
+    }
 }
 
 #[rustfmt::skip]
@@ -64,56 +107,25 @@ impl Routes {
         ROUTES[stage as usize].get_or_init(|| Self::new(stage))
     }
 
-    #[rustfmt::skip]
     fn new(stage: Stage) -> Self {
         let floor = stage.floor();
-        let study = study_stations(stage);
-        let pickup = floor.nest + vec2(25., 8.);
-        let pick = (pickup.x, pickup.y);
-        match stage {
-            Stage::Starter => Self {
-                tray: pos2(974., 161.),
-                delivery: route(&[
-                    pick, (671., 437.), (678., 467.), (698., 501.), (726., 530.), (774., 494.),
-                    (827., 461.), (876., 427.), (918., 394.), (928., 367.), (906., 338.),
-                    (875., 314.), (849., 291.), (867., 269.), (905., 246.), (940., 214.),
-                    (941., 185.), (955., 169.),
-                ]),
-                emergence: route(&[(952., 168.), (924., 158.), (894., 147.), (874., 127.), (870., 106.)]),
-                study,
-            },
-            Stage::Growing => Self {
-                tray: pos2(1055., 170.),
-                delivery: route(&[
-                    pick, (683., 465.), (718., 500.), (752., 511.), (790., 492.), (846., 462.),
-                    (893., 427.), (930., 391.), (943., 356.), (907., 327.), (869., 304.),
-                    (849., 280.), (883., 254.), (917., 231.), (938., 209.), (977., 184.),
-                    (1010., 175.), (1035., 173.),
-                ]),
-                emergence: route(&[(1037., 169.), (997., 175.), (949., 176.), (902., 164.), (869., 136.), (864., 110.)]),
-                study,
-            },
-            Stage::Expanded | Stage::Mature => {
-                let mature = stage == Stage::Mature;
-                let (tray, landing) = if mature {
-                    (pos2(1100., 192.), [(1049., 200.), (1081., 197.)])
-                } else {
-                    (pos2(1082., 163.), [(1039., 194.), (1063., 171.)])
-                };
-                Self {
-                    tray,
-                    delivery: route(&[
-                        pick, (707., 465.), (765., 474.), (799., 455.), (848., 418.),
-                        (903., 377.), (951., 340.), (986., 305.), (1007., 269.), (994., 238.),
-                        (1013., 210.), landing[0], landing[1],
-                    ]),
-                    emergence: route(&[
-                        landing[1], (1038., 181.), (1014., 172.), (973., 161.), (932., 154.),
-                        (898., 136.), (880., 112.), (877., 94.),
-                    ]),
-                    study,
-                }
-            }
+        let (tray, turn, landing) = match stage {
+            Stage::Starter => (pos2(974., 161.), pos2(617., 521.), pos2(955., 169.)),
+            Stage::Growing => (pos2(1055., 170.), pos2(634., 501.), pos2(1035., 173.)),
+            Stage::Expanded => (pos2(1082., 163.), pos2(635., 524.), pos2(1063., 171.)),
+            Stage::Mature => (pos2(1100., 192.), pos2(635., 524.), pos2(1081., 197.)),
+        };
+        // Couriers wait below the clutch and join the east ramp at its foot.
+        let mut delivery = vec![floor.nest + super::PICKUP_OFFSET, turn];
+        delivery.extend_from_slice(floor.hatchery_approach);
+        delivery.push(landing);
+        let mut emergence = vec![landing];
+        emergence.extend_from_slice(floor.hatchery_tunnel());
+        Self {
+            tray,
+            delivery: Path::new(delivery),
+            emergence: Path::new(emergence),
+            study: study_stations(stage),
         }
     }
 }

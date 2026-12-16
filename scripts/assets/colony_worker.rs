@@ -5,7 +5,7 @@ use image::{Pixel, Rgba, RgbaImage, imageops};
 
 use crate::{
     Options, Result,
-    animation::WORKER_WALK_FRAMES,
+    animation::{WORKER_WALK_FRAMES, worker_pose, worker_reach},
     pixels::{FloatImage, ease, sample, sprite},
     update,
 };
@@ -90,12 +90,7 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
             let row = row + usize::from(working) * POSES.len();
             for frame in 0..WORKER_WALK_FRAMES {
                 let phase = frame as f32 / WORKER_WALK_FRAMES as f32;
-                let (reach, bob) = if working {
-                    let reach = work_reach(phase);
-                    (reach, 0.9 + 4.8 * reach)
-                } else {
-                    (0., 1.35 * (phase * 2. * TAU).cos())
-                };
+                let (reach, bob) = worker_pose(phase, working);
                 let mut cell = RgbaImage::new(WIDTH, HEIGHT);
                 let leg_pose = |cell: &mut RgbaImage, leg| {
                     if working {
@@ -210,17 +205,13 @@ fn draw_leg(cell: &mut RgbaImage, pose: &Pose, leg: usize, phase: f32, bob: f32)
     paint_leg(cell, [hip, knee, ankle, toe], far);
 }
 
-fn work_reach(phase: f32) -> f32 {
-    (0.5 - 0.5 * (phase * TAU).cos()).powf(1.5)
-}
-
 fn tend_leg(cell: &mut RgbaImage, pose: &Pose, leg: usize, phase: f32, bob: f32) {
     let far = leg < 3;
     let [mut hip, mut knee, mut toe] = pose.legs[leg];
     hip[1] += bob;
     knee[1] += 0.43 * bob;
     if leg % 3 == 2 {
-        let reach = work_reach(phase + if far { 0.19 } else { -0.07 });
+        let reach = worker_reach(phase + if far { 0.19 } else { -0.07 });
         hip[0] += 2.7 * reach;
         knee[0] += 8. * reach;
         toe[0] = toe[0] * (1. - reach) + 137. * reach;

@@ -36,8 +36,18 @@ const MISSILE_TUBES: [Vec2; 10] = [
     Vec2::new(110., 44.),
 ];
 const FLAME_POWER_SAVE_CODES: [u8; 6] = [0, 1, 2, 4, 5, 6];
-const FLAME_FUEL_MULTIPLIERS: [u32; FLAME_POWER_SAVE_CODES.len()] = [0, 1, 2, 4, 6, 8];
-pub(crate) const MAX_FLAME_POWER: u8 = (FLAME_FUEL_MULTIPLIERS.len() - 1) as u8;
+// Keep the saved power settings independent of the fuel charged for each burst.
+const FLAME_FUEL: [u32; FLAME_POWER_SAVE_CODES.len()] = [0, 2, 3, 4, 6, 8];
+pub(crate) const MAX_FLAME_POWER: u8 = (FLAME_FUEL.len() - 1) as u8;
+
+// Keep ammo prices independent of infantry tuning. Extra damage costs less
+// because a heavy projectile often loses part of its damage to overkill.
+pub(super) const fn ammo_for_damage(base_damage: u32) -> u32 {
+    const DAMAGE_PER_AMMO: u32 = 23;
+    1 + base_damage
+        .saturating_sub(DAMAGE_PER_AMMO)
+        .div_ceil(2 * DAMAGE_PER_AMMO)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
@@ -232,11 +242,13 @@ impl Cadence {
         base / self.multiplier()
     }
 
-    fn extra_ammo(self) -> u32 {
-        Self::ALL
-            .iter()
-            .position(|&cadence| cadence == self)
-            .unwrap() as u32
+    const fn extra_ammo(self) -> u32 {
+        // Even at full speed a turret fires less than once per second.
+        match self {
+            Self::Half | Self::FiveEighths => 0,
+            Self::ThreeQuarters | Self::SevenEighths => 1,
+            Self::Full => 2,
+        }
     }
 }
 
@@ -292,28 +304,14 @@ pub struct GunSpec {
 }
 
 impl GunSpec {
-    fn flame_fuel(&self, power: u8) -> u32 {
-        self.supply * FLAME_FUEL_MULTIPLIERS[usize::from(power)]
-    }
-
-    fn ammo_at_rate(&self, speed: u32) -> u32 {
-        if speed == 0 {
+    // Each additional whole shot per second or extra round selected in a salvo
+    // adds one ammo to each projectile actually fired.
+    fn ammo_per_round(&self, setting: u32) -> u32 {
+        if setting == 0 {
             0
         } else {
-            self.supply + speed * (speed + 1) / 2 - 1
+            self.supply + setting - 1
         }
-    }
-
-    fn ammo_per_salvo_round(&self, rounds: u8) -> u32 {
-        if rounds == 0 {
-            0
-        } else {
-            self.supply + u32::from(rounds) - 1
-        }
-    }
-
-    fn anti_air_ammo(&self, speed: f32) -> u32 {
-        self.supply + (speed as u32).saturating_sub(2)
     }
 }
 
@@ -370,17 +368,25 @@ impl Gun {
         }
     }
 
-    pub(crate) fn max_shot_supply(self, spec: &GunSpec) -> u32 {
-        match self {
+    // The Armory lists all selectable settings, including salvos unlocked later.
+    pub(crate) fn shot_supply_range(self) -> (u32, u32) {
+        let spec = self.spec();
+        let max = match self {
             Self::MachineGun | Self::Artillery => {
-                spec.ammo_at_rate(self.max_firing_speed().unwrap() as u32)
+                spec.ammo_per_round(self.max_firing_speed().unwrap() as u32)
             }
-            Self::Flamethrower => spec.flame_fuel(MAX_FLAME_POWER),
-            Self::Mortar | Self::Missile => spec.ammo_per_salvo_round(spec.max_salvo_size),
+            Self::Flamethrower => FLAME_FUEL[usize::from(MAX_FLAME_POWER)],
+            Self::Mortar | Self::Missile => {
+                let capacity = self.spec_at_level(MAX_GUN_LEVEL).max_salvo_size;
+                spec.ammo_per_round(u32::from(capacity))
+            }
             Self::Cannon => spec.supply + CannonRange::Maximum.extra_ammo(),
-            Self::HeavyMachineGun => spec.anti_air_ammo(AntiAirMode::Airborne.speed_range(spec).1),
+            Self::HeavyMachineGun => {
+                spec.ammo_per_round(AntiAirMode::Airborne.speed_range(&spec).1 as u32)
+            }
             Self::Turret => spec.supply + Cadence::Full.extra_ammo(),
-        }
+        };
+        (spec.supply, max)
     }
 
     pub(crate) fn watchtower_range_bonus(self, bonus: f32) -> f32 {
@@ -492,17 +498,15 @@ impl Gun {
     }
 
     pub const fn spec(self) -> GunSpec {
-        let (name, image, role, build, supply, interval, range, damage, splash, speed) = match self
-        {
+        let (name, image, role, build, interval, range, damage, splash, speed) = match self {
             Self::MachineGun => (
                 "Machine gun",
                 "machine-gun",
                 "Fast single-target fire against light ground enemies.",
                 30,
-                1,
                 0.27,
                 180.,
-                8.,
+                24,
                 0.,
                 1550.,
             ),
@@ -511,10 +515,9 @@ impl Gun {
                 "canon",
                 "Short-range shells with a small blast against ground targets.",
                 42,
-                2,
                 0.68,
                 320.,
-                53.,
+                53,
                 42.,
                 1200.,
             ),
@@ -523,11 +526,10 @@ impl Gun {
                 "aaa",
                 "High damage against flyers. Fires fastest in Airborne mode.",
                 56,
-                3,
                 (1. + (MAX_GUN_LEVEL - 1) as f32 * ANTI_AIR_RATE_GAIN_PER_LEVEL)
                     / AntiAirMode::Airborne.fully_upgraded_speed(),
                 345.,
-                31.,
+                31,
                 0.,
                 1650.,
             ),
@@ -536,10 +538,9 @@ impl Gun {
                 "flamethrower",
                 "Area fire against unarmored ground enemies.",
                 62,
-                1,
                 0.42,
                 90.,
-                60.,
+                60,
                 64.,
                 760.,
             ),
@@ -548,10 +549,9 @@ impl Gun {
                 "artillery",
                 "Heavy armor-piercing shot against a single ground target.",
                 64,
-                3,
                 0.95,
                 810.,
-                155.,
+                155,
                 0.,
                 2200.,
             ),
@@ -560,10 +560,9 @@ impl Gun {
                 "mortar",
                 "Long-range shell salvos against ground hordes. Weak against armor and bosses.",
                 78,
-                3,
                 1.58,
                 940.,
-                145.,
+                145,
                 104.,
                 520.,
             ),
@@ -572,10 +571,9 @@ impl Gun {
                 "turret",
                 "Pierces armor and passes through kills. Deals 30% damage to flyers.",
                 95,
-                4,
                 1.40,
                 790.,
-                320.,
+                320,
                 0.,
                 1850.,
             ),
@@ -584,10 +582,9 @@ impl Gun {
                 "missile-launcher",
                 "Long-range blasts against ground hordes. Weak against armor and bosses.",
                 110,
-                4,
                 1.85,
                 1060.,
-                200.,
+                200,
                 114.,
                 720.,
             ),
@@ -597,10 +594,13 @@ impl Gun {
             image,
             role,
             build,
-            supply,
+            supply: match self {
+                Self::Flamethrower => FLAME_FUEL[1],
+                _ => ammo_for_damage(damage),
+            },
             interval,
             range,
-            damage,
+            damage: damage as f32,
             penetration: self.penetration(),
             max_salvo_size: match self {
                 Self::Mortar => MORTAR_SALVO_SIZES[0],
@@ -902,15 +902,17 @@ impl Mount {
         match self.gun {
             Some(gun @ (Gun::MachineGun | Gun::Artillery)) => {
                 let speed = self.firing_speed(spec, gun.max_firing_speed().unwrap());
-                spec.ammo_at_rate(speed as u32)
+                spec.ammo_per_round(speed as u32)
             }
             Some(Gun::Mortar | Gun::Missile) => {
-                spec.ammo_per_salvo_round(self.shots_per_salvo(spec))
+                spec.ammo_per_round(u32::from(self.shots_per_salvo(spec)))
             }
-            Some(Gun::Flamethrower) => spec.flame_fuel(self.flame_power()),
+            Some(Gun::Flamethrower) => FLAME_FUEL[usize::from(self.flame_power())],
             Some(Gun::Cannon) => spec.supply + self.cannon_range.extra_ammo(),
-            Some(Gun::HeavyMachineGun) => {
-                spec.anti_air_ammo(self.anti_air_speed(self.anti_air_mode, spec))
+            Some(gun @ Gun::HeavyMachineGun) => {
+                // Price the saved mode and slider position at the unupgraded rate.
+                let base_speed = self.anti_air_speed(self.anti_air_mode, &gun.spec());
+                spec.ammo_per_round(base_speed as u32)
             }
             Some(Gun::Turret) => spec.supply + self.cadence.extra_ammo(),
             None => spec.supply,

@@ -15,6 +15,7 @@ const contentTypes = {
     '.ogg': 'audio/ogg',
     '.png': 'image/png',
     '.wasm': 'application/wasm',
+    '.webp': 'image/webp',
     '.wgsl': 'text/plain',
 };
 const server = createServer((request, response) => {
@@ -55,9 +56,11 @@ async function playOutpost() {
         });
         await page.addInitScript(() => localStorage.setItem('outpost.autosave.enabled', 'true'));
         await page.goto(`http://127.0.0.1:${server.address().port}/`);
+        assert.equal(await page.locator('button').count(), 0, 'Startup must not require a second click');
         await page.locator('#startup').waitFor({ state: 'hidden', timeout: 30000 });
+        await page.screenshot({ path: resolve(output, 'main-menu.png') });
 
-        // The game renders these controls on its canvas at the fixed test viewport.
+        // The first click should select New Game on the canvas.
         await page.mouse.click(640, 357);
         await page.waitForTimeout(700);
         await page.mouse.click(478, 440);

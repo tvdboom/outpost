@@ -1,4 +1,4 @@
-use bevy_egui::egui::{self, Align2, RichText};
+use bevy_egui::egui::{self, RichText};
 
 use crate::{
     hive::{Hive, Order, ScavengeReturn, ScavengeReward, ScavengeRoute, WorkerRole},
@@ -6,7 +6,7 @@ use crate::{
     ui::{
         hud::{
             Glyph,
-            expedition::{MissionAction, mission_card, mission_cards, readout, return_eta},
+            expedition::{self, MissionAction, mission_card, mission_cards, readout, return_eta},
             inspector_balances, inspector_header_row,
         },
         interface::{ACCENT, INK, Interface, MUTED, scrollbar_cursor, window_frame},
@@ -179,7 +179,16 @@ fn result_label(result: ScavengeReturn) -> String {
     }
 }
 
-pub(super) fn return_notice(ctx: &egui::Context, hive: &Hive, day: u32) {
+pub(super) fn notices(ctx: &egui::Context, hive: &Hive, day: u32, ui: &Interface) {
+    if let Some((sent_on, start)) = ui.scavenge_sent_at
+        && sent_on == day
+        && let Some(trip) = hive.scavenging.filter(|trip| trip.sent_on == sent_on)
+        && ctx.input(|input| input.time) as f32 - start < expedition::FOOT_DEPARTURE_CALLOUT_SECS
+    {
+        expedition::callout(ctx, "Scavengers", trip.return_window());
+        return;
+    }
+
     let Some(result) = hive.last_scavenge.filter(|trip| trip.day == day) else {
         return;
     };
@@ -187,18 +196,17 @@ pub(super) fn return_notice(ctx: &egui::Context, hive: &Hive, day: u32) {
     if ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) {
         return;
     }
-    egui::Area::new(id)
-        .anchor(Align2::CENTER_TOP, [0., 105.])
-        .show(ctx, |view| {
-            window_frame().show(view, |view| {
-                view.set_max_width((ctx.content_rect().width() - 48.).min(400.));
-                view.horizontal(|view| {
-                    view.label(RichText::new(result.route.name()).color(ACCENT).strong());
-                    if view.button("×").on_hover_text("Dismiss").clicked() {
-                        ctx.data_mut(|data| data.insert_temp(id, true));
-                    }
-                });
-                view.label(result_label(result));
+    let (area, width) = expedition::toast_area(id, ctx.content_rect());
+    area.show(ctx, |view| {
+        view.set_max_width(width);
+        window_frame().show(view, |view| {
+            view.horizontal(|view| {
+                view.label(RichText::new(result.route.name()).color(ACCENT).strong());
+                if view.button("×").on_hover_text("Dismiss").clicked() {
+                    ctx.data_mut(|data| data.insert_temp(id, true));
+                }
             });
+            view.label(result_label(result));
         });
+    });
 }

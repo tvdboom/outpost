@@ -1,6 +1,87 @@
 # Solo Outpost balance results
 
-## Clearing-wide hatches
+## Rifle and fuel costs
+
+A soldier fires one 21-damage shot per second for one ammo. The level-one
+machine gun fires two 24-damage shots per second by default for six ammo
+per second. The flamethrower can deliver 60 area damage every 0.42 seconds
+at minimum power, spending two fuel per burst. Longer shots can take more
+time because a mount waits for its previous flame to clear.
+
+The starting solo yields are 43 ammo per Armorer and 8 fuel per Scout.
+One day's output from one worker covers 14 default machine-gun shots
+(336 damage) or four basic flame bursts (240 damage to a single target).
+With another target halfway to the edge of the blast, those four bursts
+can deal about 422 damage in total before armor. Fire loses effectiveness
+quickly against armor. Emergency purchases cost 75 scrap for 100 ammo or
+90 scrap for 100 fuel, so buying fuel favors short bursts against groups.
+
+Fuel costs for area defenses aim for roughly 30 base damage per fuel on
+one target, with additional value from groups and time spent in the fire.
+A fire trap prepays two fuel per use for 12 uses. A single contact burns
+for 2.8 seconds at 19 damage per second, and the six-second fire refreshes
+the burn. A shock trap prepays one fuel per use for 20 uses, dealing 36
+damage and slowing targets for 2.4 seconds. The electric fence already
+spends two fuel per second even when idle and deals 37 damage per second
+to each enemy in contact. Its price stays the same, as do the searchlight
+and broadcast costs.
+
+Expedition fuel budgets include the chance of losing the crew. The
+expected net fuel below accounts for missing trips and the full range of
+cache sizes, before the 25% Route mapping discount.
+
+| Route | Fuel to depart | Fuel on a successful return | Expected net fuel per trip |
+|---|---:|---:|---:|
+| Road scouts | 36 | 36–84 | +19.5 |
+| Salvage convoy | 80 | 108–252 | +74.8 |
+| Deep recon | 180 | 252–588 | +143.4 |
+
+### Infantry damage and range
+
+The ten named strategies each played the same seeds before and after the
+infantry changes, 410001–410050 at 20 Hz and 410001–410030 at 60 Hz.
+Each column counts campaigns that cleared that night.
+
+| Infantry settings | Rate | Night 1 | Night 4 | Night 5 | Night 8 |
+|---|---:|---:|---:|---:|---:|
+| Previous | 20 Hz | 500 | 387 | 322 | 232 |
+| Reduced damage and range | 20 Hz | 500 | 354 | 284 | 182 |
+| Previous | 60 Hz | 300 | 237 | 191 | 139 |
+| Reduced damage and range | 60 Hz | 300 | 210 | 169 | 106 |
+
+Rifle damage dropped from 23 to 21 and range from 25.6 to 23.6 m.
+Bazooka damage dropped from 82 to 74 and range from 33.8 to 31.4 m.
+Marines keep their 50% damage bonus. Ammo prices and firing rates stayed
+the same. At the same reduced ranges, 20 rifle damage and 72 bazooka
+damage left the infantry strategy with no Night 8 clears in 50 starts at 20 Hz.
+
+### Earlier ammo price comparison
+
+These runs predate the infantry damage and range reductions and used 23 damage per rifle shot.
+The ten named strategies played 100 games each at 20 Hz, using seeds
+410001–410100 and a 12-night cap. All three runs used the same wave seeds
+and starting resources from revision `d9518aa`. The two price tests include
+the new rifle cadence, machine-gun damage, and fuel costs.
+
+| Cost per projectile before firing settings | Night 1 | Night 4 | Night 8 | Night 12 |
+|---|---:|---:|---:|---:|
+| Previous prices | 1,000 | 705 | 507 | 235 |
+| One ammo per 23 damage, rounded up | 1,000 | 772 | 422 | 109 |
+| One ammo for the first 23 damage, then one per additional 46, rounded up | 1,000 | 796 | 475 | 217 |
+
+The last row uses the selected prices. Charging the full rifle rate for
+heavy projectiles left the gunline strategy with only one Night 12 clear
+in 100 starts. The lower extra cost raised that to 42. A separate 60 Hz
+check with 100 starts cleared Night 1 in every game and Night 8 in 46.
+The named strategies did not field turrets or flamethrowers in these
+runs. The practice wave and the one-worker combat test cover those weapons.
+
+The expedition strategies ran 30 games per route at 20 Hz, starting with
+seed 410001. With the new prices, 27 scout, 19 convoy, and 25 recon
+campaigns cleared Night 12. All routes returned crews, though deep recon
+returned only eight times across those campaigns.
+
+## Earlier results for clearing-wide hatches
 
 The Hive starts releasing enemies sooner and mixes close hatches with
 releases across the clearing. Levels 1–3 have independent counts that keep

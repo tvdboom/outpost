@@ -213,7 +213,7 @@ impl Evolution {
             },
             FermentationChamber => EvolutionSpec {
                 name: "Fermentation Chamber",
-                effect: "Grow a chamber that turns 8 Resin into 24 Biomass once per day.",
+                effect: "Open the south chamber. Preserve up to 6 eggs and turn 8 Resin into 24 Biomass daily.",
                 image: "fermentation-chamber",
                 essence: 5,
                 points: 5,

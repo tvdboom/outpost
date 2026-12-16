@@ -4,7 +4,7 @@ use super::{
     Painter, brood_abilities::web, enemy_depth, enemy_emergence, enemy_water, leap_pose, lighting,
     north_angle, rect, trap_fire,
 };
-use crate::utils::math::smoothstep;
+use crate::utils::{math::smoothstep, paths::image_path};
 use crate::{
     combat::{
         Battle, DAWN_CORPSE_FADE_TIME, DeathOrigin, EMERGE_TIME, Enemy, EnemyBurrow, EnemyState,
@@ -62,7 +62,7 @@ impl DetailSheets {
                             .with_settings(|settings: &mut ImageLoaderSettings| {
                                 settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
                             })
-                            .load(format!("art/hive/{}", sheet.name(index)))
+                            .load(image_path(format!("art/hive/{}", sheet.name(index))))
                     })
                 });
             }

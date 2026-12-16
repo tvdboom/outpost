@@ -21,7 +21,6 @@ const SLIDER_HEIGHT: f32 = 20.;
 const BODY_MARGIN: i8 = 5;
 const BODY_PADDING: f32 = 2. * BODY_MARGIN as f32 + ROW_GAP;
 const WEAPON_SPACING: f32 = BODY_PADDING + 2. * TITLE_HEIGHT + 3. * ROW_GAP + FIRING_CONTROL_GAP;
-pub(super) const WEAPON_DETAILS_HEIGHT: f32 = WEAPON_SPACING + SLIDER_HEIGHT + DETAIL_OPTION_HEIGHT;
 
 pub(super) struct Installed {
     weapons: Vec<(Gun, Mount)>,
@@ -73,7 +72,7 @@ impl Installed {
         .find_map(|(present, heading)| present.then_some(heading))
     }
 
-    pub(super) fn collapsed_height(&self, touch: bool) -> f32 {
+    fn collapsed_height(&self, touch: bool) -> f32 {
         let counts = [self.weapons.len(), self.traps.len(), self.utility_count()];
         let groups = counts.into_iter().filter(|&count| count > 0).count() as f32;
         let rows = counts.into_iter().sum::<usize>() as f32;
@@ -381,10 +380,17 @@ fn crowded_battle_panel_previews_on_hover_and_keeps_clicked_rows_open() {
             );
         }
 
+        let panel = || ctx.memory(|memory| memory.area_rect(egui::Id::new("battle-controls")));
+        let collapsed_panel = panel();
         frame(vec![Event::PointerMoved(header)]);
         let hovered = frame(vec![]);
         assert_eq!(visible_text(&hovered, "Firing speed").is_some(), !touch);
         if !touch {
+            let before = collapsed_panel.unwrap();
+            let after = panel().unwrap();
+            assert!((before.top() - viewport.height() * 0.2).abs() <= 1.);
+            assert_eq!(after.top(), before.top());
+            assert!(after.bottom() > before.bottom());
             let priority = visible_text(&hovered, "Target priority").unwrap();
             let resupply_label = format!("+{}", Resupply::AMOUNT);
             let resupply_rows = hovered

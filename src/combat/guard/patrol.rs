@@ -20,7 +20,11 @@ const PATROL_STOPS: [Vec2; 8] = [
 
 impl Battle {
     pub(crate) fn day_patrol_size(&self) -> u32 {
-        self.field_soldiers().min(MAX_DAY_PATROLLERS)
+        Self::day_patrol_size_for(self.field_soldiers())
+    }
+
+    pub(crate) fn day_patrol_size_for(field_soldiers: u32) -> u32 {
+        field_soldiers.min(MAX_DAY_PATROLLERS)
     }
 
     pub(in crate::combat) fn begin_day_patrol(&mut self) {
@@ -33,7 +37,7 @@ impl Battle {
             guard.breach = None;
             guard.cooldown = 0.;
             guard.recoil = 0.;
-            guard.kick = None;
+            guard.melee = None;
             guard.post_time = 0.;
             guard.patrol_stop = 0;
         }

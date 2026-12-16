@@ -14,7 +14,7 @@ use crate::combat::{
     WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 32;
+const VERSION: u32 = 35;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -275,10 +275,15 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
             snapshot.battle.phase != Phase::Day,
         );
     }
-    if snapshot.version < 32
+    if snapshot.version < 34
         && let Some(hive) = &mut snapshot.battle.hive
     {
-        hive.restore_tactic_unlocks();
+        hive.restore_legacy_orders(snapshot.version, snapshot.battle.phase == Phase::Day);
+    }
+    if snapshot.version < 33
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.restore_assault_history();
     }
     if snapshot.version < 17
         || (snapshot.version < 21
@@ -639,6 +644,73 @@ mod tests {
     }
 
     #[test]
+    fn legacy_wave_orders_keep_discoveries_and_refund_day_reservations_once() {
+        use crate::hive::{Approach, AssaultPhase, Formation, Order, Side, Tactic, WaveOrder};
+
+        let mut battle = Battle::siege(Side::Hive);
+        let hive = battle.hive.as_mut().unwrap();
+        let phase = AssaultPhase::Opening;
+        let wave = hive.wave_settings(phase).toggle_approach(Approach::West);
+        assert!(hive.apply(Order::ChangeWave(phase, wave), false, 0.));
+        let mut legacy = encode("Prepared assault", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:33", 1)
+            .replacen(
+                "formation:Skirmish,tactic:Rush",
+                "formation:Pincer,ability:Rally",
+                1,
+            )
+            .replace("tactic:Rush", "ability:None");
+        let start = legacy.find("tactic_progress:(").unwrap();
+        let end = start + legacy[start..].find(')').unwrap() + 1;
+        legacy.replace_range(
+            start..end,
+            "tactic_progress:(unlocked:1544,latest:Some(Ability(Frenzy)))",
+        );
+
+        let migrated = load_bytes(legacy.as_bytes()).unwrap();
+        let saved = encode_binary("Migrated assault", &migrated).unwrap();
+        for game in [migrated, load_bytes(&saved).unwrap()] {
+            let hive = game.hive.unwrap();
+            assert_eq!(hive.essence(), 8 + 16 + 8);
+            assert_eq!(
+                hive.wave_settings(phase),
+                wave.with_formation(Formation::Pincer)
+                    .with_tactic(Tactic::Stampede)
+            );
+            assert_eq!(hive.wave_settings(AssaultPhase::Main).tactic, Tactic::Rush);
+            assert!(hive.order_unlocked(WaveOrder::Tactic(Tactic::Frenzy)));
+            assert!(!hive.order_unlocked(WaveOrder::Tactic(Tactic::Harden)));
+        }
+    }
+
+    #[test]
+    fn legacy_assault_shares_seed_one_night_of_direction_memory_only() {
+        use crate::hive::{Approach, AssaultPhase, Side};
+
+        let battle = Battle::siege(Side::Hive);
+        let legacy = encode("Legacy directions", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:32", 1)
+            .replacen(
+                "soldier_kills:",
+                "previous_assault_directions:(3,0,1,0),soldier_kills:",
+                1,
+            );
+        let restored = load_bytes(legacy.as_bytes()).unwrap();
+        let saved = encode_binary("Migrated directions", &restored).unwrap();
+        let reloaded = load_bytes(&saved).unwrap();
+        for game in [restored, reloaded] {
+            let hive = game.hive.unwrap();
+            assert_eq!(
+                Approach::ALL.map(|side| hive.memory.direction_bonus(side)),
+                [3, 0, 1, 0]
+            );
+            assert!(hive.memory.last_tactics(AssaultPhase::Opening).is_none());
+        }
+    }
+
+    #[test]
     fn legacy_hatch_queue_joins_the_army_without_paying_twice() {
         use crate::{
             combat::Kind,
@@ -956,6 +1028,39 @@ mod tests {
         assert_eq!(hive.army_size(), 0);
         assert_eq!(hive.breeding_used(), 0);
         assert_eq!(hive.resources[0], 60);
+    }
+
+    #[test]
+    fn preserved_eggs_and_hatchery_assignments_survive_both_save_formats() {
+        use crate::hive::{Evolution, Order, Side};
+
+        let mut battle = Battle::siege(Side::Hive);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.apply_cheat(false);
+        for project in [
+            Evolution::EggStudies,
+            Evolution::ScavengerCastes,
+            Evolution::FermentationChamber,
+        ] {
+            assert!(hive.apply(Order::Research(project), false, 0.));
+        }
+        hive.begin_night();
+        hive.dawn();
+        assert!(hive.apply(Order::HatchWorker, false, 0.));
+        assert!(hive.apply(Order::SetHatcheryEggs(2), false, 0.));
+        for bytes in [
+            encode_binary("Fermentation", &battle).unwrap(),
+            encode("Fermentation", &battle).unwrap().into_bytes(),
+        ] {
+            let mut restored = load_bytes(&bytes).unwrap();
+            let hive = restored.hive.as_mut().unwrap();
+            assert_eq!(hive.stored_eggs(), 1);
+            assert_eq!(hive.breeding_remaining(), 12);
+            assert!(!hive.apply(Order::HatchWorker, false, 0.));
+            assert!(hive.apply(Order::SetHatcheryEggs(0), false, 0.));
+            assert!(hive.apply(Order::HatchWorker, false, 0.));
+            assert_eq!(hive.stored_eggs(), 0);
+        }
     }
 
     #[test]

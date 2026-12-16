@@ -213,6 +213,9 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
     );
     let map = Map::new(vp, phase);
     let unlocked = hive.researched(Evolution::FermentationChamber);
+    if !unlocked && ui.hive_chamber == Some(Chamber::Fermentation) {
+        ui.hive_chamber = None;
+    }
     let opened = ctx.animate_value_with_time(
         Id::new("hive-fermentation-entrance"),
         if unlocked { 1. } else { 0. },
@@ -608,6 +611,8 @@ mod tests {
             frame(1.5, vec![button(false)], &hive),
             (true, Some(Chamber::Fermentation))
         );
+        // Loading a fresh campaign must hide the floor and close the old selection immediately.
+        assert_eq!(frame(1.6, vec![], &Hive::default()), (false, None));
     }
 
     #[test]
