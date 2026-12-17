@@ -82,8 +82,11 @@ impl Battle {
             PlayerOrder::Hive(order)
                 if side == Side::Hive && self.solo_opponent() != Some(Side::Hive) =>
             {
-                if let crate::hive::Order::Scavenge(route) = order {
-                    return self.launch_scavenging(route);
+                if let crate::hive::Order::Scavenge(route, plan) = order {
+                    return self.launch_scavenging(route, plan);
+                }
+                if let crate::hive::Order::ActivateCulture(culture) = order {
+                    return self.activate_culture(culture);
                 }
                 let changed = self
                     .hive

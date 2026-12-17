@@ -406,7 +406,7 @@ impl WaveSettings {
     }
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AssaultPlan {
     waves: [WaveSettings; AssaultPhase::ALL.len()],
     // An override fixes the opening and reserve allotments. New brood of
@@ -610,6 +610,12 @@ impl Hive {
 
     pub(crate) fn assault_edited(&self) -> bool {
         !self.assault.is_default()
+    }
+
+    pub(crate) fn can_restore_previous_assault(&self) -> bool {
+        self.previous_assault
+            .as_ref()
+            .is_some_and(|plan| plan != &self.assault)
     }
 
     pub(crate) fn order_unlocked(&self, order: WaveOrder) -> bool {
@@ -1299,6 +1305,51 @@ mod tests {
         hive.spawned = hive.wave.len();
         hive.dawn();
         assert!(hive.memory == forecast);
+    }
+
+    #[test]
+    fn previous_assault_restores_only_the_last_completed_plan() {
+        use super::super::{Order, Side};
+
+        let mut hive = Hive::default();
+        let restore = Order::RestorePreviousAssault;
+        let kind = Kind::WoodAnt;
+        let hatch = hive.hatch_for_purchase(kind);
+        assert!(hive.apply(Order::AddBrood(hatch, 6), false, 0.));
+        let [opening, main, reserve] = AssaultPhase::ALL;
+        assert!(hive.move_brood(kind, main, reserve, 1));
+        let settings = WaveSettings::default().toggle_approach(Approach::West);
+        assert!(hive.change_wave(opening, settings));
+        assert!(!hive.can_restore_previous_assault());
+        assert!(!hive.apply(restore, false, 0.));
+        finish_assault(&mut hive);
+        assert!(!hive.can_restore_previous_assault());
+
+        assert!(hive.apply(Order::ResetAssault, false, 0.));
+        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        assert!(hive.apply(Order::Discover(OrderCategory::Tactic), false, 0.));
+        let resources = hive.resources;
+        let unlocked = hive.tactic_progress.unlocked;
+        let memory = hive.memory;
+        let mut hive: Hive = ron::from_str(&ron::to_string(&hive).unwrap()).unwrap();
+        hive.ready[Side::Hive.index()] = true;
+        assert!(hive.can_restore_previous_assault());
+        assert!(!hive.apply(restore, true, 0.));
+        assert!(hive.apply(restore, false, 0.));
+        assert!(!hive.ready[Side::Hive.index()]);
+        assert_eq!(hive.deployment().map(|wave| wave.len()), [2, 3, 2]);
+        assert_eq!(hive.wave_settings(opening), settings);
+        assert_eq!(hive.refundable_brood(kind), 1);
+        assert_eq!(hive.resources, resources);
+        assert_eq!(hive.tactic_progress.unlocked, unlocked);
+        assert!(hive.memory == memory);
+        assert!(!hive.apply(restore, false, 0.));
+
+        assert!(hive.apply(Order::ResetAssault, false, 0.));
+        finish_assault(&mut hive);
+        assert!(hive.change_wave(main, settings));
+        assert!(hive.apply(restore, false, 0.));
+        assert!(!hive.assault_edited());
     }
 
     #[test]

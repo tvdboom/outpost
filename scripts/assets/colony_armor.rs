@@ -188,6 +188,157 @@ impl Armor {
         ], 1.5 * sway, 0.);
     }
 
+    #[rustfmt::skip]
+    fn iron_bastion(&mut self, phase: f32) {
+        self.spine(&[
+            [3., 0., 25., 25.], [19., 22., 31., 12.], [34., 42., 33., 12.],
+            [39., 34., 30., 10.], [55., 36., 36., 10.], [73., 42., 35., 9.],
+            [81., 39., 31., 9.], [89., 36., 34., 8.], [108., 34., 32., 7.],
+            [126., 38., 28., 7.], [133., 28., 22., 7.], [149., 15., 17., 6.],
+            [158., 0., 10., 10.],
+        ]);
+        // The two halves of the shield roll over the supporting tripod.
+        let rock = sinf(phase * TAU);
+        self.pair(&[
+            [22., 51., 52., 32., 32.], [34., 48., 58., 32., 24.],
+            [51., 40., 66., 34., 18.], [65., 36., 72., 31., 13.],
+            [81., 32., 84., 28., 8.], [92., 35., 89., 24., 6.],
+            [105., 58., 90., 18., 6.], [117., 91., 92., 8., 8.],
+        ], 0., 2. * rock);
+        // The horn pitches about the brow, with a slight lag after each footfall.
+        let nod = sinf(phase * 2. * TAU - 0.6);
+        let bob = self.bob;
+        self.surface([
+            [103., 0., 0., 31., 31.], [125., -10., 10., 30., 16.],
+            [150., -10., 10., 25., 13.], [170., -7., 7., 22., 12.],
+            [195., -4., 4., 23., 17.], [213., 0., 0., 27., 27.],
+        ].into_iter(), 1., |v, u, z| {
+            let t = (v - 103.) / 110.;
+            vec3(42. * t, u * 0.5 + t * rock, z + bob + 3. * t * nod)
+        });
+    }
+
+    #[rustfmt::skip]
+    pub(super) fn gauntlet(&mut self, side: f32, knee: Vec3, toe: Vec3) {
+        // The hooked front plates travel with the foot, independently of the shield.
+        let forward = (toe - knee).cross(Vec3::Y).normalize();
+        self.surface([
+            [119., 56., 57., 0., 0.], [128., 49., 70., 5., -2.],
+            [144., 48., 78., 7., -3.], [160., 52., 81., 5., -2.],
+            [168., 53., 78., 6., -2.], [182., 51., 74., 5., -2.],
+            [194., 54., 67., 3., -1.], [211., 44., 45., 0., 0.],
+        ].into_iter(), side, |v, u, z| {
+            let t = (v - 119.) / 92.;
+            knee.lerp(toe, t) + forward * z + Vec3::Y * side * (u.abs() - 57.) * 0.39
+        });
+    }
+
+    #[rustfmt::skip]
+    pub(super) fn leg_plates(&mut self, species: Species, side: f32, hip: Vec3, knee: Vec3, ankle: Vec3) {
+        // Wrap the ridged shell around the two moving bones. Flare each
+        // cuff at the joint and leave the flexible ankle uncovered.
+        let crown = matches!(species, Species::CrownTarantula);
+        let v = if crown { 36. } else { 77. };
+        for (start, end, radius) in [(hip, knee, 4.3), (knee, ankle, 3.3)] {
+            let along = (end - start).normalize();
+            let across = Vec3::Z.cross(along).normalize();
+            let up = along.cross(across);
+            let rows = [(0., 0.4), (0.18, 1.), (0.37, 1.15), (0.4, 0.81),
+                        (0.68, 1.1), (0.72, 0.8), (0.9, 0.98), (1., 0.33)];
+            let rings = rows.into_iter().map(|(t, r)| {
+                [v + t * 48., -r * 11., r * 11., r * radius, -0.5]
+            });
+            self.surface(rings, side, |y, u, z| {
+                start.lerp(end, (y - v) / 48.) + across * u * radius / 11. + up * z
+            });
+        }
+        if crown {
+            let blade = [
+                [5., 34., 34., 0., 0.], [22., 31., 37., 1., -1.],
+                [44., 27., 39., 2., -2.], [61., 23., 42., 3., -2.],
+            ];
+            self.surface(blade.into_iter(), side, |v, u, z| {
+                let t = (61. - v) / 56.;
+                knee + vec3((u.abs() - 33.) * 0.45 - t * 4., side * (t * 6. + z), t * 9.)
+            });
+        }
+    }
+
+    #[rustfmt::skip]
+    fn mortarback(&mut self, phase: f32) {
+        self.spine(&[
+            [3., 0., 20., 20.], [14., 19., 29., 11.], [28., 31., 31., 9.],
+            [39., 37., 28., 8.], [48., 39., 33., 8.], [68., 39., 29., 7.],
+            [78., 38., 32., 7.], [95., 33., 27., 7.], [108., 30., 22., 6.],
+            [118., 25., 26., 6.], [140., 22., 21., 6.], [156., 12., 14., 5.],
+            [167., 0., 8., 8.],
+        ]);
+        let bob = self.bob;
+        for side in [-1., 1.] {
+            // Pivot both ribbed tubes at the rear. The open ends stay normal
+            // to their barrels as they settle on alternating sides of the gait.
+            let roll = sinf(phase * TAU + side * 0.85);
+            let (sin, cos) = sincosf(0.42 + 0.13 * roll);
+            let axis = vec3(cos, 0., sin);
+            let up = vec3(-sin, 0., cos);
+            let base = vec3(-30., side * 12., 22. + bob + roll);
+            let barrel = [
+                [15., 0., 0.], [20., 9., 5.], [28., 12., 6.],
+                [34., 13., 7.], [37., 13., 6.], [43., 13., 7.],
+                [46., 13., 6.], [51., 12., 7.], [56., 11., 6.],
+            ];
+            let rows = barrel.into_iter().map(|[v, r, h]| [v, 35. - r, 35. + r, h, 0.]);
+            self.surface(rows, side, |v, u, z| {
+                base + axis * (v - 15.) * 0.59 + Vec3::Y * (u - side * 35.) * 0.54 + up * z
+            });
+            let lip = (-9..=9).map(|i| {
+                let t = i as f32 / 9.;
+                let r = 11. * (1. - t * t).sqrt();
+                [58. + 11. * t, 35. - r, 35. + r, 0., 0.]
+            });
+            self.surface(lip, side, |v, u, _| {
+                base + axis * 24.3 + Vec3::Y * (u - side * 35.) * 0.54 + up * (58. - v) * 0.54
+            });
+        }
+    }
+
+    #[rustfmt::skip]
+    fn crown_tarantula(&mut self, phase: f32) {
+        self.spine(&[
+            [13., 0., 26., 26.], [25., 17., 35., 15.], [45., 35., 36., 10.],
+            [64., 39., 32., 9.], [79., 34., 31., 9.], [92., 29., 27., 8.],
+            [101., 24., 28., 8.], [119., 21., 24., 7.], [132., 16., 19., 7.],
+            [144., 10., 14., 6.], [150., 0., 10., 10.],
+        ]);
+        // Fan the crown out from the abdomen. The trailing spines rock with
+        // the hips while the pedipalps probe alternately in front of the fangs.
+        let rock = sinf(phase * TAU - 0.5);
+        self.pair(&[
+            [6., 34., 35., 40., 40.], [22., 31., 37., 37., 29.],
+            [45., 27., 39., 33., 23.], [61., 17., 41., 31., 19.],
+            [79., 16., 35., 25., 14.], [91., 22., 23., 16., 16.],
+        ], 0., rock * 1.8);
+        self.pair(&[
+            [50., 76., 77., 32., 32.], [57., 55., 64., 31., 25.],
+            [65., 41., 54., 28., 20.], [77., 26., 47., 26., 15.],
+            [89., 18., 39., 22., 12.], [105., 19., 20., 13., 13.],
+        ], 0., rock * 2.4);
+        let bob = self.bob;
+        for side in [-1., 1.] {
+            let reach = sinf(phase * TAU + side * 1.27);
+            self.surface([
+                [116., 14., 15., 16., 16.], [126., 13., 28., 18., 9.],
+                [143., 22., 37., 21., 11.], [157., 24., 36., 18., 9.],
+                [181., 23., 31., 13., 6.], [195., 19., 24., 9., 5.],
+                [202., 14., 15., 6., 6.],
+            ].into_iter(), side, |v, u, z| {
+                let t = (v - 116.) / 86.;
+                vec3(8. + t * (26. + reach * 3.), u * 0.41 + side * t * reach * 2.,
+                     z + bob + t * (2.5 + reach * 3.))
+            });
+        }
+    }
+
     fn surface(
         &mut self,
         rows: impl Iterator<Item = [f32; 5]>,
@@ -294,6 +445,9 @@ pub(super) fn model(species: Species, phase: f32, bob: f32) -> Armor {
         RootGrub => (108., 0.465, 0.48),
         RedScorpion => (109., 0.37, 0.36),
         BroodSpider => (107., 0.37, 0.39),
+        RhinoBeetle => (103., 0.39, 0.38),
+        Bombardier => (107., 0.36, 0.42),
+        CrownTarantula => (95., 0.42, 0.44),
     };
     let mut armor = Armor {
         faces: Vec::new(),
@@ -306,6 +460,9 @@ pub(super) fn model(species: Species, phase: f32, bob: f32) -> Armor {
         RootGrub => armor.undermaw(phase),
         RedScorpion => armor.hooktail(phase),
         BroodSpider => armor.hatchmother(sway),
+        RhinoBeetle => armor.iron_bastion(phase),
+        Bombardier => armor.mortarback(phase),
+        CrownTarantula => armor.crown_tarantula(phase),
         WoodAnt => {
             armor.spine(&[
                 [33., 0., 16., 16.], [41., 17., 25., 11.], [59., 26., 28., 12.],

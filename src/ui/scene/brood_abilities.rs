@@ -1,11 +1,56 @@
 use bevy::prelude::*;
 
 use super::{Art, Painter, rect, smoothstep};
-use crate::combat::{Enemy, Fx, FxKind};
+use crate::{
+    combat::{BloomStage, Enemy, Fx, FxKind},
+    hive::Culture,
+};
 
 pub(super) mod web;
 
 const ABILITY_EFFECTS: u8 = 85;
+const CULTURE_SPORES: u8 = 90;
+
+pub(super) fn spores(
+    painter: &mut Painter,
+    art: &Art,
+    enemy: &Enemy,
+    stage: BloomStage,
+    time: f32,
+) {
+    let (tint, seeds) = match stage {
+        BloomStage::Spores => (Color::srgb(0.52, 0.84, 1.), 1),
+        BloomStage::Hatch(_) => (Color::srgb(1., 0.7, 0.22), 2),
+        BloomStage::Acid => (Color::srgb(0.69, 1., 0.24), 3),
+    };
+    let phase = time * 3. + (enemy.id % 37) as f32;
+    let pos = enemy.pos + Vec2::Y * (6. + phase.sin() * 2.);
+    painter.image(
+        CULTURE_SPORES,
+        enemy.id * 4,
+        &art.glow,
+        Vec2::splat(35. + phase.sin() * 6.),
+        pos,
+        8.44,
+        0.,
+        tint.with_alpha(0.70),
+    );
+    for i in 0..seeds {
+        let offset =
+            Vec2::from_angle(phase * 0.4 + std::f32::consts::TAU * i as f32 / seeds as f32)
+                * if seeds == 1 { 0. } else { 5. };
+        painter.image(
+            CULTURE_SPORES,
+            enemy.id * 4 + i + 1,
+            &art.glow,
+            Vec2::new(9., 14.),
+            pos + offset,
+            8.45,
+            offset.x * 0.09,
+            tint,
+        );
+    }
+}
 
 pub(super) fn bastion_shell(
     painter: &mut Painter,
@@ -74,9 +119,51 @@ pub(super) fn draw(painter: &mut Painter, art: &Art, fx: &Fx, t: f32) {
         FxKind::NeedleSuppression => needle_impact(painter, art, fx, t),
         FxKind::EtchingSpit => etching_lob(painter, art, fx, t),
         FxKind::Corrosion => corrosion(painter, art, fx, t),
+        FxKind::SporeCloud | FxKind::CulturePulse(_) => culture(painter, art, fx, t),
         FxKind::ScaleCloud => scale_cloud(painter, art, fx, t),
         FxKind::TunnelPassage { entry } => tunnel(painter, art, fx, entry, t),
         _ => unreachable!("only brood ability effects use this renderer"),
+    }
+}
+
+fn culture(painter: &mut Painter, art: &Art, fx: &Fx, t: f32) {
+    let cloud = matches!(fx.kind, FxKind::SporeCloud);
+    let color = match fx.kind {
+        FxKind::SporeCloud => Color::srgb(0.48, 0.82, 1.),
+        FxKind::CulturePulse(Culture::Pact) => Color::srgb(1., 0.26, 0.16),
+        FxKind::CulturePulse(Culture::Molt) => Color::srgb(0.42, 1., 0.64),
+        _ => Color::srgb(1., 0.75, 0.32),
+    };
+    let fade = smoothstep((1. - t) * if cloud { 6. } else { 1.2 });
+    let radius = fx.size * if cloud { smoothstep(t * 14.) } else { t.sqrt() };
+    painter.image(
+        ABILITY_EFFECTS,
+        fx.id * 16,
+        &art.glow,
+        Vec2::splat(radius * 2.6),
+        fx.pos,
+        3.06,
+        0.,
+        color.with_alpha(fade * 0.39),
+    );
+    for i in 1..=12 {
+        let angle = std::f32::consts::TAU * i as f32 / 12. + t * 1.4;
+        let dir = Vec2::from_angle(angle);
+        let point = fx.pos + dir * radius * (0.95 + 0.05 * (angle * 4. + t * 12.).cos());
+        painter.image(
+            ABILITY_EFFECTS,
+            fx.id * 16 + i,
+            &art.glow,
+            if cloud {
+                Vec2::new(18., 64.)
+            } else {
+                Vec2::new(17., 6.)
+            },
+            point,
+            8.48,
+            angle,
+            color.with_alpha(fade * if cloud { 0.46 } else { 1. }),
+        );
     }
 }
 
@@ -291,6 +378,8 @@ mod tests {
             FxKind::EtchingSpit,
             FxKind::Corrosion,
             FxKind::ScaleCloud,
+            FxKind::SporeCloud,
+            FxKind::CulturePulse(Culture::Molt),
             FxKind::TunnelPassage {
                 entry: Vec2::new(0., 400.),
             },

@@ -11,7 +11,10 @@ use crate::{
     combat::{
         Construction, EnemyMovement, FenceTier, Gun, Kind, Material, TrapKind, WallEquipment,
     },
-    hive::{Evolution, ScavengeRoute, Side, WorkerRole, animation::BroodMotion},
+    hive::{
+        Evolution, ScavengeRoute, Side, WorkerRole,
+        animation::{BroodMotion, ColonySheet},
+    },
     outposts::{expeditions::Route, fort::Site, research::Research},
     utils::paths::image_path,
 };
@@ -37,8 +40,8 @@ pub(super) const LOADING_COVERS: [[&str; 6]; Side::ALL.len()] = [
 
 pub(crate) const BROOD_PORTRAIT_COLUMNS: usize = 4;
 
-// Ground brood in colony-brood-walk atlas order.
-pub(crate) const COLONY_BROOD_KINDS: [Kind; 11] = [
+// Ground brood in the order rendered by scripts/assets/colony_brood.rs.
+pub(crate) const COLONY_BROOD_KINDS: [Kind; 14] = [
     Kind::WoodAnt,
     Kind::SandSpider,
     Kind::DustMite,
@@ -50,6 +53,9 @@ pub(crate) const COLONY_BROOD_KINDS: [Kind; 11] = [
     Kind::RootGrub,
     Kind::RedScorpion,
     Kind::BroodSpider,
+    Kind::RhinoBeetle,
+    Kind::Bombardier,
+    Kind::CrownTarantula,
 ];
 
 pub(crate) const HIVE_COLONY_ART: [&str; 4] = [
@@ -75,6 +81,7 @@ pub struct Covers {
     pub hive_egg: Handle<Image>,
     pub hive_worker: Handle<Image>,
     pub hive_brood: Handle<Image>,
+    pub hive_heavy: Handle<Image>,
     pub result_art: [Handle<Image>; Side::ALL.len()],
     pub result_wordmarks: [Handle<Image>; Side::ALL.len()],
     pub menu_music: Handle<AudioSource>,
@@ -87,6 +94,14 @@ pub struct Covers {
 impl FromWorld for Covers {
     fn from_world(world: &mut World) -> Self {
         let server = world.resource::<AssetServer>();
+        let brood_sheet = |sheet: ColonySheet| {
+            server
+                .load_builder()
+                .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                })
+                .load(image_path(format!("art/hive/{}", sheet.name)))
+        };
         Self {
             menu: server.load(image_path("art/menu.jpg")),
             menu_wordmark: server.load(image_path("art/menu-wordmark.png")),
@@ -99,12 +114,8 @@ impl FromWorld for Covers {
             hive_queen: server.load(image_path("art/hive/colony-queen.png")),
             hive_egg: server.load(image_path("art/hive/colony-egg.png")),
             hive_worker: server.load(image_path("art/hive/colony-wood-ant-walk.png")),
-            hive_brood: server
-                .load_builder()
-                .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
-                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                })
-                .load(image_path("art/hive/colony-brood-walk.png")),
+            hive_brood: brood_sheet(ColonySheet::REGULAR),
+            hive_heavy: brood_sheet(ColonySheet::HEAVY),
             result_art: ["art/outpost-defeat.jpg", "art/hive-victory.jpg"]
                 .map(|path| server.load(image_path(path))),
             result_wordmarks: ["art/defeat-wordmark.png", "art/victory-wordmark.png"]
@@ -128,6 +139,7 @@ impl Covers {
             &self.hive_egg,
             &self.hive_worker,
             &self.hive_brood,
+            &self.hive_heavy,
         ])
     }
 }
@@ -950,6 +962,7 @@ mod tests {
         let ui = world.resource::<interface::Interface>();
         assert!(ui.hive_queen.is_some());
         assert!(ui.hive_brood.is_some());
+        assert!(ui.hive_heavy.is_some());
         assert!(ui.hive_worker.is_none());
         assert!(ui.loading_progress < 1.);
 

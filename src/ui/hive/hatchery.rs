@@ -182,11 +182,6 @@ fn brood_row(
             None if hive.resources[1] < resin => {
                 PurchaseBlocker::Resources("Not enough Resin".into())
             }
-            None if hive.breeding_remaining() + hive.stored_eggs() >= kind.brood().breeding => {
-                PurchaseBlocker::Resources(
-                    "Assign eggs in the Fermentation chamber for more capacity".into(),
-                )
-            }
             None => PurchaseBlocker::Resources("Not enough breeding capacity today".into()),
         }
     });

@@ -45,20 +45,16 @@ const COLONY: &[Node<Evolution>] = &[
 
 const UTILITY: &[Node<Evolution>] = &[
     (EggStudies, 0, 1),
-    (ResinForaging, 1, 0),
-    (ResinChannels, 2, 0),
-    (ScavengerCastes, 1, 1),
-    (BroodProvisions, 2, 2),
+    (ScavengerCastes, 1, 0),
+    (ResinForaging, 1, 1),
     (EssenceForaging, 1, 2),
-    (FermentationChamber, 2, 1),
-    (EfficientFermentation, 3, 1),
-    (LarderChambers, 2, 3),
-    (QueenAttendants, 0, 3),
-    (RoyalNurses, 1, 3),
+    (FermentationChamber, 2, 2),
+    (ScentTrails, 0, 3),
+    (SafePassage, 1, 3),
+    (GuidedSearch, 2, 3),
     (IncubationBeds, 0, 4),
     (NurseryExpansion, 1, 4),
     (DeepNurseries, 2, 4),
-    (HatcheryTunnels, 3, 4),
 ];
 
 const BRANCHES: [(&str, &[Node<Evolution>]); 2] = [("Colony", COLONY), ("Utility", UTILITY)];
@@ -212,6 +208,28 @@ fn card(
         response.on_hover_text(spec.effect);
     }
     clicked
+}
+
+#[test]
+fn utility_keeps_one_foraging_upgrade_per_resource_and_one_chamber_unlock() {
+    for (row, project) in [ScavengerCastes, ResinForaging, EssenceForaging]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(UTILITY.contains(&(project, 1, row)));
+        assert_eq!(project.spec().prerequisite, Some(EggStudies));
+    }
+    assert!(UTILITY.contains(&(FermentationChamber, 2, 2)));
+    assert_eq!(
+        FermentationChamber.spec().prerequisite,
+        Some(EssenceForaging)
+    );
+    assert!(
+        UTILITY
+            .iter()
+            .all(|(project, _, _)| !project.spec().effect.contains("at dawn"))
+    );
+    assert_eq!(UTILITY.len(), 11);
 }
 
 #[test]

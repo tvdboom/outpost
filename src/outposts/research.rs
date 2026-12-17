@@ -228,7 +228,7 @@ impl Research {
             ),
             Self::FuelRecovery => (
                 "Fuel recovery",
-                "+10 fuel per scout.",
+                "+2 fuel per scout.",
                 4,
                 33,
                 "art/research/fuel-recovery.jpg",
@@ -426,7 +426,7 @@ impl Research {
             ),
             Self::WorkshopMethods => (
                 "Workshop methods",
-                "+3 research points per researcher.",
+                "Each researcher earns 3 research points.",
                 5,
                 39,
                 "art/research/workshop-methods.jpg",

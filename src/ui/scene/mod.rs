@@ -1341,9 +1341,15 @@ pub fn draw_world(
         &battle.enemies,
         window.scale_factor() / ui.map_scale,
     );
+    let fermenting = battle.fermenting();
     for enemy in &battle.enemies {
-        if !visible_to_player(&battle, brood::visible_position(enemy)) {
+        if enemy.ability_state.consumed
+            || !visible_to_player(&battle, brood::visible_position(enemy))
+        {
             continue;
+        }
+        if fermenting && let Some(stage) = battle.bloom_stage(enemy) {
+            brood_abilities::spores(&mut p, &art, enemy, stage, battle.total_time);
         }
         brood::draw(
             &mut p,
@@ -1473,6 +1479,8 @@ pub fn draw_world(
             | FxKind::NeedleSuppression
             | FxKind::EtchingSpit
             | FxKind::Corrosion
+            | FxKind::SporeCloud
+            | FxKind::CulturePulse(_)
             | FxKind::ScaleCloud
             | FxKind::TunnelPassage { .. } => {
                 brood_abilities::draw(&mut p, &art, fx, t);

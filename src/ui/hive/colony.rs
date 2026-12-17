@@ -264,6 +264,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         || ui.hive_worker.is_some()
         || ui.hive_egg.is_some()
         || ui.hive_brood.is_some()
+        || ui.hive_heavy.is_some()
         || (opened > 0. && ui.hive_fermentation.is_some())
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -602,7 +603,7 @@ mod tests {
         hive.dawn();
         hive.dawn();
         assert!(hive.apply(Order::Research(Evolution::EggStudies), false, 0.));
-        assert!(hive.apply(Order::Research(Evolution::ScavengerCastes), false, 0.));
+        assert!(hive.apply(Order::Research(Evolution::EssenceForaging), false, 0.));
         assert!(hive.apply(Order::Research(Evolution::FermentationChamber), false, 0.));
         frame(0.3, vec![], &hive);
         assert_eq!(frame(1.3, vec![], &hive), (true, None));

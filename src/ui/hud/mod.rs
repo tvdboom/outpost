@@ -1762,7 +1762,7 @@ pub(crate) fn currency_amount(
     number.left() - CURRENCY_ICON_WIDTH
 }
 
-fn battle_controls(
+pub(super) fn battle_controls(
     ctx: &egui::Context,
     battle: &mut Battle,
     ui: &mut Interface,
@@ -1774,7 +1774,8 @@ fn battle_controls(
 
     let show_fence =
         battle.fence.built && battle.fence.electric && ui.selected.is_none() && !ui.editing_traps();
-    let defenses = defenses::Installed::new(battle, show_fence);
+    let defenses = (battle.local_side == crate::hive::Side::Outpost)
+        .then(|| defenses::Installed::new(battle, show_fence));
     let toggle_pressed = ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -1791,9 +1792,16 @@ fn battle_controls(
     });
 
     if mobile::compact(ctx.content_rect()) || ui.touch_input {
-        compact_battle_controls(ctx, battle, ui, &defenses, toggle_pressed);
+        compact_battle_controls(ctx, battle, ui, defenses.as_ref(), toggle_pressed);
     } else {
-        battle_panel::draw(ctx, battle, ui, &defenses, toast_bottom, toggle_pressed);
+        battle_panel::draw(
+            ctx,
+            battle,
+            ui,
+            defenses.as_ref(),
+            toast_bottom,
+            toggle_pressed,
+        );
     }
 }
 
@@ -1801,7 +1809,7 @@ fn compact_battle_controls(
     ctx: &egui::Context,
     battle: &mut Battle,
     ui: &mut Interface,
-    defenses: &defenses::Installed,
+    defenses: Option<&defenses::Installed>,
     toggle_pressed: bool,
 ) {
     let inset = mobile::INSET;
@@ -1819,7 +1827,11 @@ fn compact_battle_controls(
             glyph(
                 view.painter(),
                 button.rect.center(),
-                Glyph::FiringRate,
+                if defenses.is_some() {
+                    Glyph::FiringRate
+                } else {
+                    Glyph::Ant
+                },
                 ACCENT,
                 1.,
             );
@@ -1835,9 +1847,10 @@ fn compact_battle_controls(
     let vp = ctx.content_rect();
     let panel_height = (vp.height() - 128.).max(60.);
     let fixed_height = if battle.lan { 110. } else { 186. };
-    let expanded = defenses.expanded_height(ui.touch_input) <= panel_height - fixed_height;
+    let expanded =
+        defenses.is_some_and(|d| d.expanded_height(ui.touch_input) <= panel_height - fixed_height);
     let area = egui::Area::new(Id::new("compact-battle-controls"));
-    let area = if expanded || defenses.is_empty() {
+    let area = if expanded || defenses.is_none_or(defenses::Installed::is_empty) {
         area.anchor(
             Align2::LEFT_BOTTOM,
             [inset, -mobile::TOOLBAR_BOTTOM - inset],
@@ -1858,6 +1871,10 @@ fn compact_battle_controls(
                 egui::ScrollArea::vertical()
                     .max_height(panel_height)
                     .show(view, |view| {
+                        if defenses.is_none() {
+                            view.label(RichText::new("Hive orders").color(ACCENT).size(18.));
+                            crate::ui::hive::night_orders(view, battle, true);
+                        }
                         if !battle.lan {
                             view.horizontal(|view| {
                                 if action(view, "−", true, false, 44., mobile::TAP_HEIGHT, 16.) {
@@ -1883,11 +1900,13 @@ fn compact_battle_controls(
                                     .color(MUTED),
                             );
                         }
-                        if !defenses.is_empty() {
-                            defenses.draw(view, battle, expanded, ui.touch_input, None);
-                            view.separator();
+                        if let Some(defenses) = defenses {
+                            if !defenses.is_empty() {
+                                defenses.draw(view, battle, expanded, ui.touch_input, None);
+                                view.separator();
+                            }
+                            resupply(view, battle, ui);
                         }
-                        resupply(view, battle, ui);
                     });
             });
         });

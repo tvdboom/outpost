@@ -56,20 +56,6 @@ pub(super) fn draw(
     let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
     if fermentation_visible {
         fermentation::surface(painter, map, time, opened);
-        if let Some(egg) = ui.hive_egg {
-            // The two shallow shelves above the main pool each hold one clutch.
-            const SHELVES: [(Pos2, f32); Hive::EGG_LIMIT as usize] = [
-                (pos2(528., 606.), -0.3),
-                (pos2(544., 604.), 0.1),
-                (pos2(560., 602.), 0.38),
-                (pos2(494., 624.), -0.38),
-                (pos2(510., 624.), 0.22),
-                (pos2(526., 621.), 0.42),
-            ];
-            for (point, tilt) in SHELVES.into_iter().take(hive.stored_eggs() as usize) {
-                work::bed_egg(painter, map, egg, point, tilt, opened);
-            }
-        }
     }
     if ui.hive_worker.is_some() {
         work::biomass_patch(painter, map, stage, opacity);
@@ -113,9 +99,16 @@ pub(super) fn draw(
             }
         }
     }
-    if ui.hive_brood.is_some() {
+    if ui.hive_brood.is_some() || ui.hive_heavy.is_some() {
         for (slot, brood) in traffic::brood(stage, hive, time).into_iter().enumerate() {
-            residents.push((ResidentId::Brood(slot), Resident::Brood(brood)));
+            let texture = if brood.heavy() {
+                ui.hive_heavy
+            } else {
+                ui.hive_brood
+            };
+            if let Some(texture) = texture {
+                residents.push((ResidentId::Brood(slot), Resident::Brood(brood, texture)));
+            }
         }
     }
     spacing::arrange(
@@ -144,11 +137,7 @@ pub(super) fn draw(
                         draw_worker(painter, map, texture, ui.hive_egg, worker, opacity);
                     }
                 }
-                Resident::Brood(brood) => {
-                    if let Some(texture) = ui.hive_brood {
-                        brood.draw(painter, map, texture, opacity);
-                    }
-                }
+                Resident::Brood(brood, texture) => brood.draw(painter, map, *texture, opacity),
             }
         }
     };
@@ -213,14 +202,14 @@ enum ResidentId {
 
 enum Resident {
     Worker(Worker),
-    Brood(traffic::Brood),
+    Brood(traffic::Brood, SizedTexture),
 }
 
 impl Resident {
     fn depth(&self) -> f32 {
         match self {
             Self::Worker(worker) => worker.ground.y,
-            Self::Brood(brood) => brood.ground().y,
+            Self::Brood(brood, _) => brood.ground().y,
         }
     }
 }
@@ -437,19 +426,24 @@ mod tests {
     use super::*;
     use crate::{
         combat::Kind,
-        hive::{Evolution, Order, WorkerRole},
-        ui::hive::Chamber,
+        hive::{
+            Evolution, Order, WorkerRole,
+            animation::{COLONY_BROOD_FACINGS, ColonySheet},
+        },
+        ui::{assets::COLONY_BROOD_KINDS, hive::Chamber},
     };
 
     #[test]
     fn colony_traffic_keeps_visible_bodies_apart_and_off_the_eggs_at_each_stage() {
         let residents = [
             SizedTexture::new(egui::TextureId::User(1), [2304., 768.]),
-            brood_texture(egui::TextureId::User(2)),
+            brood_texture(egui::TextureId::User(2), ColonySheet::REGULAR),
+            brood_texture(egui::TextureId::User(3), ColonySheet::HEAVY),
         ];
         let mut ui = Interface::default();
         ui.hive_worker = Some(residents[0]);
         ui.hive_brood = Some(residents[1]);
+        ui.hive_heavy = Some(residents[2]);
         ui.hive_queen = Some(SizedTexture::new(egui::TextureId::User(4), [900., 450.]));
         ui.hive_egg = Some(SizedTexture::new(egui::TextureId::User(5), [96., 114.]));
         ui.hive_fermentation = Some(egui::TextureId::User(6));
@@ -476,7 +470,7 @@ mod tests {
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             for stage in Stage::ALL {
                 let map = Map::new(vp, stage as usize as f32);
-                let mut seen = [false; 2];
+                let mut seen = residents.map(|_| false);
                 for step in 0..240 {
                     let time = step as f32 / 30.;
                     let mut output = ctx.run_ui(Default::default(), |view| {
@@ -741,50 +735,31 @@ mod tests {
         assert!(!draws_egg(LAND_AT));
     }
 
-    fn brood_texture(id: egui::TextureId) -> SizedTexture {
-        use crate::{
-            hive::animation::{
-                COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_ROWS_PER_KIND,
-                COLONY_BROOD_VIEWS_PER_ROW, COLONY_BROOD_WIDTH,
-            },
-            ui::assets::COLONY_BROOD_KINDS,
+    fn brood_texture(id: egui::TextureId, sheet: ColonySheet) -> SizedTexture {
+        let count = if sheet.first == 0 {
+            ColonySheet::HEAVY.first
+        } else {
+            COLONY_BROOD_KINDS.len() - sheet.first
         };
-        SizedTexture::new(
-            id,
-            [
-                (COLONY_BROOD_WIDTH * COLONY_BROOD_FRAMES * COLONY_BROOD_VIEWS_PER_ROW) as f32,
-                (COLONY_BROOD_HEIGHT * COLONY_BROOD_ROWS_PER_KIND * COLONY_BROOD_KINDS.len() as u32)
-                    as f32,
-            ],
-        )
+        let (width, height) = sheet.dimensions(count);
+        SizedTexture::new(id, [width as f32, height as f32])
     }
 
-    #[test]
-    fn starting_colony_animates_owned_brood_at_species_scale() {
-        use crate::{
-            hive::animation::{
-                COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_ROWS_PER_KIND,
-                COLONY_BROOD_VIEWS_PER_ROW, COLONY_BROOD_WIDTH,
-            },
-            ui::assets::COLONY_BROOD_KINDS,
-        };
-
+    fn animated_sizes<const N: usize>(sheet: ColonySheet, kinds: [Kind; N]) -> [f32; N] {
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(Pos2::ZERO, ART_SIZE);
         let map = Map::new(vp, Stage::Starter as usize as f32);
         let mut hive = Hive::default();
-        let cell = vec2(COLONY_BROOD_WIDTH as f32, COLONY_BROOD_HEIGHT as f32);
-        let texture = brood_texture(egui::TextureId::User(11));
+        let cell = vec2(sheet.width as f32, sheet.height as f32);
+        let texture = brood_texture(egui::TextureId::User(11), sheet);
         let mut ui = Interface::default();
-        ui.hive_brood = Some(texture);
-        let kinds = [
-            Kind::SandSpider,
-            Kind::DustMite,
-            Kind::RootGrub,
-            Kind::RedScorpion,
-            Kind::BroodSpider,
-        ];
+        if sheet.first == 0 {
+            ui.hive_brood = Some(texture);
+        } else {
+            ui.hive_heavy = Some(texture);
+        }
         hive.apply_cheat(true);
+        hive.nests = 7;
         for kind in kinds {
             assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
         }
@@ -793,9 +768,9 @@ mod tests {
         let mut facings = frames.clone();
         let mut largest = kinds.map(|_| 0_f32);
         let mut seen_together = false;
-        for step in 0..100 {
+        for step in 0..400 {
             let mut output = ctx.run_ui(Default::default(), |view| {
-                draw(view.painter(), &map, &ui, &hive, step as f32 * 0.2, 0.);
+                draw(view.painter(), &map, &ui, &hive, step as f32 * 0.05, 0.);
             });
             output.textures_delta.clear();
             let mut visible = kinds.map(|_| false);
@@ -804,17 +779,16 @@ mod tests {
                     && mesh.texture_id == texture.id
                 {
                     let frame = mesh.vertices[0].uv.to_vec2() * texture.size / cell;
-                    let row = frame.y as u32 / COLONY_BROOD_ROWS_PER_KIND;
+                    assert!(mesh.vertices.iter().all(|v| UV.contains(v.uv)));
+                    let index = frame.y as u32 * sheet.columns + frame.x as u32;
+                    let row = sheet.first + (index / sheet.frames / COLONY_BROOD_FACINGS) as usize;
                     let kind = kinds
                         .iter()
-                        .position(|kind| *kind == COLONY_BROOD_KINDS[row as usize])
+                        .position(|kind| *kind == COLONY_BROOD_KINDS[row])
                         .expect("only owned brood should be visible");
                     visible[kind] = mesh.vertices[0].color.a() == 255;
-                    frames[kind].insert(frame.x as u32 % COLONY_BROOD_FRAMES);
-                    facings[kind].insert(
-                        (frame.y as u32 % COLONY_BROOD_ROWS_PER_KIND) * COLONY_BROOD_VIEWS_PER_ROW
-                            + frame.x as u32 / COLONY_BROOD_FRAMES,
-                    );
+                    frames[kind].insert(index % sheet.frames);
+                    facings[kind].insert(index / sheet.frames % COLONY_BROOD_FACINGS);
                     let bounds = mesh.calc_bounds();
                     largest[kind] = largest[kind].max(bounds.width());
                 }
@@ -822,10 +796,34 @@ mod tests {
             seen_together |= visible.into_iter().all(|shown| shown);
         }
         assert!(seen_together);
-        assert!(frames.iter().all(|frames| frames.len() > 1));
+        assert!(
+            frames
+                .iter()
+                .all(|frames| frames.len() == sheet.frames as usize)
+        );
         assert!(facings.iter().all(|facings| facings.len() > 1));
-        let [widow, gnawer, undermaw, hooktail, hatchmother] = largest;
+        largest
+    }
+
+    #[test]
+    fn starting_colony_animates_owned_brood_at_species_scale() {
+        let [widow, gnawer, undermaw, hooktail, hatchmother] = animated_sizes(
+            ColonySheet::REGULAR,
+            [
+                Kind::SandSpider,
+                Kind::DustMite,
+                Kind::RootGrub,
+                Kind::RedScorpion,
+                Kind::BroodSpider,
+            ],
+        );
+        let [bastion, mortarback, crown] = animated_sizes(
+            ColonySheet::HEAVY,
+            [Kind::RhinoBeetle, Kind::Bombardier, Kind::CrownTarantula],
+        );
         assert!(gnawer < widow * 0.5);
         assert!(hooktail.min(hatchmother) > undermaw * 1.3);
+        assert!(bastion.min(mortarback) > hatchmother * 1.2);
+        assert!(crown > bastion.max(mortarback) * 1.3);
     }
 }

@@ -1302,6 +1302,42 @@ fn production_upgrades_scale_with_each_assigned_worker() {
 }
 
 #[test]
+fn hive_and_outpost_production_upgrades_give_the_same_per_worker_gains() {
+    use crate::hive::{Evolution::*, Hive, Order, WorkerRole};
+
+    let mut battle = Battle::new(false);
+    battle.research_points = 100;
+    battle.scrap = 1_000;
+    let mut hive = Hive::default();
+    hive.apply_cheat(false);
+    let before = battle.production();
+    let initial = hive.income();
+    for (research, evolution) in [
+        (Research::WorkshopMethods, EggStudies),
+        (Research::AmmunitionWorks, ScavengerCastes),
+        (Research::FuelRecovery, ResinForaging),
+        (Research::SalvageSorting, EssenceForaging),
+    ] {
+        battle.complete_research(research);
+        assert!(hive.apply(Order::Research(evolution), false, 0.));
+    }
+    let after = battle.production();
+    assert_eq!(
+        hive.evolution_income() / hive.assigned(WorkerRole::Evolution),
+        after.research / battle.assigned(Job::Research)
+    );
+    for (index, job) in [Job::Armory, Job::Expeditions, Job::Engineering]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            (hive.income()[index] - initial[index]) / hive.assigned(WorkerRole::FORAGERS[index]),
+            (after.supplies[index] - before.supplies[index]) / battle.assigned(job)
+        );
+    }
+}
+
+#[test]
 fn recruitment_continues_above_the_old_camp_capacity() {
     use Research::*;
 
@@ -5738,7 +5774,10 @@ fn scavengers_leave_the_queen_and_resolve_once_at_dawn_after_loading() {
     };
 
     let mut battle = Battle::siege(Side::Hive);
-    let send = PlayerOrder::Hive(Order::Scavenge(ScavengeRoute::RootHollows));
+    let send = PlayerOrder::Hive(Order::Scavenge(
+        ScavengeRoute::RootHollows,
+        Default::default(),
+    ));
     assert!(!battle.issue(send));
     assert!(battle.issue(PlayerOrder::Hive(Order::Assign {
         chamber: WorkerRole::Essence as usize,
@@ -6604,23 +6643,19 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
     }
 
     let hive = battle.hive.as_ref().unwrap();
-    assert_eq!(hive.income(), [48, 16, 3]);
+    assert_eq!(hive.income(), [48, 16, 4]);
     assert_eq!(hive.breeding_capacity(), 17);
     assert_eq!(hive.assigned(WorkerRole::Queen), 4);
-    let before = hive.resources;
-    assert!(battle.issue(PlayerOrder::Hive(Order::Ferment)));
-    assert!(!battle.issue(PlayerOrder::Hive(Order::Ferment)));
-    assert_eq!(
-        battle.hive.as_ref().unwrap().resources,
-        [before[0] + 24, before[1] - 8, before[2]]
-    );
+    let unlock = PlayerOrder::Hive(Order::UnlockCulture(crate::hive::Culture::Acid));
+    assert!(battle.issue(unlock));
 
     let saved = crate::platform::save::encode_binary("Evolved Hive", &battle).unwrap();
     let mut battle = crate::platform::save::load_bytes(&saved).unwrap();
     let hive = battle.hive.as_ref().unwrap();
     assert!(hive.researched(Evolution::ChitinBrood));
     assert_eq!(hive.assigned(WorkerRole::Queen), 4);
-    assert!(!battle.issue(PlayerOrder::Hive(Order::Ferment)));
+    assert!(hive.cultures.knows(crate::hive::Culture::Acid));
+    assert!(!battle.issue(unlock));
     battle.start_night();
     assert!(!battle.issue(research(Evolution::SiegeBrood)));
     battle.tick(0.8);
@@ -6635,9 +6670,9 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
     let essence = hive.essence();
     let points = hive.evolution_points();
     hive.dawn();
-    assert_eq!(hive.essence(), essence + 3);
+    assert_eq!(hive.essence(), essence + 4);
     assert_eq!(hive.evolution_points(), points + 3);
-    assert!(hive.can_ferment());
+    assert_eq!(hive.breeding_remaining(), 17);
 }
 
 #[test]

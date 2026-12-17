@@ -14,7 +14,7 @@ use crate::combat::{
     WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 35;
+const VERSION: u32 = 38;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -284,6 +284,11 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
         && let Some(hive) = &mut snapshot.battle.hive
     {
         hive.restore_assault_history();
+    }
+    if snapshot.version < 36
+        && let Some(hive) = &mut snapshot.battle.hive
+    {
+        hive.refund_retired_utility();
     }
     if snapshot.version < 17
         || (snapshot.version < 21
@@ -880,8 +885,46 @@ mod tests {
                 hive.unlock_requirement(Kind::DiveDragonfly),
                 Some(Evolution::SkyBrood)
             );
-            assert_eq!(hive.income(), [48, 16, 3]);
+            assert_eq!(hive.income(), [48, 16, 4]);
             assert!(!hive.researched(Evolution::EggStudies));
+        }
+    }
+
+    #[test]
+    fn retired_hive_utility_refunds_once_without_unlocking_new_projects() {
+        use crate::hive::{Evolution::*, Order, Side};
+
+        let battle = Battle::siege(Side::Hive);
+        let mut legacy = encode("Old Utility tree", &battle).unwrap().replacen(
+            &format!("version:{VERSION}"),
+            "version:35",
+            1,
+        );
+        let start = legacy.find("evolution:").unwrap() + "evolution:".len();
+        let end = legacy[start..].find(')').unwrap() + start + 1;
+        let mut flags = [false; 57];
+        for slot in [9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 56] {
+            flags[slot] = true;
+        }
+        let flags = flags.map(|flag| flag.to_string()).join(",");
+        legacy.replace_range(start..end, &format!("({flags})"));
+        let restored = load_bytes(legacy.as_bytes()).unwrap();
+        let binary = encode_binary("Migrated Hive", &restored).unwrap();
+        for mut battle in [restored, load_bytes(&binary).unwrap()] {
+            let hive = battle.hive.as_mut().unwrap();
+            assert_eq!((hive.essence(), hive.evolution_points()), (80, 73));
+            assert_eq!(hive.income(), [48, 12, 2]);
+            assert_eq!(hive.worker_growth(), 1);
+            assert_eq!(hive.breeding_capacity(), 21);
+            assert!(hive.researched(FlintwingBrood));
+            assert!(hive.researched(FermentationChamber));
+            assert!(!hive.researched(ScentTrails));
+            assert!(!hive.researched(SafePassage));
+            assert!(!hive.researched(GuidedSearch));
+            let old: crate::hive::Evolution = ron::from_str("HatcheryTunnels").unwrap();
+            assert!(!hive.apply(Order::Research(old), false, 0.));
+            hive.begin_night();
+            assert_eq!(hive.charges, 2);
         }
     }
 
@@ -1031,35 +1074,24 @@ mod tests {
     }
 
     #[test]
-    fn preserved_eggs_and_hatchery_assignments_survive_both_save_formats() {
-        use crate::hive::{Evolution, Order, Side};
-
-        let mut battle = Battle::siege(Side::Hive);
-        let hive = battle.hive.as_mut().unwrap();
-        hive.apply_cheat(false);
-        for project in [
-            Evolution::EggStudies,
-            Evolution::ScavengerCastes,
-            Evolution::FermentationChamber,
-        ] {
-            assert!(hive.apply(Order::Research(project), false, 0.));
-        }
-        hive.begin_night();
-        hive.dawn();
-        assert!(hive.apply(Order::HatchWorker, false, 0.));
-        assert!(hive.apply(Order::SetHatcheryEggs(2), false, 0.));
-        for bytes in [
-            encode_binary("Fermentation", &battle).unwrap(),
-            encode("Fermentation", &battle).unwrap().into_bytes(),
-        ] {
-            let mut restored = load_bytes(&bytes).unwrap();
-            let hive = restored.hive.as_mut().unwrap();
-            assert_eq!(hive.stored_eggs(), 1);
-            assert_eq!(hive.breeding_remaining(), 12);
-            assert!(!hive.apply(Order::HatchWorker, false, 0.));
-            assert!(hive.apply(Order::SetHatcheryEggs(0), false, 0.));
-            assert!(hive.apply(Order::HatchWorker, false, 0.));
-            assert_eq!(hive.stored_eggs(), 0);
+    fn old_egg_stock_adds_capacity_once_including_already_assigned_eggs() {
+        let battle = Battle::siege(crate::hive::Side::Hive);
+        let legacy = encode("Old chamber", &battle)
+            .unwrap()
+            .replacen(&format!("version:{VERSION}"), "version:37", 1)
+            .replacen(
+                "legacy_breeding_bonus:0",
+                "fermented_today:true,preserved_eggs:5,hatchery_eggs:2",
+                1,
+            );
+        let restored = load_bytes(legacy.as_bytes()).unwrap();
+        let binary = encode_binary("Migrated Hive", &restored).unwrap();
+        for mut battle in [restored, load_bytes(&binary).unwrap()] {
+            let hive = battle.hive.as_mut().unwrap();
+            assert_eq!(hive.breeding_remaining(), 15);
+            hive.begin_night();
+            hive.dawn();
+            assert_eq!(hive.breeding_remaining(), 10);
         }
     }
 
@@ -1081,20 +1113,19 @@ mod tests {
         assert!(hive.apply(Order::Research(Evolution::WingedBrood), false, 0.));
         let full_price = hive.hatch_price(hatch.kind);
         assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
-        for project in [
-            Evolution::EggStudies,
-            Evolution::ScavengerCastes,
-            Evolution::FermentationChamber,
-            Evolution::EfficientFermentation,
-            Evolution::LarderChambers,
-            Evolution::BroodProvisions,
-        ] {
-            assert!(hive.apply(Order::Research(project), false, 0.));
-        }
-        let discounted = hive.hatch_price(hatch.kind);
-        assert_eq!(discounted[0], full_price[0] - 1);
         assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+        // Simulate the second purchase made at the old Brood Provisions price.
+        let discounted = [full_price[0] - 1, full_price[1]];
+        hive.resources[0] += 1;
         let after_purchase = hive.resources;
+        let mut legacy = ron::to_string(&battle).unwrap();
+        let paid = format!("paid:{}", ron::to_string(&full_price).unwrap());
+        let index = legacy.rfind(&paid).unwrap();
+        legacy.replace_range(
+            index..index + paid.len(),
+            &format!("paid:{}", ron::to_string(&discounted).unwrap()),
+        );
+        let battle = ron::from_str(&legacy).unwrap();
 
         for bytes in [
             encode_binary("Hatchery", &battle).unwrap(),

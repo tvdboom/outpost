@@ -207,27 +207,21 @@ jobs:
           pattern: outpost-*
           path: deploy
           merge-multiple: true
-      - name: Deploy HTML5 channel
-        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+      - name: Install Butler
         env:
-          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
-          CHANNEL: html
-          PACKAGE: deploy/outpost-html.zip
-      - name: Deploy Windows channel
-        uses: yeslayla/butler-publish-itchio-action@v1.2.0
+          BUTLER_VERSION: "15.32.0"
+          BUTLER_SHA256: 2335971394ef6596f95ded0833e85ee28755e13761716ef4c91d6b11f69162f5
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o butler.zip \
+            "https://broth.itch.zone/butler/linux-amd64/$BUTLER_VERSION/archive/default"
+          echo "$BUTLER_SHA256  butler.zip" | sha256sum --check
+          unzip -q butler.zip -d butler
+          chmod +x butler/butler
+          butler/butler version
+      - name: Deploy itch.io channels
         env:
-          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
-          CHANNEL: windows
-          PACKAGE: deploy/outpost-windows.zip
-      - name: Deploy Linux channel
-        uses: yeslayla/butler-publish-itchio-action@v1.2.0
-        env:
-          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
-          CHANNEL: linux
-          PACKAGE: deploy/outpost-linux.zip
-      - name: Deploy macOS channel
-        uses: yeslayla/butler-publish-itchio-action@v1.2.0
-        env:
-          BUTLER_CREDENTIALS: ${{ secrets.BUTLER_CREDENTIALS }}
-          CHANNEL: mac
-          PACKAGE: deploy/outpost-mac.zip
+          BUTLER_API_KEY: ${{ secrets.BUTLER_CREDENTIALS }}
+        run: |
+          for channel in html windows linux mac; do
+            butler/butler push "deploy/outpost-$channel.zip" "$ITCH_USER/$ITCH_GAME:$channel"
+          done

@@ -29,7 +29,7 @@ const PHASE_LABELS: [&str; 3] = ["Opening", "Main", "Reserve"];
 pub(super) fn draw(view: &mut egui::Ui, battle: &Battle, ui: &Interface) -> Option<Order> {
     let hive = battle.hive.as_ref().unwrap();
     let selection = view.make_persistent_id("assault-phase");
-    let (tab, reset) = toolbar(view, hive);
+    let (tab, toolbar_order) = toolbar(view, hive);
     let height = view.available_height().max(0.);
     view.style_mut().interaction.selectable_labels = false;
     let order = if tab == 0 && view.available_width() >= DEPLOYMENT_SPLIT_WIDTH {
@@ -50,78 +50,118 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &Battle, ui: &Interface) -> Opti
         scrollbar_cursor(view, body);
         order
     };
-    if reset {
-        Some(Order::ResetAssault)
-    } else {
-        order
-    }
+    toolbar_order.or(order)
 }
 
-fn toolbar(view: &mut egui::Ui, hive: &Hive) -> (usize, bool) {
+fn toolbar(view: &mut egui::Ui, hive: &Hive) -> (usize, Option<Order>) {
     let id = view.make_persistent_id("assault-tab");
-    let mut tab = view.data(|data| data.get_temp::<usize>(id)).unwrap_or(0);
+    let previous = view.data(|data| data.get_temp::<usize>(id)).unwrap_or(0);
     let height = control_height(view);
     let width = view.available_width();
-    let compact = width < 550.;
-    let (tab_width, tabs) = if width < 345. {
-        (62., ["Deploy", "Orders"])
+    let compact = width < DEPLOYMENT_SPLIT_WIDTH;
+    let (tab_width, tabs) = if width < 400. {
+        (if width < 300. { 52. } else { 62. }, ["Deploy", "Orders"])
     } else if compact {
         (88., ["Deployment", "Orders"])
     } else {
         (164., ["Deployment", "Formations & Tactics"])
     };
-    let (reset_padding, reset_gap) = if width < 300. {
-        (3., 6.)
-    } else if compact {
+    let (row, _) = view.allocate_exact_size(vec2(width, height + 3.), Sense::hover());
+    let tab = inspector_tab_strip(view, id, row, &tabs, tab_width, ACCENT, previous);
+    view.data_mut(|data| data.insert_temp(id, tab));
+
+    let mut controls = row;
+    controls.min.x += 2. * tab_width + TAB_GAP + if compact { 4. } else { 8. };
+    // Include the 3 pt gap and the lower half of the 6 pt heading separator.
+    controls.min.y -= 6.;
+    let view = &mut view.new_child(
+        egui::UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    if tab != 0 {
+        balance(
+            view,
+            Glyph::Essence,
+            hive.essence(),
+            "Essence available for discoveries",
+            compact,
+        );
+        return (tab, None);
+    }
+
+    let icons_only = width < 340.;
+    let order = plan_buttons(view, hive, width, height, icons_only);
+    let army = hive.army_capacity();
+    let totals = |view: &mut egui::Ui| {
+        balance(
+            view,
+            Glyph::BreedingCapacity,
+            army.total,
+            "Total breeding capacity across all waves",
+            compact,
+        );
+        balance(
+            view,
+            Glyph::Ant,
+            army.brood,
+            "Total individual units across all waves",
+            compact,
+        );
+    };
+    if icons_only {
+        // Stack the totals so large armies still leave room for both touch targets.
+        view.spacing_mut().item_spacing.y = 4.;
+        view.allocate_ui_with_layout(
+            vec2(view.available_width(), 36.),
+            Layout::bottom_up(Align::Max),
+            totals,
+        );
+    } else {
+        view.spacing_mut().item_spacing.x = if compact { 4. } else { 12. };
+        totals(view);
+    }
+    (tab, order)
+}
+
+fn plan_buttons(
+    view: &mut egui::Ui,
+    hive: &Hive,
+    width: f32,
+    height: f32,
+    icons_only: bool,
+) -> Option<Order> {
+    let (padding, gap) = if icons_only {
+        (10., 6.)
+    } else if width < DEPLOYMENT_SPLIT_WIDTH {
         (6., 8.)
     } else {
         (10., 12.)
     };
-    let reset = view
-        .allocate_ui_with_layout(vec2(width, height + 3.), Layout::left_to_right(Align::Center), |view| {
-            view.spacing_mut().item_spacing.x = if compact { 4. } else { 8. };
-            let (mut row, _) = view.allocate_exact_size(vec2(2. * tab_width + TAB_GAP, height + 3.), Sense::hover());
-            row.max.x = row.min.x + width;
-            tab = inspector_tab_strip(view, id, row, &tabs, tab_width, ACCENT, tab);
-            // Include the 3 pt gap and the lower half of the 6 pt heading separator.
-            let mut controls = view.available_rect_before_wrap();
-            controls.min.y -= 6.;
-            let layout = egui::UiBuilder::new()
-                .max_rect(controls)
-                .layout(Layout::right_to_left(Align::Center));
-            view.scope_builder(layout, |view| {
-                view.spacing_mut().item_spacing.x = reset_gap;
-                view.spacing_mut().button_padding.x = reset_padding;
-                let reset = tab == 0
-                    && icon_button(view, Glyph::Reset, if width < 300. { "" } else { "Reset" }, hive.assault_edited(), vec2(0., height))
-                        .on_hover_text("Restore default assignments, directions and orders. Keep all discoveries.")
-                        .clicked();
-                if tab == 0 {
-                    let army = hive.army_capacity();
-                    view.spacing_mut().item_spacing.x = if compact { 4. } else { 12. };
-                    balance(
-                        view,
-                        Glyph::BreedingCapacity,
-                        army.total,
-                        "Total breeding capacity across all waves",
-                        compact,
-                    );
-                    balance(
-                        view,
-                        Glyph::Ant,
-                        army.brood,
-                        "Total individual units across all waves",
-                        compact,
-                    );
-                } else {
-                    balance(view, Glyph::Essence, hive.essence(), "Essence available for discoveries", compact);
-                }
-                reset
-            }).inner
-        })
-        .inner;
-    view.data_mut(|data| data.insert_temp(id, tab));
-    (tab, reset)
+    view.spacing_mut().item_spacing.x = gap;
+    view.spacing_mut().button_padding.x = padding;
+    let size = vec2(0., height);
+    let reset = icon_button(
+        view,
+        Glyph::Reset,
+        if icons_only { "" } else { "Reset" },
+        hive.assault_edited(),
+        size,
+    )
+    .on_hover_text("Restore default assignments, directions and orders. Keep all discoveries.");
+    let restore = icon_button(
+        view,
+        Glyph::Moon,
+        if width < 470. { "" } else { "Last night" },
+        hive.can_restore_previous_assault(),
+        size,
+    )
+    .on_hover_text("Restore last night’s assignments, directions and orders. Keep today’s brood and discoveries.")
+    .on_disabled_hover_text("Available once you’ve completed a night and changed your plan.");
+    reset
+        .clicked()
+        .then_some(Order::ResetAssault)
+        .or(restore.clicked().then_some(Order::RestorePreviousAssault))
 }
 
 fn balance(view: &mut egui::Ui, icon: Glyph, value: impl ToString, help: &str, compact: bool) {
@@ -153,7 +193,7 @@ fn icon_button(
     let button = view
         .add_enabled_ui(enabled, |view| {
             egui::Button::new((egui::Atom::custom(icon_id, vec2(17., 17.)), label))
-                .gap(6.)
+                .gap(if label.is_empty() { 0. } else { 6. })
                 .min_size(size)
                 .atom_ui(view)
         })

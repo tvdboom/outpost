@@ -145,7 +145,9 @@ pub(crate) fn scroll_horizontal_tree<T>(
     let rows = nodes.iter().map(|&(_, _, row)| row).max().unwrap() + 1;
     let style = egui::style::ScrollStyle::solid();
     let viewport_height = view.available_height();
-    let scrollbar_height = if tree_size(columns, rows, 0.).x > view.available_width() {
+    // Keep card heights aligned with Weapons even when the shorter Utility tree fits.
+    let sizing_columns = columns.max(WEAPONS_COLUMNS);
+    let scrollbar_height = if tree_size(sizing_columns, rows, 0.).x > view.available_width() {
         style.allocated_width()
     } else {
         0.

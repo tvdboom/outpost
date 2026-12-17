@@ -25,6 +25,13 @@ struct Body {
     mobility: f32,
 }
 
+impl Body {
+    fn nest_clearance(&self) -> f32 {
+        // The large shells overhang the footprint used for passing other legs.
+        (self.radius * 1.5 + 10.).max(34.)
+    }
+}
+
 // Steering anticipates passes on the open floor. After narrowing the lanes
 // at a ledge or entrance, resolve any remaining body contact locally.
 fn separate(bodies: &mut [Body]) -> bool {
@@ -66,11 +73,11 @@ pub(super) fn arrange(
     // Keep bodies outside the whole clutch, including the slot about to be
     // filled. The courier reaches in with its mandibles from the near edge.
     let nest = stage.floor().nest;
-    let clear_nest = |center: WorldVec| {
+    let clear_nest = |center: WorldVec, clearance: f32| {
         let delta = to_map(center) - nest.to_vec2();
         let nearest = vec2(delta.x.clamp(-23., 23.), 0.);
         let outward = delta - nearest;
-        if outward.length_sq() >= 34. * 34. {
+        if outward.length_sq() >= clearance * clearance {
             center
         } else {
             let normal = if outward == Vec2::ZERO {
@@ -78,7 +85,7 @@ pub(super) fn arrange(
             } else {
                 outward.normalized()
             };
-            to_world(nest.to_vec2() + nearest + normal * 34.)
+            to_world(nest.to_vec2() + nearest + normal * clearance)
         }
     };
     let mut walkers = Vec::with_capacity(residents.len());
@@ -97,7 +104,7 @@ pub(super) fn arrange(
                     worker.tunnel_distance,
                 )
             }
-            Resident::Brood(brood) => {
+            Resident::Brood(brood, _) => {
                 let (center, radius) = brood.footprint(map);
                 (center, radius, brood.heading(), brood.tunnel_distance())
             }
@@ -109,6 +116,8 @@ pub(super) fn arrange(
         // Other ants yield to the one holding a leaf against the queen's jaws.
         let mobility = match resident {
             Resident::Worker(worker) if let Motion::Feed(reach) = worker.motion => 1. - reach,
+            // Smaller travelers step around the siege brood on narrow ramps.
+            Resident::Brood(brood, _) if brood.heavy() => 0.45,
             _ => 1.,
         };
         bodies.push(Body {
@@ -127,7 +136,7 @@ pub(super) fn arrange(
             traffic.crowd = Crowd::default();
         }
         traffic.crowd.advance(time, &mut walkers, |center, offset| {
-            clear_nest(center + offset) - center
+            clear_nest(center + offset, 34.) - center
         });
     });
     for (walker, body) in walkers.iter().zip(&mut bodies) {
@@ -140,17 +149,24 @@ pub(super) fn arrange(
         offset.y += (offset.y.clamp(-7., 7.) - offset.y) * shelf;
         let opacity = tunnel_appearance(body.tunnel_distance).1;
         body.radius *= opacity;
-        body.center = clear_nest(body.anchor + to_world(offset) * opacity * body.mobility);
+        body.center = clear_nest(
+            body.anchor + to_world(offset) * opacity * body.mobility,
+            body.nest_clearance(),
+        );
     }
-    // At a crowded feeding spot several neighbors may need to give way.
-    // Stop once the remaining adjustments are subpixel.
-    for _ in 0..6 {
-        if !separate(&mut bodies) {
+    // Keep the nest clear on each pass. A large shell pushed back from
+    // the eggs can otherwise settle on top of a passing worker.
+    for _ in 0..10 {
+        let moved = separate(&mut bodies);
+        for body in &mut bodies {
+            body.center = clear_nest(body.center, body.nest_clearance());
+        }
+        if !moved {
             break;
         }
     }
     for (((id, resident), walker), body) in residents.iter_mut().zip(walkers).zip(bodies) {
-        let offset = to_map(clear_nest(body.center) - body.anchor);
+        let offset = to_map(body.center - body.anchor);
         let direction = walker
             .direction()
             .filter(|_| body.tunnel_distance > TUNNEL_SHRINK)
@@ -171,7 +187,7 @@ pub(super) fn arrange(
                     worker.heading = direction;
                 }
             }
-            Resident::Brood(brood) => brood.steer(offset, direction),
+            Resident::Brood(brood, _) => brood.steer(offset, direction),
         }
     }
 }

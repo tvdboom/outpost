@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod brood_abilities;
+mod cultures;
 mod enemy_navigation;
 mod fence;
 mod field_barriers;
@@ -34,6 +35,7 @@ mod searchlight;
 mod wall;
 mod weapons;
 mod workforce;
+pub(crate) use cultures::{BloomStage, CulturePreview};
 pub(crate) use fence::FENCE_PANEL_WIDTH;
 pub use fence::FencePanel;
 use field_barriers::SEGMENTS_PER_SLOT;
@@ -913,6 +915,11 @@ impl Enemy {
             * self.adaptations.damage(self.kind)
             * self.assault_bonus.damage()
             * if self.empowered { 1.25 } else { 1. }
+            * if self.ability_state.pact_left > 0. {
+                1.5
+            } else {
+                1.
+            }
     }
 
     fn damage_after_shield(&self, damage: f32) -> f32 {
@@ -1276,6 +1283,8 @@ pub enum FxKind {
     ShellImpact,
     TunnelPassage { entry: Vec2 },
     NeedleSuppression,
+    SporeCloud,
+    CulturePulse(crate::hive::Culture),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2818,7 +2827,11 @@ impl Battle {
             .hive
             .as_ref()
             .is_none_or(|hive| hive.spawned == hive.wave.len());
-        if (player_hive || self.time >= self.duration) && hive_finished && self.hostiles() == 0 {
+        if (player_hive || self.time >= self.duration)
+            && hive_finished
+            && self.hostiles() == 0
+            && self.last_culture_chance().is_none()
+        {
             self.time = self.duration;
             self.night_history.finish();
             let next_day = self.next_day();
@@ -2852,6 +2865,8 @@ impl Battle {
             self.dawn_corpse_age = Some(0.);
             self.begin_day_patrol();
             self.shots.clear();
+            self.effects
+                .retain(|fx| !matches!(fx.kind, FxKind::SporeCloud | FxKind::CulturePulse(_)));
             self.extinguish_searchlights();
             self.night = next_day;
             self.queued_night_skips = 0;
@@ -2959,6 +2974,7 @@ impl Battle {
                 return;
             };
             let bonus = hive.planned_hatch_bonus(hatch, planned);
+            let echo = std::mem::take(&mut hive.cultures.echo);
             hive.spawned += 1;
             if let Some(next) = hive.assault_schedule.get(hive.spawned) {
                 hive.next_hatch = next.time;
@@ -2968,11 +2984,15 @@ impl Battle {
             let kind = hatch.kind;
             let boss = kind == Kind::CrownTarantula;
             let side = hatch.approach.bearing();
-            let angle = planned.angle + (self.rand() - 0.5) * 0.08;
-            let bearing = side.rotate(Vec2::from_angle(angle));
-            if !kind.burrows() || !self.try_spawn_from_approach(kind, boss, side, bearing, false) {
-                let radius = self.hatch_radius(kind) - planned.depth;
-                self.spawn_from_radius(kind, boss, bearing, radius);
+            for copy in 0..=u8::from(echo) {
+                let angle = planned.angle + (self.rand() - 0.5) * 0.08 + f32::from(copy) * 0.07;
+                let bearing = side.rotate(Vec2::from_angle(angle));
+                if !kind.burrows()
+                    || !self.try_spawn_from_approach(kind, boss, side, bearing, false)
+                {
+                    let radius = self.hatch_radius(kind) - planned.depth;
+                    self.spawn_from_radius(kind, boss, bearing, radius);
+                }
             }
             for enemy in &mut self.enemies[first_enemy..] {
                 enemy.assault_bonus = bonus;
@@ -3532,6 +3552,12 @@ impl Battle {
         let mut effects = Vec::new();
         let mut splits = Vec::new();
         let mut passages = Vec::new();
+        let clouds: Vec<_> = self
+            .effects
+            .iter()
+            .filter(|fx| matches!(fx.kind, FxKind::SporeCloud))
+            .map(|fx| (fx.pos, fx.size))
+            .collect();
         let escorts = self.escorts();
         let mut guarding = vec![false; self.enemies.len()];
         for escort in escorts.iter().flatten() {
@@ -3564,7 +3590,10 @@ impl Battle {
                 enemy.update_shell(guarding[index], dt);
             }
             enemy.haste = rally;
-            enemy.shielded = false;
+            enemy.ability_state.pact_left = (enemy.ability_state.pact_left - dt).max(0.);
+            enemy.shielded = clouds
+                .iter()
+                .any(|&(center, radius)| enemy.pos.distance_squared(center) <= radius * radius);
             enemy.empowered = false;
             for &(id, center, ability, boss, radius) in &auras {
                 if id != enemy.id && enemy.pos.distance_squared(center) <= radius * radius {
@@ -4140,6 +4169,7 @@ impl Battle {
                 enemy.barrier_detour = None;
             }
         }
+        let fermenting = self.fermenting();
         self.enemies.retain(|enemy| {
             let EnemyState::Dead(time) = enemy.state else {
                 return true;
@@ -4152,7 +4182,7 @@ impl Battle {
             } else {
                 enemy.corpse_lifetime()
             };
-            time < lifetime
+            time < lifetime || (fermenting && enemy.remains_age().is_some())
         });
     }
 

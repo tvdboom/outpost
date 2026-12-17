@@ -807,6 +807,11 @@ mod tests {
         app.insert_resource(art);
         let world = app.world_mut();
         world.spawn((Window::default(), PrimaryWindow));
+        world
+            .resource_mut::<Interface>()
+            .menu
+            .audio
+            .set_mode(AudioMode::Effects);
 
         for (side, phase, audible) in [
             (Side::Hive, Phase::Day, false),

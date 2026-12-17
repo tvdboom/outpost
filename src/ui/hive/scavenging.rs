@@ -1,7 +1,10 @@
 use bevy_egui::egui::{self, RichText};
 
 use crate::{
-    hive::{Hive, Order, ScavengeReturn, ScavengeReward, ScavengeRoute, WorkerRole},
+    hive::{
+        Evolution, Hive, Order, ScavengePlan, ScavengeReturn, ScavengeReward, ScavengeRoute,
+        WorkerRole,
+    },
     outposts::expeditions::Route,
     ui::{
         hud::{
@@ -10,6 +13,7 @@ use crate::{
             inspector_balances, inspector_header_row,
         },
         interface::{ACCENT, INK, Interface, MUTED, scrollbar_cursor, window_frame},
+        mobile,
     },
 };
 
@@ -19,7 +23,7 @@ const RESOURCES: [(Glyph, &str); 3] = [
     (Glyph::Essence, "Essence"),
 ];
 
-pub(super) fn draw(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<Order> {
+pub(super) fn draw(view: &mut egui::Ui, hive: &Hive, ui: &mut Interface) -> Option<Order> {
     let panel_height = view.available_height().max(0.);
     let crew = hive.assigned(WorkerRole::Queen);
     let row = inspector_header_row(view);
@@ -31,6 +35,9 @@ pub(super) fn draw(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<O
         16.,
         &[(Glyph::Ant, crew.to_string(), "Workers available")],
     );
+    if hive.researched(Evolution::SafePassage) {
+        plan_controls(view, row, hive, &mut ui.scavenge_plan);
+    }
     if let Some(result) = hive.last_scavenge {
         view.label(RichText::new(format!("Day {} · {}", result.day, result.route.name())).strong());
         view.colored_label(MUTED, result_label(result));
@@ -56,7 +63,66 @@ pub(super) fn draw(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<O
             );
         });
     scrollbar_cursor(view, body);
-    route.map(Order::Scavenge)
+    route.map(|route| Order::Scavenge(route, ui.scavenge_plan))
+}
+
+fn plan_controls(view: &mut egui::Ui, row: egui::Rect, hive: &Hive, plan: &mut ScavengePlan) {
+    let guided = hive.researched(Evolution::GuidedSearch);
+    let narrow = row.width() < 580.;
+    let mut controls = view.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if let Some(trip) = hive.scavenging {
+        *plan = trip.plan;
+    }
+    if plan.target.is_some_and(|project| hive.researched(project)) {
+        plan.target = None;
+    }
+    let active = hive.scavenging.is_some();
+    controls.add_enabled_ui(!active, |view| {
+        view.spacing_mut().interact_size.y = row.height() - 3.;
+        view.checkbox(&mut plan.safe_passage, "Safe passage (+1 night)")
+            .on_hover_text("The crew cannot go missing. Individual workers can still die.");
+    });
+    if !guided {
+        return;
+    }
+    let mut picker = |view: &mut egui::Ui| {
+        let mut projects: Vec<_> = hive.discoverable_evolutions().collect();
+        if projects.is_empty() {
+            return;
+        }
+        projects.sort_by_key(|project| project.spec().name);
+        view.add_enabled_ui(!active, |view| {
+            if mobile::compact(view.ctx().content_rect()) {
+                view.spacing_mut().interact_size.y = mobile::TAP_HEIGHT;
+            }
+            view.label("Search for");
+            egui::ComboBox::from_id_salt("scavenger-target")
+                .width(view.available_width().min(200.))
+                .selected_text(
+                    plan.target
+                        .map_or("Any project", |project| project.spec().name),
+                )
+                .show_ui(view, |view| {
+                    view.selectable_value(&mut plan.target, None, "Any project");
+                    for project in projects {
+                        let spec = project.spec();
+                        view.selectable_value(&mut plan.target, Some(project), spec.name)
+                            .on_hover_text(spec.effect);
+                    }
+                })
+                .response
+                .on_hover_text("Choose what the crew discovers if the search succeeds.");
+        });
+    };
+    if narrow {
+        view.horizontal(picker);
+    } else {
+        picker(&mut controls);
+    }
 }
 
 fn route_card(
@@ -80,9 +146,16 @@ fn route_card(
                 .size(if compact { 18. } else { 21. })
                 .strong(),
         );
-        let (short, long) = profile.days(false).into_inner();
+        let plan = ui.scavenge_plan;
+        let (short, long) = plan
+            .nights(route, hive.researched(Evolution::ScentTrails))
+            .into_inner();
         let timing = active.map_or_else(
-            || format!("{short}–{long} nights"),
+            || match (short, long) {
+                (1, 1) => "1 night".to_owned(),
+                (a, b) if a == b => format!("{a} nights"),
+                _ => format!("{short}–{long} nights"),
+            },
             |trip| return_eta(trip.return_window()),
         );
         view.label(RichText::new(timing).size(14.).color(ACCENT));
@@ -105,7 +178,7 @@ fn route_card(
             }
         });
         view.horizontal_wrapped(|view| {
-            let missing = format!("{:.1}", 100. * profile.missing_chance());
+            let missing = format!("{:.1}", 100. * plan.missing_chance(route));
             let missing = missing.trim_end_matches(".0");
             let casualties = format!("{:.0}", 100. * Route::CASUALTY_CHANCE);
             readout(
@@ -145,7 +218,7 @@ fn route_card(
             Some("Only one scavenging mission can be active at a time.")
         } else if available < crew {
             Some("Release workers from other roles in the Queen’s chamber to send this crew.")
-        } else if !hive.can_scavenge(route) {
+        } else if !hive.can_scavenge(route, plan) {
             Some("You need more Biomass or Resin to send this crew.")
         } else {
             None
@@ -209,4 +282,82 @@ pub(super) fn notices(ctx: &egui::Context, hive: &Hive, day: u32, ui: &Interface
             view.label(result_label(result));
         });
     });
+}
+
+#[test]
+fn scavenging_options_update_risk_timing_and_target_on_desktop_and_phone() {
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    for size in [vec2(1050., 530.), vec2(350., 585.)] {
+        let ctx = egui::Context::default();
+        let mut ui = Interface::default();
+        let mut hive = Hive::default();
+        hive.apply_cheat(false);
+        for project in [
+            Evolution::ScentTrails,
+            Evolution::SafePassage,
+            Evolution::GuidedSearch,
+        ] {
+            assert!(hive.apply(Order::Research(project), false, 0.));
+        }
+        let mut frame = |events| {
+            let mut selected = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |view| selected = draw(view, &hive, &mut ui),
+            );
+            output.textures_delta.clear();
+            (output, selected)
+        };
+        let position = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let bounds = text.visual_bounding_rect();
+                    (text.galley.text() == label && shape.clip_rect.contains_rect(bounds))
+                        .then_some(bounds.center())
+                })
+                .unwrap_or_else(|| panic!("{label} is clipped at {size:?}"))
+        };
+        frame(vec![]);
+        let (output, _) = frame(vec![]);
+        position(&output, "1 night");
+        position(&output, "7.5%");
+        let mut click = |pos| {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            let (_, order) = frame(vec![button(false)]);
+            (frame(vec![]).0, order)
+        };
+        let (output, _) = click(position(&output, "Safe passage (+1 night)"));
+        position(&output, "2 nights");
+        position(&output, "0%");
+        let (output, _) = click(position(&output, "Any project"));
+        let (output, _) = click(position(&output, "Chitin Brood"));
+        position(&output, "Chitin Brood");
+        let (_, order) = click(position(&output, "Send"));
+        assert!(matches!(
+            order,
+            Some(Order::Scavenge(
+                ScavengeRoute::RootHollows,
+                ScavengePlan {
+                    safe_passage: true,
+                    target: Some(Evolution::ChitinBrood)
+                }
+            ))
+        ));
+    }
 }

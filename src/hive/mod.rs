@@ -7,6 +7,7 @@ use crate::combat::Kind;
 
 pub(crate) mod animation;
 mod assault;
+mod cultures;
 mod evolution;
 mod scavenging;
 pub(crate) mod solo;
@@ -17,8 +18,11 @@ pub(crate) use assault::{
     WaveSettings,
 };
 use assault::{AssaultPlan, TacticProgress};
+pub(crate) use cultures::{Culture, Cultures};
 pub(crate) use evolution::{Adaptations, Evolution, EvolutionBlocker, mutation_power};
-pub(crate) use scavenging::{ScavengeDeparture, ScavengeReturn, ScavengeReward, ScavengeRoute};
+pub(crate) use scavenging::{
+    ScavengeDeparture, ScavengePlan, ScavengeReturn, ScavengeReward, ScavengeRoute,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Side {
@@ -565,7 +569,6 @@ pub(crate) enum Order {
     Redirect(Approach),
     Surge,
     Rally,
-    Ferment,
     UndoBroodPurchases,
     BarrierTactic(BarrierTactic),
     ChangeWave(AssaultPhase, WaveSettings),
@@ -576,15 +579,17 @@ pub(crate) enum Order {
         count: usize,
     },
     ResetAssault,
-    Scavenge(ScavengeRoute),
+    Scavenge(ScavengeRoute, ScavengePlan),
     Discover(OrderCategory),
     SetWaveBrood {
         kind: Kind,
         phase: AssaultPhase,
         count: usize,
     },
-    SetHatcheryEggs(u32),
-    HatchWorker,
+    RestorePreviousAssault,
+    UnlockCulture(Culture),
+    PrepareCulture(usize, Culture),
+    ActivateCulture(Culture),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -650,12 +655,10 @@ pub(crate) struct Hive {
     )]
     evolution: [bool; Evolution::SLOTS],
     #[serde(default)]
-    pub(super) fermented_today: bool,
-    // Eggs assigned to the Hatchery are part of this stock until purchases settle at dusk.
-    #[serde(default)]
-    preserved_eggs: u32,
-    #[serde(default)]
-    hatchery_eggs: u32,
+    pub(crate) cultures: Cultures,
+    // Old stock already included assigned eggs. Grant it once, until the next dusk.
+    #[serde(default, alias = "preserved_eggs")]
+    legacy_breeding_bonus: u32,
     #[serde(
         serialize_with = "serialize_brood_array",
         deserialize_with = "deserialize_mutation"
@@ -672,6 +675,8 @@ pub(crate) struct Hive {
     purchases: Vec<BroodPurchase>,
     #[serde(default, skip_serializing_if = "AssaultPlan::is_default")]
     assault: AssaultPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_assault: Option<AssaultPlan>,
     #[serde(default)]
     tactic_progress: TacticProgress,
     #[serde(default, skip_serializing, rename = "previous_assault_directions")]
@@ -842,13 +847,13 @@ impl Default for Hive {
             legacy_tier: 0,
             legacy_unlocks: 0,
             evolution: empty_evolution(),
-            fermented_today: false,
-            preserved_eggs: 0,
-            hatchery_eggs: 0,
+            cultures: Cultures::default(),
+            legacy_breeding_bonus: 0,
             mutation: [1; BROODS.len()],
             army: Default::default(),
             purchases: Vec::new(),
             assault: AssaultPlan::default(),
+            previous_assault: None,
             tactic_progress: TacticProgress::default(),
             legacy_directions: Default::default(),
             memory: AssaultMemory::default(),
@@ -884,6 +889,7 @@ impl Hive {
             }
             self.essence_gathered = self.essence_gathered.saturating_add(RESOURCE_BONUS);
             self.unlock_all_orders();
+            self.cultures.unlock_all();
         }
     }
 
@@ -900,13 +906,11 @@ impl Hive {
     pub(crate) fn worker_production(&self, role: WorkerRole) -> u32 {
         let researched = |project| u32::from(self.researched(project));
         let per_worker = match role {
-            WorkerRole::Biomass => {
-                10 + 6 * researched(ScavengerCastes) + 5 * researched(LarderChambers)
-            }
-            WorkerRole::Resin => 6 + 2 * researched(ResinForaging) + 2 * researched(ResinChannels),
-            WorkerRole::Queen => 1 + researched(QueenAttendants) + researched(RoyalNurses),
+            WorkerRole::Biomass => 10 + 6 * researched(ScavengerCastes),
+            WorkerRole::Resin => 6 + 2 * researched(ResinForaging),
+            WorkerRole::Queen => 1,
             WorkerRole::Evolution => 2 + researched(EggStudies),
-            WorkerRole::Essence => 2 + researched(EssenceForaging),
+            WorkerRole::Essence => 2 + 2 * researched(EssenceForaging),
         };
         self.assigned(role).saturating_mul(per_worker)
     }
@@ -960,37 +964,6 @@ impl Hive {
         self.assigned(role) + self.assigned(WorkerRole::Queen)
     }
 
-    pub(crate) const EGG_LIMIT: u32 = 6;
-    pub(crate) const EGGS_PER_WORKER: u32 = 3;
-
-    pub(crate) fn stored_eggs(&self) -> u32 {
-        self.preserved_eggs - self.hatchery_eggs
-    }
-
-    pub(crate) fn eggs_at_dusk(&self) -> u32 {
-        if self.researched(FermentationChamber) {
-            (self.stored_eggs() + self.breeding_remaining()).min(Self::EGG_LIMIT)
-        } else {
-            0
-        }
-    }
-
-    pub(crate) fn hatchery_eggs(&self) -> u32 {
-        self.hatchery_eggs
-    }
-
-    pub(crate) fn hatchery_egg_range(&self) -> std::ops::RangeInclusive<u32> {
-        // Only a refund can release eggs already used to buy brood.
-        self.breeding_used()
-            .saturating_sub(self.daily_breeding_capacity())..=self.preserved_eggs
-    }
-
-    pub(crate) fn can_hatch_worker(&self) -> bool {
-        self.researched(FermentationChamber)
-            && self.stored_eggs() >= Self::EGGS_PER_WORKER
-            && self.population < u32::MAX
-    }
-
     pub(crate) fn daily_breeding_capacity(&self) -> u32 {
         let expansions = u32::from(self.researched(NurseryExpansion))
             + u32::from(self.researched(DeepNurseries));
@@ -1000,7 +973,7 @@ impl Hive {
     }
 
     pub(crate) fn breeding_capacity(&self) -> u32 {
-        self.daily_breeding_capacity() + self.hatchery_eggs
+        self.daily_breeding_capacity() + self.legacy_breeding_bonus.min(6)
     }
 
     pub(crate) fn breeding_used(&self) -> u32 {
@@ -1017,13 +990,7 @@ impl Hive {
 
     pub(crate) fn hatch_price(&self, kind: Kind) -> [u32; 2] {
         let brood = kind.brood();
-        [
-            brood
-                .cost
-                .saturating_sub(u32::from(self.researched(BroodProvisions)))
-                .max(1),
-            brood.resin,
-        ]
+        [brood.cost, brood.resin]
     }
 
     pub(crate) fn army_size(&self) -> usize {
@@ -1182,26 +1149,6 @@ impl Hive {
                 self.mutation[index] = self.mutation_level(kind) + 1;
                 true
             }
-            Order::Ferment if !night && self.can_ferment() => {
-                self.resources[1] -= Self::FERMENT_RESIN;
-                self.resources[0] = self.resources[0].saturating_add(self.ferment_biomass());
-                self.fermented_today = true;
-                true
-            }
-            Order::SetHatcheryEggs(count)
-                if !night
-                    && self.researched(FermentationChamber)
-                    && count != self.hatchery_eggs
-                    && self.hatchery_egg_range().contains(&count) =>
-            {
-                self.hatchery_eggs = count;
-                true
-            }
-            Order::HatchWorker if !night && self.can_hatch_worker() => {
-                self.preserved_eggs -= Self::EGGS_PER_WORKER;
-                self.population += 1;
-                true
-            }
             Order::AddBrood(hatch, count) if !night => self.add_brood(hatch, count),
             Order::RemoveBrood(kind, count) if !night => self.remove_brood(kind, count),
             Order::UndoBroodPurchases if !night && !self.purchases.is_empty() => {
@@ -1249,7 +1196,13 @@ impl Hive {
                 self.set_wave_brood(kind, phase, count)
             }
             Order::ResetAssault if !night => self.reset_assault(),
+            Order::RestorePreviousAssault if !night && self.can_restore_previous_assault() => {
+                self.assault = self.previous_assault.clone().unwrap();
+                true
+            }
             Order::Discover(category) if !night => self.discover(category),
+            Order::UnlockCulture(culture) if !night => self.unlock_culture(culture),
+            Order::PrepareCulture(slot, culture) if !night => self.prepare_culture(slot, culture),
             _ => false,
         };
         if changed && !night {
@@ -1259,11 +1212,10 @@ impl Hive {
     }
 
     pub(crate) fn begin_night(&mut self) {
-        self.preserved_eggs = self.eggs_at_dusk();
-        self.hatchery_eggs = 0;
+        self.legacy_breeding_bonus = 0;
         self.purchases.clear();
         let (wave, schedule) = self.schedule_assault();
-        self.start_wave(wave, 2 + u8::from(self.researched(HatcheryTunnels)), true);
+        self.start_wave(wave, 2, true);
         if let Some(first) = schedule.first() {
             self.next_hatch = first.time;
         }
@@ -1271,6 +1223,7 @@ impl Hive {
     }
 
     fn start_wave(&mut self, wave: Vec<Hatch>, charges: u8, individual_hatches: bool) {
+        self.cultures.reset_night();
         self.wave = wave;
         self.assault_schedule.clear();
         self.individual_hatches = individual_hatches;
@@ -1317,6 +1270,7 @@ impl Hive {
     }
 
     pub(crate) fn dawn(&mut self) {
+        self.previous_assault = Some(self.assault.clone());
         self.population = self.population.saturating_add(self.worker_growth());
         self.evolution_points = self
             .evolution_points
@@ -1337,7 +1291,7 @@ impl Hive {
                 .take(self.spawned)
                 .map(|(hatch, slot)| (slot.phase, *hatch)),
         );
-        self.fermented_today = false;
+        self.cultures.reset_night();
         self.wave.clear();
         self.assault_schedule.clear();
         self.solo_wave_tier = None;
@@ -1434,74 +1388,12 @@ fn legacy_hive_research_and_workers_load_in_both_save_formats() {
 }
 
 #[test]
-fn fermentation_preserves_only_unused_capacity_after_research() {
-    let mut hive = Hive::default();
-    for _ in 0..2 {
-        hive.begin_night();
-        hive.dawn();
-    }
-    assert_eq!(hive.stored_eggs(), 0);
-    for order in [
-        Order::Ferment,
-        Order::SetHatcheryEggs(1),
-        Order::HatchWorker,
-    ] {
-        assert!(!hive.apply(order, false, 0.));
-    }
-    for project in [EggStudies, ScavengerCastes, FermentationChamber] {
-        assert!(hive.apply(Order::Research(project), false, 0.));
-    }
-    let ant = hive.hatch_for_purchase(Kind::WoodAnt);
-    assert!(hive.apply(Order::AddBrood(ant, 7), false, 0.));
-    assert_eq!((hive.stored_eggs(), hive.eggs_at_dusk()), (0, 3));
-    hive.begin_night();
-    assert_eq!(hive.stored_eggs(), 3);
-    assert!(!hive.apply(Order::SetHatcheryEggs(1), true, 0.));
-    assert!(!hive.apply(Order::HatchWorker, true, 0.));
-    hive.dawn();
-    assert!(!hive.apply(Order::SetHatcheryEggs(4), false, 0.));
-    assert!(hive.apply(Order::SetHatcheryEggs(3), false, 0.));
-    assert_eq!(hive.breeding_remaining(), 13);
-    assert_eq!(hive.stored_eggs(), 0);
-    assert!(hive.apply(Order::AddBrood(ant, 12), false, 0.));
-    assert!(!hive.apply(Order::SetHatcheryEggs(1), false, 0.));
-    assert!(hive.apply(Order::SetHatcheryEggs(2), false, 0.));
-    assert_eq!(hive.eggs_at_dusk(), 1);
-    assert!(!hive.apply(Order::HatchWorker, false, 0.));
-    assert!(hive.apply(Order::RemoveBrood(Kind::WoodAnt, 1), false, 0.));
-    assert!(hive.apply(Order::SetHatcheryEggs(1), false, 0.));
-    hive.begin_night();
-    hive.dawn();
-    assert_eq!((hive.stored_eggs(), hive.breeding_remaining()), (2, 10));
-    hive.begin_night();
-    hive.dawn();
-    assert_eq!(hive.stored_eggs(), Hive::EGG_LIMIT);
-    let workers = hive.population();
-    let attendants = hive.assigned(WorkerRole::Queen);
-    hive.ready = [true; 2];
-    assert!(hive.apply(Order::HatchWorker, false, 0.));
-    assert_eq!(hive.ready, [true, false]);
-    assert_eq!(hive.population(), workers + 1);
-    assert_eq!(hive.assigned(WorkerRole::Queen), attendants + 1);
-    assert_eq!(hive.stored_eggs(), 3);
-}
-
-#[test]
 fn hive_worker_production_scales_from_zero_at_dawn() {
     for (projects, rates) in [
         (&[][..], [10, 6, 1, 2, 2]),
         (
-            &[
-                ScavengerCastes,
-                LarderChambers,
-                ResinForaging,
-                ResinChannels,
-                EssenceForaging,
-                QueenAttendants,
-                RoyalNurses,
-                EggStudies,
-            ][..],
-            [21, 10, 3, 3, 3],
+            &[ScavengerCastes, ResinForaging, EssenceForaging, EggStudies][..],
+            [16, 8, 1, 3, 4],
         ),
     ] {
         for count in 0..=3 {
@@ -1597,20 +1489,19 @@ fn dawn_funds_research_and_late_upgrades_require_earlier_tiers() {
 
     hive.resources[2] = 200;
     hive.evolution_points = 200;
-    assert!(!hive.apply(Order::Research(HatcheryTunnels), false, 0.));
+    assert!(!hive.apply(Order::Research(DeepNurseries), false, 0.));
     assert!(hive.apply(Order::Research(IncubationBeds), false, 0.));
     assert!(hive.apply(Order::Research(NurseryExpansion), false, 0.));
-    assert!(hive.apply(Order::Research(DeepNurseries), false, 0.));
     assert!(hive.apply(Order::Research(EggStudies), false, 0.));
     let before = (hive.essence(), hive.evolution_points());
-    assert!(hive.apply(Order::Research(HatcheryTunnels), false, 0.));
-    assert_eq!(hive.essence(), before.0 - HatcheryTunnels.spec().essence);
+    assert!(hive.apply(Order::Research(DeepNurseries), false, 0.));
+    assert_eq!(hive.essence(), before.0 - DeepNurseries.spec().essence);
     assert_eq!(
         hive.evolution_points(),
-        before.1 - HatcheryTunnels.spec().points
+        before.1 - DeepNurseries.spec().points
     );
     hive.begin_night();
-    assert_eq!(hive.charges, 3);
+    assert_eq!(hive.charges, 2);
     let essence = hive.essence();
     let points = hive.evolution_points();
     hive.dawn();

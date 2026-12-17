@@ -125,21 +125,60 @@ pub(crate) fn worker_pose(phase: f32, working: bool) -> (f32, f32) {
     }
 }
 
-// Twelve views around the ground plane, arranged in blocks of three per species.
+// Both sheets use the same camera and foot plane in model coordinates.
 pub(crate) const COLONY_BROOD_FACINGS: u32 = 12;
-pub(crate) const COLONY_BROOD_FRAMES: u32 = 12;
-pub(crate) const COLONY_BROOD_VIEWS_PER_ROW: u32 = 3;
-pub(crate) const COLONY_BROOD_ROWS_PER_KIND: u32 =
-    COLONY_BROOD_FACINGS / COLONY_BROOD_VIEWS_PER_ROW;
 pub(crate) const COLONY_BROOD_WIDTH: u32 = 104;
 pub(crate) const COLONY_BROOD_HEIGHT: u32 = 88;
 pub(crate) const COLONY_BROOD_FOOT_Y: f32 = 57.;
 pub(crate) const COLONY_BROOD_FLOOR_TILT: f32 = 0.56;
+pub(crate) const HEAVY_STRIDE: f32 = 18.;
+pub(crate) const CROWN_STRIDE: f32 = 19.;
+pub(crate) const SWING_FRACTION: f32 = 0.4;
 
-pub(crate) const fn colony_brood_cel(kind: u32, facing: u32, frame: u32) -> (u32, u32) {
-    let column = (facing % COLONY_BROOD_VIEWS_PER_ROW) * COLONY_BROOD_FRAMES + frame;
-    let row = kind * COLONY_BROOD_ROWS_PER_KIND + facing / COLONY_BROOD_VIEWS_PER_ROW;
-    (column * COLONY_BROOD_WIDTH, row * COLONY_BROOD_HEIGHT)
+#[derive(Clone, Copy)]
+pub(crate) struct ColonySheet {
+    pub name: &'static str,
+    pub first: usize,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub columns: u32,
+}
+
+impl ColonySheet {
+    pub const REGULAR: Self = Self {
+        name: "colony-brood-walk.png",
+        first: 0,
+        width: COLONY_BROOD_WIDTH,
+        height: COLONY_BROOD_HEIGHT,
+        frames: 12,
+        columns: 36,
+    };
+    // A separate sheet keeps both textures below 4096 px while giving the
+    // largest walkers 50% more resolution and a longer weight transfer.
+    pub const HEAVY: Self = Self {
+        name: "colony-heavy-walk.png",
+        first: 11,
+        width: COLONY_BROOD_WIDTH * 3 / 2,
+        height: COLONY_BROOD_HEIGHT * 3 / 2,
+        frames: 16,
+        columns: 24,
+    };
+
+    pub const fn cel(self, kind: usize, facing: u32, frame: u32) -> (u32, u32) {
+        let (_, block_height) = self.dimensions(1);
+        let top = (kind - self.first) as u32 * block_height;
+        let index = facing * self.frames + frame;
+        (
+            index % self.columns * self.width,
+            top + index / self.columns * self.height,
+        )
+    }
+
+    pub const fn dimensions(self, count: usize) -> (u32, u32) {
+        let rows = (COLONY_BROOD_FACINGS * self.frames).div_ceil(self.columns);
+        (self.columns * self.width, count as u32 * rows * self.height)
+    }
 }
 
 pub(crate) fn flying_brood_rise(progress: f32) -> f32 {

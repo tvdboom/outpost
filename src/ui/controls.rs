@@ -231,8 +231,8 @@ mod tests {
     fn quick_volume_restores_the_mix_and_stays_open_during_a_drag() {
         let ctx = egui::Context::default();
         let mut menu = Menu::default();
-        assert_eq!(menu.audio.mode(), AudioMode::Effects);
         menu.audio.set_master(0.65);
+        assert_eq!(menu.audio.mode(), AudioMode::Effects);
         let mut update = |events| {
             frame(&ctx, &mut menu, events);
             menu.audio.master()

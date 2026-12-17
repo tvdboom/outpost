@@ -190,24 +190,29 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   Each route lists its Biomass and Resin costs, nights away, risks, and possible haul.
   Each longer route triples the resource costs and quadruples the supply haul. Returning crews
   recover supplies and can also discover one Evolution project with met prerequisites.
-  Surviving workers return to the Queen's chamber.
+  Surviving workers return to the Queen's chamber. **Scent Trails** shortens trips by
+  one night, to a minimum of one. **Safe Passage** lets you spend an extra night to
+  prevent the whole crew from going missing. Individual workers can still die.
+  **Guided Search** lets you pick a project before dispatch. The chance of discovery
+  stays the same. If you finish that project first, the crew can discover another one.
 - **Evolution chamber.** Spend Evolution Points and Essence in **Colony** to discover and
   improve swarm, flying, and armored brood. In **Utility**, **Pool Sampling** leads to upgrades
-  for Biomass, Resin, and Essence foraging. Separate branches improve worker production and
-  daily breeding capacity. Use the mouse wheel to move sideways through each tree.
-- **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Biomass Foraging**,
-  then **Fermentation Chamber** to reveal the pool south of the queen. Once per day, turn
-  8 Resin into 24 Biomass, or 36 with **Efficient Fermentation**. At dusk the pool also
-  preserves one egg per unused point of breeding capacity, up to 6 eggs in total.
-  Assign eggs to the Hatchery for 1 extra point each that day, or spend 3 to hatch a
-  permanent worker. Unused eggs return to the pool at dusk. You can take them back
-  earlier with − and refund today's brood to free up eggs already used.
+  for Biomass, Resin, and Essence foraging. Each upgrade adds 6 Biomass, 2 Resin, or
+  2 Essence per matching forager. Separate branches unlock scavenging options and
+  increase daily breeding capacity. Use the mouse wheel to move sideways through each tree.
+- **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Essence Foraging**,
+  then **Fermentation Chamber** to unlock six night cultures south of the queen.
+  The chamber starts with **Corpse bloom** and **Molt**
+  prepared. Unlock another culture of your choice for 6 Essence, then replace either
+  slot for free. Both choices carry over until you change them. All brood are infected
+  automatically. Each ability can be used once per night and costs Resin and Essence
+  only when activated. Keep enough supplies after buying brood and research.
 - **Hatchery.** Browse all brood and filter by Swarm, Air, or Armor. Use + to buy one
   creature and − to refund one bought that day. Hold Shift to buy or refund up to five at
   once. Every creature uses Biomass and daily breeding capacity. Air, armored, and stronger
   Swarm brood also cost Resin. New brood go to the tunnel with the least breeding
   capacity assigned. The entire army hatches at full health each night, including
-  brood lost during previous attacks. Any capacity the pool cannot preserve expires at dusk.
+  brood lost during previous attacks. Unused breeding capacity expires at dusk.
 - **Assault tunnels.** The insect icon shows the number of creatures across all waves.
   The breeding capacity icon shows the sum of their breeding costs. A Bark ripper
   counts as 1 and a Crown tarantula counts as 15. The Hatchery's daily allowance is
@@ -226,8 +231,9 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   There are eight formations and eight tactics. In **Deployment** (**Deploy** on narrow
   screens), pair any unlocked formation and tactic for free. Each wave keeps its orders
   until you change or reset them.
-  Resetting the plan keeps your discoveries.
-  Research Hatchery Tunnels to gain a third night order.
+  After the first night, use **Last night** (the moon icon) to restore the previous
+  night’s wave assignments, directions, formations, and tactics. **Reset** restores
+  the defaults. Both keep today’s brood and all discoveries.
 - **Hive memory.** Each side earns up to 4% extra damage per night. The game adds up the
   breeding costs of the brood that hatched from each side across all waves, multiplies
   each side's share by 4%, and rounds up. An even split between North and East earns
@@ -261,6 +267,25 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   next hatch to another approach, use **Surge** to bring it out early, or use **Rally** to
   speed up the swarm for five seconds. Redirect toward an opening or rally when several
   hatches are already on the field.
+- **Trigger a culture.** Open the battle panel with **B** or the ant button on touch
+  screens. The two culture buttons preview their effects and costs. Using them leaves
+  your night orders available. Each fallen creature leaves spores for 12 seconds.
+  Consuming remains spends them for both abilities. Newly fallen brood can still feed
+  your other culture.
+
+| Night culture | Resin | Essence | Effect |
+|---|---:|---:|---|
+| Corpse bloom | 4 | 2 | Trigger every remaining spore at once. Blue spores cut damage taken by brood within 12 m by 28% for 5 seconds. At 3 seconds, amber spores hatch a grit gnawer, or two from Armor. From 7 seconds, spores within 10 m of a wall or fence turn green and strike it for 45 base damage instead. |
+| Molt | 2 | 1 | Active brood recover 25% of maximum health and shed burns and slows. |
+| Acid burst | 3 | 2 | Each casualty within 10 m of a wall or fence deals 45 base damage to it, even when fresh. More distant spores remain available. |
+| Rebirth | 5 | 3 | The fallen creature with the highest breeding cost returns at half health where it died. |
+| Blood pact | 3 | 1 | Active brood trade 15% of current health for 50% more damage per strike for 5 seconds. |
+| Echo hatch | 6 | 3 | Duplicate the next scheduled creature for this night. Redirect moves both to the same approach. |
+
+Try sending a swarm into the fence during Opening. Wait for the first losses to turn
+green, then trigger Bloom as the Main attack arrives. The oldest remains break down
+the fence while fresh ones shield reinforcements. If the last attacker falls, you
+have up to 4.5 seconds to use an available corpse ability before dawn.
 
 Open the **Night Report** next to **Weapons** during the day to review each completed assault.
 **Brood damage** lists losses, damage to structures, and soldiers killed by each brood type.
@@ -284,7 +309,7 @@ between totals and averages per weapon or trap. Scroll each list separately to c
 | `Esc` | Exit placement, close a panel, or toggle the in-game menu. |
 | `Enter` | Start a solo night or toggle LAN readiness. |
 | `E` | Open **Enemies** as the Outpost or **Weapons** as the Hive. Both pause solo combat and close with `E`, `S`, or `Esc`. |
-| `B` | Hide or show the Outpost's weapon and resupply panel at night. |
+| `B` | Hide or show the night battle panel for either side. |
 | `R` | Open or close the Night Report during the day or after the match ends. |
 | `Space` | Pause or resume solo combat. The timer's pause button does the same. |
 | `Ctrl` + `←` / `→` | Halve or double solo combat speed, from 0.25× to 8×. |
@@ -299,5 +324,5 @@ between totals and averages per weapon or trap. Scroll each list separately to c
 | Tap | Open a building or chamber, inspect a mount or visible enemy, or place a selected trap. |
 | **Recenter** | Return the camera to the outpost. |
 | **Menu** | Open the in-game menu. |
-| **Battle** | Open the night defense and resupply controls, including pause and speed in solo play. |
+| **Battle** | Open defenses and resupply for the Outpost or orders and cultures for the Hive. Includes pause and speed controls in solo play. |
 | **Finish** | Exit placement mode. |

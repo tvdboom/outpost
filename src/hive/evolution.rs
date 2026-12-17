@@ -22,20 +22,24 @@ pub(crate) enum Evolution {
     Slipstream,
     RallyPheromones,
     ReinforcedCarapace,
-    EfficientFermentation,
-    LarderChambers,
-    BroodProvisions,
-    DeepNurseries,
-    ResinChannels,
-    #[serde(alias = "EssencePools")]
-    QueenAttendants,
-    #[serde(alias = "EssenceVeins")]
-    RoyalNurses,
-    IncubationBeds,
+    // Old scavenging reports can name a retired project. Reserve its saved flags.
+    #[serde(
+        alias = "EfficientFermentation",
+        alias = "LarderChambers",
+        alias = "BroodProvisions",
+        alias = "ResinChannels",
+        alias = "QueenAttendants",
+        alias = "EssencePools",
+        alias = "RoyalNurses",
+        alias = "EssenceVeins",
+        alias = "HatcheryTunnels"
+    )]
+    RetiredUtility,
+    DeepNurseries = 21,
+    IncubationBeds = 25,
     // Keep the serialized project name used by existing saves.
     EggStudies,
-    HatcheryTunnels,
-    HuskBrood,
+    HuskBrood = 28,
     VenomBrood,
     LeapingBrood,
     NestingBrood,
@@ -50,6 +54,9 @@ pub(crate) enum Evolution {
     EssenceForaging,
     // Slots 41 through 50 held assault projects, and 51 through 55 held retired brood.
     FlintwingBrood = 56,
+    ScentTrails,
+    SafePassage,
+    GuidedSearch,
 }
 
 use Evolution::*;
@@ -65,8 +72,8 @@ pub(crate) struct EvolutionSpec {
 }
 
 impl Evolution {
-    pub(crate) const SLOTS: usize = Self::FlintwingBrood as usize + 1;
-    pub(crate) const ALL: [Self; 41] = [
+    pub(crate) const SLOTS: usize = Self::GuidedSearch as usize + 1;
+    pub(crate) const ALL: [Self; 37] = [
         ChitinBrood,
         SiegeBrood,
         WingedBrood,
@@ -85,16 +92,9 @@ impl Evolution {
         Slipstream,
         RallyPheromones,
         ReinforcedCarapace,
-        EfficientFermentation,
-        LarderChambers,
-        BroodProvisions,
         DeepNurseries,
-        ResinChannels,
-        QueenAttendants,
-        RoyalNurses,
         IncubationBeds,
         EggStudies,
-        HatcheryTunnels,
         HuskBrood,
         VenomBrood,
         LeapingBrood,
@@ -108,6 +108,9 @@ impl Evolution {
         ResinForaging,
         EssenceForaging,
         FlintwingBrood,
+        ScentTrails,
+        SafePassage,
+        GuidedSearch,
     ];
 
     pub(crate) const fn spec(self) -> EvolutionSpec {
@@ -204,7 +207,7 @@ impl Evolution {
             },
             ScavengerCastes => EvolutionSpec {
                 name: "Biomass Foraging",
-                effect: "Each Biomass forager gathers 6 more Biomass at dawn.",
+                effect: "Each Biomass forager gathers 6 more Biomass.",
                 image: "scavenger-castes",
                 essence: 3,
                 points: 3,
@@ -213,16 +216,16 @@ impl Evolution {
             },
             FermentationChamber => EvolutionSpec {
                 name: "Fermentation Chamber",
-                effect: "Open the south chamber. Preserve up to 6 eggs and turn 8 Resin into 24 Biomass daily.",
+                effect: "Prepare two cultures by day and activate each once per night.",
                 image: "fermentation-chamber",
                 essence: 5,
                 points: 5,
-                prerequisite: Some(ScavengerCastes),
+                prerequisite: Some(EssenceForaging),
                 broods: &[],
             },
             NurseryExpansion => EvolutionSpec {
                 name: "Nursery Expansion",
-                effect: "Add 4 breeding capacity each day.",
+                effect: "+4 daily breeding capacity.",
                 image: "nursery-expansion",
                 essence: 7,
                 points: 7,
@@ -283,72 +286,54 @@ impl Evolution {
                 prerequisite: Some(LayeredCarapace),
                 broods: &[],
             },
-            EfficientFermentation => EvolutionSpec {
-                name: "Efficient Fermentation",
-                effect: "Fermentation produces 36 Biomass per batch.",
-                image: "efficient-fermentation",
-                essence: 9,
-                points: 9,
-                prerequisite: Some(FermentationChamber),
-                broods: &[],
-            },
-            LarderChambers => EvolutionSpec {
-                name: "Larder Chambers",
-                effect: "Each Biomass forager gathers 5 more Biomass at dawn.",
-                image: "larder-chambers",
-                essence: 13,
-                points: 10,
-                prerequisite: Some(ScavengerCastes),
-                broods: &[],
-            },
-            BroodProvisions => EvolutionSpec {
-                name: "Brood Provisions",
-                effect: "Each creature costs 1 less Biomass, to a minimum of 1.",
-                image: "brood-provisions",
-                essence: 19,
-                points: 15,
-                prerequisite: Some(ScavengerCastes),
+            RetiredUtility => EvolutionSpec {
+                name: "Retired Utility project",
+                effect: "",
+                image: "",
+                essence: 0,
+                points: 0,
+                prerequisite: None,
                 broods: &[],
             },
             DeepNurseries => EvolutionSpec {
                 name: "Deep Nurseries",
-                effect: "Add 4 more breeding capacity each day.",
+                effect: "+4 daily breeding capacity.",
                 image: "deep-nurseries",
                 essence: 12,
                 points: 12,
                 prerequisite: Some(NurseryExpansion),
                 broods: &[],
             },
-            ResinChannels => EvolutionSpec {
-                name: "Resin Channels",
-                effect: "Each Resin forager gathers 2 more Resin at dawn.",
-                image: "resin-channels",
+            ScentTrails => EvolutionSpec {
+                name: "Scent Trails",
+                effect: "Scavengers return 1 night sooner (minimum 1 night).",
+                image: "pincer-attack",
                 essence: 5,
                 points: 5,
-                prerequisite: Some(ResinForaging),
-                broods: &[],
-            },
-            QueenAttendants => EvolutionSpec {
-                name: "Worker Growth",
-                effect: "Each worker without a specialist assignment adds one extra worker at dawn.",
-                image: "queen-attendants",
-                essence: 4,
-                points: 4,
                 prerequisite: None,
                 broods: &[],
             },
-            RoyalNurses => EvolutionSpec {
-                name: "Royal Nurses",
-                effect: "Each worker without a specialist assignment adds another worker at dawn.",
-                image: "royal-nurses",
+            SafePassage => EvolutionSpec {
+                name: "Safe Passage",
+                effect: "Take an extra night to keep scavengers from going missing.",
+                image: "hatchery-tunnels",
                 essence: 8,
                 points: 8,
-                prerequisite: Some(QueenAttendants),
+                prerequisite: Some(ScentTrails),
+                broods: &[],
+            },
+            GuidedSearch => EvolutionSpec {
+                name: "Guided Search",
+                effect: "Choose which project scavengers look for.",
+                image: "diversionary-assault",
+                essence: 12,
+                points: 12,
+                prerequisite: Some(SafePassage),
                 broods: &[],
             },
             IncubationBeds => EvolutionSpec {
                 name: "Incubation Beds",
-                effect: "Add 3 breeding capacity each day.",
+                effect: "+3 daily breeding capacity.",
                 image: "incubation-beds",
                 essence: 5,
                 points: 5,
@@ -357,20 +342,11 @@ impl Evolution {
             },
             EggStudies => EvolutionSpec {
                 name: "Pool Sampling",
-                effect: "Each worker sampling the pools earns 3 Evolution Points at dawn.",
+                effect: "Each pool sampler earns 3 Evolution Points.",
                 image: "pool-sampling",
                 essence: 3,
                 points: 3,
                 prerequisite: None,
-                broods: &[],
-            },
-            HatcheryTunnels => EvolutionSpec {
-                name: "Hatchery Tunnels",
-                effect: "Start each night with 3 Hive orders.",
-                image: "hatchery-tunnels",
-                essence: 14,
-                points: 14,
-                prerequisite: Some(DeepNurseries),
                 broods: &[],
             },
             HuskBrood => EvolutionSpec {
@@ -465,7 +441,7 @@ impl Evolution {
             },
             ResinForaging => EvolutionSpec {
                 name: "Resin Foraging",
-                effect: "Each Resin forager gathers 2 more Resin at dawn.",
+                effect: "Each Resin forager gathers 2 more Resin.",
                 image: "resin-foraging",
                 essence: 3,
                 points: 3,
@@ -474,7 +450,7 @@ impl Evolution {
             },
             EssenceForaging => EvolutionSpec {
                 name: "Essence Foraging",
-                effect: "Each Essence forager gathers 1 more Essence at dawn.",
+                effect: "Each Essence forager gathers 2 more Essence.",
                 image: "essence-foraging",
                 essence: 3,
                 points: 3,
@@ -548,21 +524,12 @@ impl Adaptations {
 }
 
 impl Hive {
-    pub(crate) const FERMENT_RESIN: u32 = 8;
-    pub(crate) fn ferment_biomass(&self) -> u32 {
-        if self.researched(EfficientFermentation) {
-            36
-        } else {
-            24
-        }
-    }
-
     pub(crate) fn researched(&self, project: Evolution) -> bool {
         self.evolution[project as usize]
     }
 
     pub(crate) fn evolution_blocker(&self, project: Evolution) -> Option<EvolutionBlocker> {
-        if self.researched(project) {
+        if project == RetiredUtility || self.researched(project) {
             return Some(EvolutionBlocker::Complete);
         }
         let spec = project.spec();
@@ -586,12 +553,6 @@ impl Hive {
         Evolution::ALL
             .into_iter()
             .find(|&project| project.spec().broods.contains(&kind) && !self.researched(project))
-    }
-
-    pub(crate) fn can_ferment(&self) -> bool {
-        self.researched(FermentationChamber)
-            && !self.fermented_today
-            && self.resources[1] >= Self::FERMENT_RESIN
     }
 
     pub(crate) fn adaptations(&self) -> Adaptations {
@@ -619,6 +580,24 @@ impl Hive {
         self.unlock_requirement(kind).is_none()
             && self.mutation_level(kind) < 5
             && self.essence() >= self.mutation_price(kind)
+    }
+
+    pub(crate) fn refund_retired_utility(&mut self) {
+        // Saved slot, Essence and Evolution Points. Keep these slots out of the new branch.
+        for (slot, essence, points) in [
+            (18, 9, 9),
+            (19, 13, 10),
+            (20, 19, 15),
+            (22, 5, 5),
+            (23, 4, 4),
+            (24, 8, 8),
+            (27, 14, 14),
+        ] {
+            if std::mem::take(&mut self.evolution[slot]) {
+                self.resources[2] = self.essence().saturating_add(essence);
+                self.evolution_points = self.evolution_points.saturating_add(points);
+            }
+        }
     }
 
     pub(crate) fn restore_legacy_colony(&mut self) {

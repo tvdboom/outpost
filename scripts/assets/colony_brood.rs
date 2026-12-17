@@ -10,9 +10,8 @@ use crate::{
     Options, Result,
     animation::{
         COLONY_BROOD_FACINGS as FACINGS, COLONY_BROOD_FLOOR_TILT as TILT,
-        COLONY_BROOD_FOOT_Y as FOOT_Y, COLONY_BROOD_FRAMES as FRAMES,
-        COLONY_BROOD_HEIGHT as HEIGHT, COLONY_BROOD_ROWS_PER_KIND as ROWS,
-        COLONY_BROOD_VIEWS_PER_ROW as VIEWS_PER_ROW, COLONY_BROOD_WIDTH as WIDTH, colony_brood_cel,
+        COLONY_BROOD_FOOT_Y as FOOT_Y, COLONY_BROOD_HEIGHT as HEIGHT, COLONY_BROOD_WIDTH as WIDTH,
+        CROWN_STRIDE, ColonySheet, HEAVY_STRIDE, SWING_FRACTION,
     },
     brood::source_tile,
     pixels::{byte, ease},
@@ -25,7 +24,7 @@ mod armor;
 
 const AA: u32 = 3;
 // Atlas order must match COLONY_BROOD_KINDS.
-const SPECIES: [Species; 11] = [
+const SPECIES: [Species; 14] = [
     Species::WoodAnt,
     Species::SandSpider,
     Species::DustMite,
@@ -37,6 +36,9 @@ const SPECIES: [Species; 11] = [
     Species::RootGrub,
     Species::RedScorpion,
     Species::BroodSpider,
+    Species::RhinoBeetle,
+    Species::Bombardier,
+    Species::CrownTarantula,
 ];
 
 #[derive(Clone, Copy)]
@@ -53,6 +55,9 @@ enum Species {
     RootGrub = 5,
     RedScorpion = 7,
     BroodSpider = 9,
+    RhinoBeetle = 8,
+    Bombardier = 13,
+    CrownTarantula = 15,
 }
 
 fn shell(r: u8, g: u8, b: u8) -> Vec3 {
@@ -94,6 +99,9 @@ fn body_bob(species: Species, phase: f32) -> f32 {
             Species::SandSpider | Species::StagBeetle | Species::RedScorpion => 0.9,
             Species::SpringCricket => 1.8,
             Species::BroodSpider => 1.25,
+            Species::RhinoBeetle => 1.15,
+            Species::Bombardier => 0.8,
+            Species::CrownTarantula => 1.55,
             Species::RootGrub => 0.,
             _ => 0.6,
         }
@@ -121,9 +129,13 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
         RootGrub      => (shell(94, 78, 64), 14., 9., 32., 12., 27., 4.),
         RedScorpion   => (shell(88, 55, 50), 20., 8., 26., 17., 31., 5.),
         BroodSpider   => (shell(87, 58, 56), 20., 10., 28., 25., 33., 8.),
+        RhinoBeetle    => (shell(79, 74, 73), HEAVY_STRIDE, 14., 32., 19., 34., 6.),
+        Bombardier     => (shell(91, 77, 59), HEAVY_STRIDE, 11., 27., 21., 34., 6.),
+        CrownTarantula => (shell(88, 59, 61), CROWN_STRIDE, 10., 27., 28., 36., 10.),
     };
     let legs: &[f32] = match species {
-        SandSpider | DustMite | VenomTick | RedScorpion | BroodSpider => &[-12., -4., 4., 12.],
+        SandSpider | DustMite | VenomTick | RedScorpion | BroodSpider | Bombardier
+        | CrownTarantula => &[-12., -4., 4., 12.],
         RootGrub => &[-12., -7.2, -2.4, 2.4, 7.2, 12.],
         _ => &[-10., 0., 10.],
     };
@@ -181,6 +193,18 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
             body(-15., 0., 15., 16., 16., 11., shell(56, 35, 38));
             body(3., 0., 12., 16., 10., 7., chitin);
         }
+        RhinoBeetle => {
+            body(-11., 0., 14., 23., 19., 11., shell(48, 44, 44));
+            body(7., 0., 12., 12., 13., 8., chitin);
+        }
+        Bombardier => {
+            body(-14., 0., 14., 18., 15., 11., shell(48, 37, 28));
+            body(7., 0., 10., 13., 10., 7., chitin);
+        }
+        CrownTarantula => {
+            body(-15., 0., 17., 14., 13., 11., shell(48, 29, 34));
+            body(2., 0., 12., 14., 10., 7., shell(43, 26, 29));
+        }
     }
 
     // Catchlights along the front of the visor are smaller than a texel in the portrait projection.
@@ -192,10 +216,16 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
         SpringCricket => Some((15., 3.8, 15.)),
         RedScorpion => Some((13., 4., 14.)),
         BroodSpider => Some((14., 4.2, 16.)),
+        RhinoBeetle => Some((17., 6.4, 16.)),
+        Bombardier => Some((19., 4.1, 14.)),
+        CrownTarantula => Some((17.5, 3.6, 16.5)),
         _ => None,
     };
     if let Some((x, y, z)) = eyes {
         for side in [-1., 1.] {
+            if matches!(species, RhinoBeetle | Bombardier | CrownTarantula) {
+                body(x - 2., y * side, z - 1., 3., 2.4, 2.2, chitin);
+            }
             body(x, y * side, z, 1.6, 1.1, 1.2, shell(232, 123, 53));
             body(
                 x - 2.,
@@ -216,16 +246,23 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
                 VenomTick => index as f32 * 0.32 + side_index as f32 * 0.5,
                 RootGrub => (5 - index) as f32 * 0.2 + side_index as f32 * 0.5,
                 RedScorpion => index as f32 * 0.4 + side_index as f32 * 0.5,
+                // A ripple from the rear feet steadies the Mortarback's barrels.
+                Bombardier => index as f32 * 0.28 + side_index as f32 * 0.5,
+                // The long forelegs reach down ahead of the other stance feet.
+                CrownTarantula => [0., 0.46, 0.09, 0.62][index] + side_index as f32 * 0.5,
                 _ => ((index + side_index) % 2) as f32 * 0.5 + index as f32 * 0.035,
             };
             let cycle = (phase + delay).fract();
-            let swing = (cycle / 0.4).min(1.);
-            let sweep = -0.5 + ease(swing) - ((cycle - 0.4) / 0.6).max(0.);
+            let swing = (cycle / SWING_FRACTION).min(1.);
+            let stance = ((cycle - SWING_FRACTION) / (1. - SWING_FRACTION)).max(0.);
+            let sweep = -0.5 + ease(swing) - stance;
             let raise = sinf(swing * std::f32::consts::PI).max(0.) * lift;
             let fan = x / 12.;
             let splay = 1. - 0.18 * fan.abs();
             let root = match species {
                 RootGrub => vec3(x * 1.9, side * hips, 8.) + grub_bend(phase, x * 1.9),
+                RhinoBeetle => vec3(x * 1.25, side * hips, 12. + bob),
+                CrownTarantula => vec3(x, side * hips, 14. + bob),
                 _ => vec3(x * 0.76, side * hips, 10. + bob),
             };
             if matches!(species, SpringCricket) && index == 0 {
@@ -255,7 +292,8 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
             // The hooked feet turn back in under the shin at ground contact.
             let arch = match species {
                 SandSpider | VenomTick => 5.,
-                BroodSpider => 5.5,
+                BroodSpider | CrownTarantula => 5.5,
+                RhinoBeetle | Bombardier => 3.,
                 RedScorpion => 4.,
                 DustMite | WoodAnt => 3.,
                 _ => 1.5,
@@ -267,6 +305,9 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
                 StagBeetle => 1.55,
                 RedScorpion => 1.32,
                 BroodSpider => 1.48,
+                RhinoBeetle => 2.25,
+                Bombardier => 1.48,
+                CrownTarantula => 1.58,
                 VenomTick => 1.24,
                 _ => 1.,
             };
@@ -274,6 +315,12 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
             link(&mut parts, joint, ankle, 1.65 * thickness, leg);
             link(&mut parts, ankle, toe, thickness, leg);
             oval(&mut parts, joint, Vec3::splat(1.8 * thickness), leg);
+            if matches!(species, RhinoBeetle) && index == 2 {
+                armor.gauntlet(side, joint, toe);
+            }
+            if matches!(species, CrownTarantula | Bombardier) {
+                armor.leg_plates(species, side, root, joint, ankle);
+            }
             if matches!(species, BroodSpider) {
                 let spur = joint + vec3(fan * 3., side * 4., 4.);
                 link(&mut parts, joint, spur, 1.55, shell(121, 82, 71));
@@ -300,9 +347,11 @@ fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
             StagBeetle => [[7., 4., 12.], [13., 6., 10.], [18., 5., 7.], [21., 2., 6.]],
             VenomTick => [[10., 4., 12.], [17., 6., 10.], [24., 5., 7.], [28., 1., 5.]],
             SpringCricket => [[-7., 7., 18.], [-17., 13., 27.], [-31., 16., 31.], [-38., 25., 27.]],
-            RootGrub => continue,
+            RootGrub | RhinoBeetle => continue,
             RedScorpion => [[12., 4., 11.], [17., 7., 10.], [21., 6., 7.], [23., 3., 6.]],
             BroodSpider => [[12., 5., 14.], [18., 6., 13.], [21., 4., 9.], [20., 2., 6.]],
+            Bombardier => [[15., 4., 12.], [20., 6., 10.], [25., 5., 8.], [27., 2., 6.]],
+            CrownTarantula => [[12., 4., 14.], [17., 6., 14.], [22., 4., 10.], [21., 2., 6.]],
         };
         let joints: [Vec3; 4] = std::array::from_fn(|i| {
             let [x, y, z] = feeler[i];
@@ -402,16 +451,32 @@ fn shade(shell: Vec3, hit: Vec3, normal: Vec3, camera: &Camera) -> Vec3 {
 
 pub fn build(hive: &Path, options: &Options) -> Result<bool> {
     let atlas = image::open(hive.join("brood-atlas.png"))?.into_rgba8();
-    let mut sheet = RgbaImage::new(
-        FRAMES * VIEWS_PER_ROW * WIDTH,
-        SPECIES.len() as u32 * ROWS * HEIGHT,
-    );
+    let (regular, heavy) = SPECIES.split_at(ColonySheet::HEAVY.first);
+    let regular = render(hive, &atlas, ColonySheet::REGULAR, regular, options)?;
+    let heavy = render(hive, &atlas, ColonySheet::HEAVY, heavy, options)?;
+    Ok(regular && heavy)
+}
+
+fn render(
+    hive: &Path,
+    atlas: &RgbaImage,
+    layout: ColonySheet,
+    kinds: &[Species],
+    options: &Options,
+) -> Result<bool> {
+    let (width, height) = layout.dimensions(kinds.len());
+    assert!(width <= 4096 && height <= 4096);
+    let mut sheet = RgbaImage::new(width, height);
+    // Resolve the same supersampled model at 3x3 or 2x2 samples per texel.
+    let block = WIDTH * AA / layout.width;
+    assert_eq!(layout.width * block, WIDTH * AA);
+    assert_eq!(layout.height * block, HEIGHT * AA);
     let camera = Camera::new();
     let mut samples = vec![(f32::NEG_INFINITY, Vec3::ZERO); (WIDTH * HEIGHT * AA * AA) as usize];
-    for (species, model_kind) in SPECIES.into_iter().enumerate() {
-        let tile = source_tile(&atlas, model_kind as u32, &RIGS[model_kind as usize]);
-        for frame in 0..FRAMES {
-            let phase = frame as f32 / FRAMES as f32;
+    for (species, &model_kind) in kinds.iter().enumerate() {
+        let tile = source_tile(atlas, model_kind as u32, &RIGS[model_kind as usize]);
+        for frame in 0..layout.frames {
+            let phase = frame as f32 / layout.frames as f32;
             let (parts, armor) = model(model_kind, phase);
             for facing in 0..FACINGS {
                 // Use the same trigonometry on each platform so silhouettes rasterize alike.
@@ -422,14 +487,14 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
                     paint(part, rotation, &camera, &mut samples);
                 }
                 armor.paint(&tile, rotation, &camera, &mut samples);
-                let (left, top) = colony_brood_cel(species as u32, facing, frame);
-                for y in 0..HEIGHT {
-                    for x in 0..WIDTH {
+                let (left, top) = layout.cel(layout.first + species, facing, frame);
+                for y in 0..layout.height {
+                    for x in 0..layout.width {
                         let mut color = Vec3::ZERO;
                         let mut hits = 0;
-                        for dy in 0..AA {
-                            for dx in 0..AA {
-                                let i = ((y * AA + dy) * WIDTH * AA + x * AA + dx) as usize;
+                        for dy in 0..block {
+                            for dx in 0..block {
+                                let i = ((y * block + dy) * WIDTH * AA + x * block + dx) as usize;
                                 let (depth, value) = samples[i];
                                 if depth.is_finite() {
                                     color += value;
@@ -439,7 +504,7 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
                         }
                         if hits > 0 {
                             // Keep a transparent gutter around every pose for the atlas sampler.
-                            if x == 0 || y == 0 || x + 1 == WIDTH || y + 1 == HEIGHT {
+                            if x == 0 || y == 0 || x + 1 == layout.width || y + 1 == layout.height {
                                 return Err(format!(
                                     "{} touches the cel edge at facing {facing}, frame {frame}",
                                     RIGS[model_kind as usize].name
@@ -450,7 +515,7 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
                             sheet.put_pixel(
                                 left + x,
                                 top + y,
-                                Rgba([r, g, b, byte(hits as f32 / (AA * AA) as f32)]),
+                                Rgba([r, g, b, byte(hits as f32 / (block * block) as f32)]),
                             );
                         }
                     }
@@ -458,5 +523,5 @@ pub fn build(hive: &Path, options: &Options) -> Result<bool> {
             }
         }
     }
-    update(&sheet, &hive.join("colony-brood-walk.png"), options)
+    update(&sheet, &hive.join(layout.name), options)
 }

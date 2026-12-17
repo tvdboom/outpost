@@ -24,7 +24,7 @@ use crate::{
         Sound, TrapKind, Workforce,
         orders::{FortOrder, PlayerOrder},
     },
-    hive::{Evolution, ScavengeRoute, Side},
+    hive::{Evolution, ScavengePlan, ScavengeRoute, Side},
     outposts::{
         expeditions::{ExpeditionMovement, ExpeditionReturn, Route},
         fort::{FortTarget, Site},
@@ -117,6 +117,7 @@ pub struct Interface {
     pub(crate) hive_egg: Option<egui::load::SizedTexture>,
     pub(crate) hive_worker: Option<egui::load::SizedTexture>,
     pub(crate) hive_brood: Option<egui::load::SizedTexture>,
+    pub(crate) hive_heavy: Option<egui::load::SizedTexture>,
     pub(crate) result_art: [Option<(egui::TextureId, Vec2)>; Side::ALL.len()],
     pub(crate) result_wordmarks: [Option<(egui::TextureId, Vec2)>; Side::ALL.len()],
     pub(crate) brood_texture: Option<egui::TextureId>,
@@ -179,6 +180,7 @@ pub struct Interface {
     pub(crate) hive_worker_portraits: [Option<egui::TextureId>; crate::hive::WorkerRole::ALL.len()],
     pub(crate) scavenger_textures: [Option<egui::TextureId>; ScavengeRoute::ALL.len()],
     pub(crate) scavenge_sent_at: Option<(u32, f32)>,
+    pub(crate) scavenge_plan: ScavengePlan,
 }
 
 #[derive(Resource)]
@@ -331,6 +333,7 @@ impl Default for Interface {
             hive_egg: None,
             hive_worker: None,
             hive_brood: None,
+            hive_heavy: None,
             result_art: Default::default(),
             result_wordmarks: Default::default(),
             brood_texture: None,
@@ -393,6 +396,7 @@ impl Default for Interface {
             hive_worker_portraits: Default::default(),
             scavenger_textures: [None; ScavengeRoute::ALL.len()],
             scavenge_sent_at: None,
+            scavenge_plan: ScavengePlan::default(),
         }
     }
 }
@@ -1074,6 +1078,7 @@ pub(super) fn load_field(
     ui.expedition_arrivals.clear();
     ui.expedition_toasts.clear();
     ui.scavenge_sent_at = None;
+    ui.scavenge_plan = ScavengePlan::default();
     ui.cancel_placement();
 }
 
@@ -1095,6 +1100,7 @@ pub(super) fn update_loading(
             ui.hive_egg.is_some(),
             ui.hive_worker.is_some(),
             ui.hive_brood.is_some(),
+            ui.hive_heavy.is_some(),
         ]);
         for ready in textures {
             total += 1;
@@ -1135,6 +1141,7 @@ pub(super) fn prepare_hive_colony(
         hive_egg,
         hive_worker,
         hive_brood,
+        hive_heavy,
         ..
     } = &mut *ui;
     for (texture, handle) in chamber_art.iter_mut().zip(&covers.chambers).chain([
@@ -1150,6 +1157,7 @@ pub(super) fn prepare_hive_colony(
         (hive_egg, &covers.hive_egg),
         (hive_worker, &covers.hive_worker),
         (hive_brood, &covers.hive_brood),
+        (hive_heavy, &covers.hive_heavy),
     ] {
         if texture.is_none()
             && let Some(sprite) = images.get(handle).and_then(hive_sprite)

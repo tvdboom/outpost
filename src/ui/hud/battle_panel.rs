@@ -23,7 +23,7 @@ pub(super) fn draw(
     ctx: &egui::Context,
     battle: &mut Battle,
     ui: &mut Interface,
-    defenses: &Installed,
+    defenses: Option<&Installed>,
     toast_bottom: Option<f32>,
     toggle_pressed: bool,
 ) {
@@ -52,15 +52,20 @@ pub(super) fn draw(
             .top()
             .max((bottom + 8.).min(bounds.bottom() - (RESUPPLY_SPACE + 56.) * transform.scaling));
     }
-    let scroll_height = (bounds.height() / transform.scaling - RESUPPLY_SPACE).max(0.);
-    let expanded = defenses.expanded_height(false) <= scroll_height;
-    let fixed_heading = defenses.first_heading();
-    let show_defenses = fixed_heading.is_some();
+    let footer = if defenses.is_some() {
+        RESUPPLY_SPACE
+    } else {
+        2. * f32::from(PANEL_MARGIN) + 2.
+    };
+    let scroll_height = (bounds.height() / transform.scaling - footer).max(0.);
+    let expanded = defenses.is_some_and(|d| d.expanded_height(false) <= scroll_height);
+    let fixed_heading = defenses.map_or(Some("Hive orders"), Installed::first_heading);
+    let has_body = fixed_heading.is_some();
     let anchor = transform.inverse() * bounds.right_top();
     let area = egui::Area::new(panel_id).order(Order::Foreground);
     let layer = area.layer();
     let resting_panel = (openness > 0.).then(|| {
-        let width = if show_defenses { 220. } else { 126. };
+        let width = if has_body { 220. } else { 126. };
         let mut slide = transform;
         let outer_width = width + 2. * f32::from(PANEL_MARGIN) + 2.;
         slide.translation.x += (1. - openness) * outer_width * transform.scaling;
@@ -76,8 +81,8 @@ pub(super) fn draw(
                 .inner_margin(PANEL_MARGIN)
                 .show(view, |view| {
                     view.set_width(width);
-                    if show_defenses {
-                        view.set_max_height(scroll_height + RESUPPLY_SPACE);
+                    if has_body {
+                        view.set_max_height(scroll_height + footer);
                     }
                     let heading_space = HEADING_HEIGHT + view.spacing().item_spacing.y;
                     let (heading, _) = view.allocate_exact_size(
@@ -85,17 +90,25 @@ pub(super) fn draw(
                         egui::Sense::hover(),
                     );
                     paint_heading(view, heading, fixed_heading.unwrap_or("Resupply"));
-                    if show_defenses {
+                    if has_body {
                         let scroll = egui::ScrollArea::vertical()
                             .max_height((scroll_height - heading_space).max(0.))
                             .show(view, |view| {
-                                defenses.draw(view, battle, expanded, false, fixed_heading)
+                                if let Some(defenses) = defenses {
+                                    defenses.draw(view, battle, expanded, false, fixed_heading);
+                                } else {
+                                    crate::ui::hive::night_orders(view, battle, false);
+                                }
                             });
                         scrollbar_cursor(view, scroll);
-                        view.separator();
-                        view.add_space(4.);
+                        if defenses.is_some() {
+                            view.separator();
+                            view.add_space(4.);
+                        }
                     }
-                    resupply(view, battle, ui);
+                    if defenses.is_some() {
+                        resupply(view, battle, ui);
+                    }
                     heading.right_center() - vec2(TOGGLE_SIZE.x * 0.5, 0.)
                 })
                 .inner

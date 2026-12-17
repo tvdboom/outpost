@@ -12,7 +12,8 @@ use crate::{
         Hive,
         animation::{
             COLONY_BROOD_FACINGS, COLONY_BROOD_FLOOR_TILT, COLONY_BROOD_FOOT_Y,
-            COLONY_BROOD_FRAMES, COLONY_BROOD_HEIGHT, COLONY_BROOD_WIDTH, colony_brood_cel,
+            COLONY_BROOD_HEIGHT, COLONY_BROOD_WIDTH, CROWN_STRIDE, ColonySheet, HEAVY_STRIDE,
+            SWING_FRACTION,
         },
     },
     ui::{
@@ -40,6 +41,10 @@ const LARGE_PATHS: [(Passage, Passage); 6] = [
 const EARLY_BROOD_CIRCUIT: &[Passage] =
     &[Scavenger, Rear, Queen, Hatchery, LowerAssault, Scavenger];
 const WEST_BROOD_CIRCUIT: &[Passage] = &[Scavenger, Rear, Queen, Scavenger];
+// The broad outer paths leave room for the siege brood to turn without
+// sweeping the clutch or walking along the narrow shelf behind the queen.
+const HEAVY_CIRCUIT: &[Passage] = &[Scavenger, LowerAssault, Hatchery, Scavenger];
+const HEAVY_STARTS: [f32; 3] = [0.13, 0.48, 0.81];
 const LATE_BROOD_CIRCUIT: &[Passage] = &[
     Scavenger,
     Rear,
@@ -122,6 +127,10 @@ pub(super) struct Brood {
 }
 
 impl Brood {
+    pub(super) fn heavy(&self) -> bool {
+        self.row >= ColonySheet::HEAVY.first
+    }
+
     fn kind(&self) -> Kind {
         COLONY_BROOD_KINDS[self.row]
     }
@@ -134,17 +143,21 @@ impl Brood {
         self.trip.recess
     }
 
-    fn sprite(&self, map: &Map, recess_scale: f32) -> (Pos2, f32) {
-        // The angled walk cels include room for extended feet and claws. Keep
-        // the battlefield size ratios, with a little more room for medium armor.
+    fn width(&self) -> f32 {
+        // Give the siege armor a wider stance. The Crown still needs room
+        // to pass other travelers at the junction in front of the queen.
         let kind = self.kind();
-        let width_factor = if kind.size_class(false) >= EnemySize::Medium {
-            2.
-        } else {
-            1.875
+        let width_factor = match kind.size_class(false) {
+            EnemySize::Huge => 1.8,
+            EnemySize::Large => 2.45,
+            EnemySize::Medium => 2.,
+            _ => 1.875,
         };
-        let size =
-            kind.spec().size * width_factor * floor_perspective(self.ground()) * recess_scale;
+        kind.spec().size * width_factor
+    }
+
+    fn sprite(&self, map: &Map, recess_scale: f32) -> (Pos2, f32) {
+        let size = self.width() * floor_perspective(self.ground()) * recess_scale;
         let height_above_ground = COLONY_BROOD_FOOT_Y - COLONY_BROOD_HEIGHT as f32 * 0.5;
         let center = project(map, self.ground())
             - vec2(0., height_above_ground / COLONY_BROOD_WIDTH as f32 * size) * scale(map);
@@ -183,18 +196,28 @@ impl Brood {
             vec2(0.32, 0.14) * size * unit,
             alpha * 0.78,
         );
-        let cell = vec2(COLONY_BROOD_WIDTH as f32, COLONY_BROOD_HEIGHT as f32);
-        // The Undermaw's six close-set pairs of legs take shorter steps.
+        let sheet = if self.heavy() {
+            ColonySheet::HEAVY
+        } else {
+            ColonySheet::REGULAR
+        };
+        let cell = vec2(sheet.width as f32, sheet.height as f32);
+        // Convert the distance a planted foot sweeps back in the model
+        // to a full cycle in map units, independent of tunnel scaling.
+        let cycle =
+            |sweep| self.width() * sweep / ((1. - SWING_FRACTION) * COLONY_BROOD_WIDTH as f32);
         let step_length = match self.kind() {
+            Kind::RhinoBeetle | Kind::Bombardier => cycle(HEAVY_STRIDE),
+            Kind::CrownTarantula => cycle(CROWN_STRIDE),
             Kind::RootGrub => 16.,
             kind => (kind.spec().size * 0.64).max(16.),
         };
         let phase = self.trip.stride / step_length;
-        let frame = (phase.fract() * COLONY_BROOD_FRAMES as f32) as u32;
+        let frame = (phase.fract() * sheet.frames as f32) as u32;
         let heading = self.heading() / vec2(1., COLONY_BROOD_FLOOR_TILT);
         let turn = heading.angle() / TAU * COLONY_BROOD_FACINGS as f32;
         let facing = (turn.round() as i32).rem_euclid(COLONY_BROOD_FACINGS as i32) as u32;
-        let (x, y) = colony_brood_cel(self.row as u32, facing, frame);
+        let (x, y) = sheet.cel(self.row, facing, frame);
         let corner = vec2(x as f32, y as f32);
         let uv = Rect::from_min_max(
             ((corner + Vec2::splat(0.5)) / texture.size).to_pos2(),
@@ -221,9 +244,9 @@ struct Roster {
 }
 
 impl Roster {
-    fn new(hive: &Hive, larger: bool, limit: usize) -> Self {
+    fn new(hive: &Hive, include: impl Fn(Kind) -> bool, limit: usize) -> Self {
         let counts = COLONY_BROOD_KINDS.map(|kind| {
-            if occasional(kind) == larger {
+            if include(kind) {
                 hive.army_kind(kind)
             } else {
                 0
@@ -265,15 +288,40 @@ impl Roster {
 
 pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
     let capacity = [8, 12, 16, 20][stage as usize].min(4 + hive.army_size() / 2);
-    // Leave room for a pair of medium brood even in a small army.
-    let larger = Roster::new(hive, true, (capacity / 4).max(2));
-    let small = Roster::new(hive, false, capacity - larger.slots);
+    // Keep at least one rotation for medium brood. Spare space in a sparse
+    // army can show all three large species even on the first map.
+    let budget = (capacity / 4).max(2);
+    let small_count: usize = COLONY_BROOD_KINDS
+        .into_iter()
+        .filter(|&kind| !occasional(kind))
+        .map(|kind| hive.army_kind(kind))
+        .sum();
+    let room = capacity.saturating_sub(small_count).max(budget);
+    let heavy_limit = (room - 1).min(HEAVY_STARTS.len());
+    let heavy = Roster::new(
+        hive,
+        |kind| kind.size_class(false) >= EnemySize::Large,
+        heavy_limit,
+    );
+    let medium = Roster::new(
+        hive,
+        |kind| occasional(kind) && kind.size_class(false) < EnemySize::Large,
+        budget.min(room - heavy.slots),
+    );
+    let small = Roster::new(
+        hive,
+        |kind| !occasional(kind),
+        capacity - medium.slots - heavy.slots,
+    );
     let routes = stage.routes();
-    (0..small.slots + larger.slots)
+    let regular = small.slots + medium.slots;
+    (0..regular + heavy.slots)
         .filter_map(|slot| {
             // Worker commutes already cover the east. Keep a few brood on
             // the shorter loop through the scavengers' ledge and rear tunnel.
-            let (passages, order) = if slot % 4 == 2 {
+            let (passages, order) = if slot >= regular {
+                (HEAVY_CIRCUIT, slot - regular)
+            } else if slot % 4 == 2 {
                 (WEST_BROOD_CIRCUIT, slot / 4)
             } else {
                 let full = match stage {
@@ -284,13 +332,19 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
             };
             let paths = passages.windows(2).map(|p| routes.between(p[0], p[1]));
             let circuit: f32 = paths.clone().map(|path| path.length).sum();
-            // Stagger starts by the golden ratio. A slot keeps its own pace,
-            // lane and place on the circuit as the army grows.
-            let mut rng = fastrand::Rng::with_seed(slot as u64);
-            let returning = order % 2 == 1;
-            let speed = 49. + rng.f32() * 19.;
-            let lane = 5. + rng.f32() * 9.;
-            let start = (order as f32 * 0.618_034).fract() - 0.14;
+            // Stagger the heavy walkers on one circuit at a common pace.
+            // Running it in reverse can put two on the same ramp in lockstep.
+            let returning = slot < regular && order % 2 == 1;
+            let (speed, lane, start) = if slot >= regular {
+                (49., 8., HEAVY_STARTS[order])
+            } else {
+                let mut rng = fastrand::Rng::with_seed(slot as u64);
+                (
+                    49. + rng.f32() * 19.,
+                    5. + rng.f32() * 9.,
+                    (order as f32 * 0.618_034).fract() - 0.14,
+                )
+            };
             let distance = circuit * start + time * if returning { -speed } else { speed };
             let lap = (distance / circuit).floor() as i64;
             let mut stride = distance.rem_euclid(circuit);
@@ -304,8 +358,10 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
             let departure = lap * paths.len() as i64 + route as i64;
             let row = if slot < small.slots {
                 small.row(slot, departure)
+            } else if slot < regular {
+                medium.row(slot - small.slots, departure)
             } else {
-                larger.row(slot - small.slots, departure)
+                heavy.row(order, departure)
             };
             if returning {
                 stride = path.length - stride;
@@ -375,18 +431,21 @@ mod tests {
         assert!(brood(Stage::Mature, &hive, 3.).is_empty());
 
         let kinds = COLONY_BROOD_KINDS;
-        for kind in [Kind::RhinoBeetle, Kind::FireWasp, Kind::LanternMoth] {
+        for kind in [Kind::DiveDragonfly, Kind::FireWasp, Kind::LanternMoth] {
             assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
         }
         assert!(brood(Stage::Mature, &hive, 3.).is_empty());
         hive.begin_night();
         hive.dawn();
-        for kind in kinds {
-            assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
+        let (regular, heavy) = kinds.split_at(ColonySheet::HEAVY.first);
+        for group in [regular, heavy] {
+            for &kind in group {
+                assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 1), false, 0.));
+            }
+            // Spread purchases across days to stay within the breeding capacity.
+            hive.begin_night();
+            hive.dawn();
         }
-        // Today's purchases can become an existing roster between days.
-        hive.begin_night();
-        hive.dawn();
         assert_eq!(hive.refundable_brood(Kind::LanternMoth), 0);
 
         for stage in Stage::ALL {
