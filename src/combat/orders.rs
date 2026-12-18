@@ -6,6 +6,7 @@ pub(crate) enum PlayerOrder {
     Ready(bool),
     Hive(crate::hive::Order),
     Outpost(FortOrder),
+    Cheat(bool),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -38,17 +39,21 @@ pub(crate) enum FortOrder {
     SellTrap(u64),
     PlaceBarrierLine(TrapKind, Vec2, Vec2),
     SellBarriers(u64, u64),
+    SellSearchlight(WallTile),
 }
 
 impl Battle {
     pub(crate) fn start_if_ready(&mut self) {
         if self.lan
-            && !self.lan_guest
+            && (!self.lan_guest || self.lan_offline)
             && self.phase == Phase::Day
-            && self
-                .hive
-                .as_ref()
-                .is_some_and(|hive| hive.ready == [true; 2])
+            && self.hive.as_ref().is_some_and(|hive| {
+                if self.lan_offline {
+                    hive.ready[self.local_side.index()]
+                } else {
+                    hive.ready == [true; 2]
+                }
+            })
         {
             self.start_night();
         }
@@ -59,9 +64,16 @@ impl Battle {
     }
 
     pub(crate) fn issue(&mut self, order: PlayerOrder) -> bool {
+        if self.lan_guest && !self.lan_offline && matches!(order, PlayerOrder::Cheat(_)) {
+            if self.phase == Phase::Lost {
+                return false;
+            }
+            self.pending_actions.push(order);
+            return true;
+        }
         let sound_count = self.sounds.len();
         let changed = self.apply_order(self.local_side, order);
-        if changed && self.lan_guest {
+        if changed && self.lan_guest && !self.lan_offline {
             self.sounds.truncate(sound_count);
             self.pending_actions.push(order);
         }
@@ -73,7 +85,25 @@ impl Battle {
             return false;
         }
         match order {
+            PlayerOrder::Cheat(shift) => {
+                let day = self.night;
+                self.apply_side_cheat(side, shift);
+                if self.lan
+                    && self.phase == Phase::Day
+                    && let Some(hive) = &mut self.hive
+                {
+                    if self.night != day {
+                        hive.ready = [false; 2];
+                    } else {
+                        hive.ready[side.index()] = false;
+                    }
+                }
+                true
+            }
             PlayerOrder::Ready(ready) if self.lan && self.phase == Phase::Day => {
+                if ready && side == Side::Hive && self.hive_needs_brood() {
+                    return false;
+                }
                 let ready_slot = &mut self.hive.as_mut().unwrap().ready[side.index()];
                 let changed = *ready_slot != ready;
                 *ready_slot = ready;
@@ -177,6 +207,9 @@ impl Battle {
             }
             FortOrder::SellWatchtower(tile) if day && valid_tile(tile) => {
                 return self.sell_watchtower(tile);
+            }
+            FortOrder::SellSearchlight(tile) if day && valid_tile(tile) => {
+                return self.sell_searchlight(tile);
             }
             FortOrder::Searchlight(tile, power) if tile.is_none_or(valid_tile) => {
                 self.set_searchlight_power(tile, power)

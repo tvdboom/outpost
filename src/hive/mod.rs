@@ -105,14 +105,14 @@ impl Trait {
             Self::Rally => "Speeds up nearby brood",
             Self::Dive => "Flies in and dive-bombs soldiers",
             Self::Carapace => "Shelters up to four ground brood from frontal shots and blasts",
-            Self::Transport => "Carries three light fliers over the wall",
-            Self::Bank => "Banks sideways in flight to dodge incoming shots",
-            Self::Passage => "Tunnels past the perimeter with up to three light ground brood",
-            Self::Needles => "Fires needle volleys that slow watchtower crews",
-            Self::Etch => "Weakens a struck barrier against melee attacks",
-            Self::Dust => "Shortens an active searchlight beam",
+            Self::Transport => "Carries 3 cinder lances over walls",
+            Self::Bank => "Banks to dodge incoming shots",
+            Self::Passage => "Tunnels with up to 3 light ground brood",
+            Self::Needles => "Needle volleys slow watchtower crews",
+            Self::Etch => "Weakens barriers against melee",
+            Self::Dust => "Shortens searchlight beams",
             Self::Queen => "Boosts the speed, damage, and protection of nearby brood",
-            Self::Web => "Webs, reels in, and devours up to five ground soldiers in front of it",
+            Self::Web => "Webs and devours up to 5 ground soldiers",
         }
     }
 }
@@ -592,7 +592,7 @@ pub(crate) enum Order {
     ActivateCulture(Culture),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WorkerRole {
     Biomass,
     Resin,
@@ -874,6 +874,12 @@ impl Default for Hive {
 
 impl Hive {
     pub(crate) const FIRST_HATCH: f64 = 0.75;
+
+    pub(crate) fn starting_colony() -> Self {
+        let mut hive = Self::default();
+        hive.army[Kind::WoodAnt.brood_index()] = [2, 1, 1, 1];
+        hive
+    }
 
     pub(crate) fn apply_cheat(&mut self, full_bonuses: bool) {
         const RESOURCE_BONUS: u32 = 10_000;

@@ -2,12 +2,22 @@ use bevy_egui::egui::{
     Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, lerp, load::SizedTexture, pos2, vec2,
 };
 
-use super::{EGG_SIZE, Map, Stage, layout, paint_egg, project, scale, shadow, smoothstep};
+use super::super::rotated_image;
+use super::{
+    EGG_SIZE, Map, Stage, WorkerRole, layout, paint_egg, project, scale, shadow, smoothstep,
+};
 use crate::hive::animation::{WORKER_WALK_FRAMES, worker_pose};
 
 pub(in super::super) enum Cargo {
-    Egg { spot: Pos2, grip: f32 },
-    Leaf { lift: f32, portion: f32 },
+    Egg {
+        spot: Pos2,
+        grip: f32,
+    },
+    Forage {
+        role: WorkerRole,
+        lift: f32,
+        portion: f32,
+    },
 }
 
 // Mandibles in the worker atlas, relative to the feet in units of sprite
@@ -23,11 +33,19 @@ fn mandibles(row: u8, phase: f32) -> Vec2 {
     (jaw + motion - vec2(72., 128. * 0.76)) / 144.
 }
 
-const LEAF_SCALE: f32 = 0.016;
-const RAISED: Vec2 = vec2(8., -18.);
+const FORAGE_SCALE: f32 = 0.016;
 
-pub(super) fn feeding_reach(portion: f32) -> Vec2 {
-    mandibles(5, 0.5) + RAISED * (LEAF_SCALE * portion)
+fn forage_tip(role: WorkerRole, lift: f32) -> Vec2 {
+    let (lowered, raised) = match role {
+        WorkerRole::Biomass => (vec2(19., -3.), vec2(8., -18.)),
+        WorkerRole::Resin | WorkerRole::Essence => (vec2(13., 3.), vec2(7., -12.)),
+        _ => unreachable!("only foragers carry resources"),
+    };
+    lerp(lowered..=raised, lift)
+}
+
+pub(super) fn feeding_reach(role: WorkerRole, portion: f32) -> Vec2 {
+    mandibles(5, 0.5) + forage_tip(role, 1.) * (FORAGE_SCALE * portion)
 }
 
 impl Cargo {
@@ -45,35 +63,37 @@ impl Cargo {
         tunnel_scale: f32,
         opacity: f32,
     ) {
+        let frames = WORKER_WALK_FRAMES as f32;
+        let frame = (phase.rem_euclid(1.) * frames).floor() / frames;
+        let feet = bounds.center_top() + vec2(0., bounds.height() * 0.76);
+        let mouth = feet + mandibles(row, frame) * vec2(facing, 1.) * bounds.width();
         let (spot, grip) = match *self {
-            Self::Leaf { lift, portion } => {
-                let frames = WORKER_WALK_FRAMES as f32;
-                let frame = (phase.rem_euclid(1.) * frames).floor() / frames;
-                let feet = bounds.center_top() + vec2(0., bounds.height() * 0.76);
-                let stem = feet + mandibles(row, frame) * vec2(facing, 1.) * bounds.width();
+            Self::Forage {
+                role,
+                lift,
+                portion,
+            } => {
                 let sway = if row < 3 {
                     1.6 * (phase * std::f32::consts::TAU).sin()
                 } else {
                     0.
                 };
-                let mut tip = lerp(vec2(19., -3.)..=RAISED, lift);
+                let mut tip = forage_tip(role, lift);
                 tip.x = (tip.x + sway) * facing;
-                let unit = Vec2::splat(bounds.width() * LEAF_SCALE * portion);
-                leaf(painter, stem, tip, unit, opacity);
+                let unit = Vec2::splat(bounds.width() * FORAGE_SCALE * portion);
+                if role == WorkerRole::Biomass {
+                    leaf(painter, mouth, tip, unit, opacity);
+                } else {
+                    droplet(painter, mouth, tip, unit.x, role, opacity);
+                }
                 return;
             }
             Self::Egg { spot, grip } => (spot, grip),
         };
-        let (reach, lip) = match row % 3 {
-            1 => (0.39, 0.74),
-            2 => (0.43, 0.54),
-            _ => (0.43, 0.64),
-        };
         let pitch = (phase * std::f32::consts::TAU).cos();
-        let mouth = bounds.center_top() + bounds.size() * vec2(facing * reach, lip + pitch * 0.023);
         let unit = scale(map) * tunnel_scale;
         let ground = project(map, spot);
-        let center = ground.lerp(mouth - vec2(0., 4.) * unit, grip)
+        let center = ground.lerp(mouth + vec2(facing * 3., -4.) * unit, grip)
             - vec2(0., 4. * (std::f32::consts::PI * grip).sin()) * unit;
         if grip < 1. {
             shadow(
@@ -94,6 +114,57 @@ impl Cargo {
             );
         }
     }
+}
+
+// The narrow end sits in the mandibles. A shaded bulb and small specular
+// highlight make the amber resin and violet essence read as liquid cargo.
+fn droplet(painter: &Painter, mouth: Pos2, tip: Vec2, unit: f32, role: WorkerRole, opacity: f32) {
+    if unit <= 0. || opacity <= 0. {
+        return;
+    }
+    let (rim, body, light, shine) = match role {
+        WorkerRole::Resin => (
+            [112, 52, 14],
+            [201, 111, 23],
+            [255, 190, 62],
+            [255, 232, 155],
+        ),
+        WorkerRole::Essence => (
+            [75, 35, 115],
+            [148, 72, 218],
+            [205, 138, 255],
+            [245, 220, 255],
+        ),
+        _ => unreachable!("only resin and essence are carried as drops"),
+    };
+    let across = vec2(tip.y * tip.x.signum(), -tip.x.abs()).normalized();
+    let point = |along: f32, width: f32| mouth + (tip * along + across * width) * unit;
+    let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b).gamma_multiply(opacity);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(point(0.65, 1.), color(light));
+    for (index, (along, width, tint)) in [
+        (0., 0., rim),
+        (0.25, 2.5, body),
+        (0.53, 5., light),
+        (0.75, 5.2, body),
+        (0.92, 3.5, body),
+        (1., 0., rim),
+        (0.92, -3.5, rim),
+        (0.75, -5.2, rim),
+        (0.53, -5., rim),
+        (0.25, -2.5, body),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        mesh.colored_vertex(point(along, width), color(tint));
+        mesh.add_triangle(0, index as u32 + 1, (index as u32 + 1) % 10 + 1);
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.line_segment(
+        [point(0.42, 2.), point(0.57, 3.)],
+        (1.3 * unit, color(shine)),
+    );
 }
 
 pub(in super::super) fn biomass_patch(painter: &Painter, map: &Map, stage: Stage, opacity: f32) {
@@ -182,10 +253,12 @@ pub(super) fn shell(
             size * vec2(0.5, 1. - 0.48 * split),
         );
         let uv = Rect::from_min_max(pos2(u, 0.), pos2(u + 0.5, 1.));
-        painter.image(
+        rotated_image(
+            painter,
             egg.id,
             bounds,
             uv,
+            side * split * 0.78,
             Color32::WHITE.gamma_multiply(fade * opacity),
         );
     }

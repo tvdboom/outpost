@@ -161,12 +161,12 @@ fn brood_row(
     let control_size = if compact { mobile::TAP_HEIGHT } else { 36. };
     let controls_width = quantity_control_width(control_size);
     let gap = if wide {
-        egui::lerp(12. ..=24., room)
+        egui::lerp(8. ..=20., room)
     } else {
         8.
     };
     let readout_width = if wide {
-        208.
+        216.
     } else {
         width - controls_width - gap - 4.
     };
@@ -230,16 +230,13 @@ fn brood_row(
     let notes = |view: &mut egui::Ui| {
         brood_tactical_notes(view, kind, boss, Side::Hive);
     };
+    let font_size = if compact { 12. } else { 13. };
     let readouts = |view: &mut egui::Ui| {
         view.set_width(readout_width);
         view.spacing_mut().item_spacing = vec2(6., 3.);
-        brood_readouts(
-            view,
-            hive,
-            kind,
-            adaptations,
-            if compact { 12. } else { 13. },
-        );
+        brood_statistics(view, hive, kind, adaptations, font_size);
+        view.add_space(8.);
+        brood_costs(view, hive, kind, font_size);
     };
     let controls = |view: &mut egui::Ui| {
         view.allocate_ui_with_layout(
@@ -255,7 +252,7 @@ fn brood_row(
 
     view.spacing_mut().item_spacing = vec2(gap, 4.);
     if wide {
-        let notes_width = egui::lerp(155. ..=204., room);
+        let notes_width = egui::lerp(178. ..=246., room);
         let identity_width =
             width - portrait_size - notes_width - readout_width - controls_width - 4. * gap - 4.;
         view.horizontal_top(|view| {
@@ -297,12 +294,20 @@ fn brood_row(
                 },
             );
         });
+        view.scope(|view| {
+            view.spacing_mut().item_spacing = vec2(6., 3.);
+            brood_statistics(view, hive, kind, adaptations, font_size);
+        });
         let order = view
             .horizontal_top(|view| {
                 view.allocate_ui_with_layout(
                     vec2(readout_width, 0.),
                     Layout::top_down(Align::Min),
-                    readouts,
+                    |view| {
+                        view.set_width(readout_width);
+                        view.spacing_mut().item_spacing = vec2(6., 3.);
+                        brood_costs(view, hive, kind, font_size);
+                    },
                 );
                 controls(view)
             })
@@ -316,7 +321,7 @@ fn section_title(view: &mut egui::Ui, title: &str) {
     view.label(RichText::new(title).size(12.).strong().color(MUTED));
 }
 
-fn brood_readouts(
+fn brood_statistics(
     view: &mut egui::Ui,
     hive: &Hive,
     kind: Kind,
@@ -330,11 +335,10 @@ fn brood_readouts(
     let health = kind.starting_health(boss, mutation, adaptations);
     let damage = kind.stats(boss).damage * mutation_power(mutation) * adaptations.damage(kind);
     section_title(view, "Statistics");
-    view.horizontal_wrapped(|view| {
-        view.spacing_mut().item_spacing.x = 10.;
-        brood_combat_stats(view, &spec, health, damage, kind.armor(boss), font_size);
-    });
-    view.add_space(8.);
+    brood_combat_stats(view, &spec, health, damage, kind.armor(boss), font_size);
+}
+
+fn brood_costs(view: &mut egui::Ui, hive: &Hive, kind: Kind, font_size: f32) {
     section_title(view, "Costs");
     let [biomass, resin] = hive.hatch_price(kind);
     view.horizontal_wrapped(|view| {
@@ -388,6 +392,50 @@ fn quantity_controls(
 mod tests {
     use super::*;
     use crate::hive::Evolution;
+
+    #[test]
+    fn crown_statistics_fit_on_one_row_at_desktop_and_mobile_widths() {
+        let hive = Hive::default();
+        for width in [1070., 830., 320.] {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |view| {
+                    brood_row(
+                        view,
+                        &hive,
+                        Kind::CrownTarantula,
+                        hive.adaptations(),
+                        None,
+                        width < 800.,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let stat_position = |label| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let rect = text.visual_bounding_rect();
+                            screen.contains_rect(rect).then_some(text.pos)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label} at width {width}"))
+            };
+            let positions = ["20K", "1.1K", "78%", "8.3"].map(stat_position);
+            for pair in positions.windows(2) {
+                assert!(pair[0].x < pair[1].x);
+                assert!((pair[0].y - pair[1].y).abs() < 1., "width {width}");
+            }
+        }
+    }
 
     #[test]
     fn purchase_blocker_appears_below_the_description_and_updates_with_the_hive() {

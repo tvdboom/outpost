@@ -256,7 +256,7 @@ pub(super) fn notices(ctx: &egui::Context, hive: &Hive, day: u32, ui: &Interface
     if let Some((sent_on, start)) = ui.scavenge_sent_at
         && sent_on == day
         && let Some(trip) = hive.scavenging.filter(|trip| trip.sent_on == sent_on)
-        && ctx.input(|input| input.time) as f32 - start < expedition::FOOT_DEPARTURE_CALLOUT_SECS
+        && ui.hive_animation_time - start < expedition::FOOT_DEPARTURE_CALLOUT_SECS
     {
         expedition::callout(ctx, "Scavengers", trip.return_window());
         return;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::hive::{BroodPath, Culture, Evolution};
+use crate::hive::{BroodPath, Culture, Evolution, Side};
 
 const RIPE: f32 = 3.;
 const CAUSTIC: f32 = 7.;
@@ -53,7 +53,6 @@ impl Enemy {
 impl Battle {
     pub(crate) fn fermenting(&self) -> bool {
         self.phase == Phase::Night
-            && self.solo_opponent() != Some(crate::hive::Side::Hive)
             && self.hive.as_ref().is_some_and(|hive| {
                 hive.researched(Evolution::FermentationChamber)
                     && hive
@@ -180,8 +179,177 @@ impl Battle {
 
     fn next_echo(&self) -> Option<Kind> {
         let hive = self.hive.as_ref()?;
-        hive.assault_schedule.get(hive.spawned)?;
-        Some(hive.wave.get(hive.spawned)?.kind)
+        let kind = hive.wave.get(hive.spawned)?.kind;
+        if self.solo_opponent() == Some(Side::Hive) {
+            // Solo waves also contain group hatches. Echo duplicates one individual.
+            (hive.hatch_size(kind) == 1).then_some(kind)
+        } else {
+            hive.assault_schedule.get(hive.spawned)?;
+            Some(kind)
+        }
+    }
+
+    pub(super) fn automated_echo(&mut self) {
+        if self.solo_opponent() != Some(Side::Hive) {
+            return;
+        }
+        let hive = self.hive.as_ref().unwrap();
+        if !hive.researched(Evolution::FermentationChamber)
+            || !hive.cultures.prepared.contains(&Culture::Echo)
+            || hive.cultures.spent(Culture::Echo)
+            || !hive.can_pay_culture(Culture::Echo)
+            || self.time < hive.next_hatch
+        {
+            return;
+        }
+        let Some(kind) = self.next_echo() else {
+            return;
+        };
+        // Wait for the strongest remaining individual instead of copying a scout.
+        let strongest = hive.wave[hive.spawned..]
+            .iter()
+            .filter(|hatch| hive.hatch_size(hatch.kind) == 1)
+            .map(|hatch| hatch.kind.difficulty_level())
+            .max();
+        if strongest == Some(kind.difficulty_level()) {
+            self.activate_culture(Culture::Echo);
+        }
+    }
+
+    pub(super) fn tick_automated_cultures(&mut self, step: f64) {
+        if self.phase != Phase::Night || self.solo_opponent() != Some(Side::Hive) {
+            return;
+        }
+        let hive = self.hive.as_ref().unwrap();
+        if !hive.researched(Evolution::FermentationChamber) {
+            return;
+        }
+        let all_hatched = hive.spawned == hive.wave.len();
+        // Reassess the battlefield four times per second, and once before dawn.
+        if (self.time * 4.).floor() == ((self.time - step) * 4.).floor()
+            && !(all_hatched && self.hostiles() == 0)
+        {
+            return;
+        }
+        let candidate = hive
+            .cultures
+            .prepared
+            .into_iter()
+            .filter(|&culture| {
+                culture != Culture::Echo
+                    && !hive.cultures.spent(culture)
+                    && hive.can_pay_culture(culture)
+            })
+            .filter_map(|culture| {
+                self.automated_culture_score(culture, all_hatched)
+                    .map(|score| (culture, score))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((culture, _)) = candidate {
+            self.activate_culture(culture);
+        }
+    }
+
+    fn automated_culture_score(&self, culture: Culture, all_hatched: bool) -> Option<f32> {
+        let reactions = self.reactions(culture);
+        let &(first, _) = reactions.first()?;
+        match culture {
+            Culture::Bloom => {
+                let mut score = 0.;
+                let mut clouds = Vec::new();
+                let mut expiring = false;
+                for (i, reaction) in &reactions {
+                    match reaction {
+                        Reaction::Hatch(count) => score += *count as f32,
+                        Reaction::Acid(_) => score += 2.,
+                        Reaction::Cloud => clouds.push(self.enemies[*i].pos),
+                        _ => unreachable!(),
+                    }
+                    expiring |= self.enemies[*i]
+                        .remains_age()
+                        .is_some_and(|age| age >= EXPIRED - 1.);
+                }
+                let sheltered = self
+                    .enemies
+                    .iter()
+                    .filter(|enemy| {
+                        enemy.available()
+                            && clouds
+                                .iter()
+                                .any(|pos| enemy.pos.distance_squared(*pos) <= CLOUD_RADIUS.powi(2))
+                    })
+                    .count();
+                score += sheltered as f32 * 0.6;
+                (score >= 3. || ((all_hatched || expiring) && score >= 1.)).then_some(score)
+            }
+            Culture::Acid => {
+                let breaches = reactions.iter().any(|(_, reaction)| match reaction {
+                    Reaction::Acid(AcidTarget::Wall(tile)) => {
+                        self.wall_section(*tile).integrity < 0.25
+                    }
+                    Reaction::Acid(AcidTarget::Fence(panel)) => {
+                        self.fence.panel_integrity(*panel) < 0.25
+                    }
+                    _ => false,
+                });
+                let count = reactions.len();
+                (count >= 2 || breaches || all_hatched)
+                    .then_some(count as f32 * 2. + f32::from(breaches as u8))
+            }
+            Culture::Rebirth => {
+                let fallen = &self.enemies[first];
+                let cost = fallen.kind.breeding_cost();
+                let hive = self.hive.as_ref().unwrap();
+                let future = hive.wave[hive.spawned..]
+                    .iter()
+                    .map(|hatch| hatch.kind.breeding_cost());
+                let active = self
+                    .enemies
+                    .iter()
+                    .filter(|enemy| enemy.life > 0.)
+                    .map(|enemy| enemy.kind.breeding_cost());
+                let strongest = future.chain(active).max().unwrap_or(0);
+                (fallen.boss
+                    || cost >= 4 && cost >= strongest.saturating_sub(1)
+                    || (all_hatched && strongest == 0))
+                    .then_some(cost as f32 + if fallen.boss { 3. } else { 0. })
+            }
+            Culture::Molt => {
+                let mut score = 0.;
+                let mut valuable = false;
+                for (i, _) in &reactions {
+                    let enemy = &self.enemies[*i];
+                    let missing = 1. - enemy.life / enemy.max_life;
+                    let afflicted = enemy.burn > 0. || enemy.slow > 0.;
+                    score += missing.clamp(0., 0.25) + if afflicted { 0.1 } else { 0. };
+                    valuable |= (enemy.boss || enemy.kind.breeding_cost() >= 5) && missing >= 0.25;
+                }
+                (score >= 0.6 || valuable || (all_hatched && score >= 0.25))
+                    .then_some(score * 5. + f32::from(valuable as u8))
+            }
+            Culture::Pact => {
+                let engaged = reactions.iter().filter(|(i, _)| {
+                    let enemy = &self.enemies[*i];
+                    enemy.life >= enemy.max_life * 0.4
+                        && matches!(
+                            enemy.state,
+                            EnemyState::Attack { .. }
+                                | EnemyState::Breach { .. }
+                                | EnemyState::Assault { .. }
+                        )
+                });
+                let (count, elite) = engaged.fold((0, false), |(count, elite), (i, _)| {
+                    let enemy = &self.enemies[*i];
+                    (
+                        count + 1,
+                        elite || enemy.boss || enemy.kind.breeding_cost() >= 6,
+                    )
+                });
+                (elite || count >= 3 || (all_hatched && count >= 2))
+                    .then_some(count as f32 + if elite { 2. } else { 0. })
+            }
+            Culture::Echo => None,
+        }
     }
 
     pub(crate) fn culture_seconds_left(&self, culture: Culture) -> Option<f32> {
@@ -366,6 +534,162 @@ mod tests {
         battle.enemies.last_mut().unwrap().life = 0.;
     }
 
+    fn automated_setup(culture: Culture) -> Battle {
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.night = 8;
+        battle.start_night_with_rng(&mut fastrand::Rng::with_seed(1));
+        let hive = battle.hive.as_mut().unwrap();
+        hive.apply_cheat(true);
+        hive.cultures.prepared = [culture, if culture == Molt { Pact } else { Molt }];
+        hive.next_hatch = 1000.;
+        battle.time = 1.;
+        battle
+    }
+
+    #[test]
+    fn automated_culture_progression_prepares_and_funds_tactical_loadouts() {
+        let mut selected = [false; Culture::ALL.len()];
+        for night in [1, 4, 6, 8, 12] {
+            for seed in 0..16 {
+                for (fence, electric) in [(false, false), (true, false), (true, true)] {
+                    let mut hive = crate::hive::Hive::default();
+                    hive.begin_automated_night(night, &mut fastrand::Rng::with_seed(seed));
+                    hive.prepare_automated_cultures(night, fence, electric);
+                    assert_eq!(hive.researched(Evolution::FermentationChamber), night >= 4);
+                    if night < 4 {
+                        continue;
+                    }
+                    assert_eq!(hive.cultures.knows(Acid), night >= 6);
+                    assert_eq!(hive.cultures.knows(Rebirth), night >= 8);
+                    let [first, second] = hive.cultures.prepared;
+                    assert_ne!(first, second);
+                    for culture in [first, second] {
+                        assert!(hive.cultures.knows(culture));
+                        assert!(hive.spend_culture(culture));
+                        assert!(!hive.spend_culture(culture));
+                        selected[culture as usize] = true;
+                    }
+                }
+            }
+        }
+        assert!(selected.into_iter().all(|chosen| chosen));
+    }
+
+    #[test]
+    fn automated_cultures_wait_for_useful_combat_moments() {
+        let pos = Vec2::Y * (FORT + 20.);
+        let spent =
+            |battle: &Battle, culture| battle.hive.as_ref().unwrap().cultures.spent(culture);
+
+        let mut battle = automated_setup(Bloom);
+        remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        remains(&mut battle, Kind::StagBeetle, pos, 0.);
+        battle.tick(0.25);
+        assert!(!spent(&battle, Bloom));
+        for enemy in &mut battle.enemies {
+            enemy.state = EnemyState::Dead(3.);
+        }
+        battle.tick(0.25);
+        assert!(spent(&battle, Bloom));
+        assert_eq!(battle.hostiles(), 3);
+
+        let mut battle = automated_setup(Acid);
+        remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Acid));
+        remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        let wall = battle.wall;
+        battle.tick_automated_cultures(0.25);
+        assert!(spent(&battle, Acid));
+        assert!(battle.wall < wall);
+
+        let mut battle = automated_setup(Rebirth);
+        remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Rebirth));
+        remains(&mut battle, Kind::CrownTarantula, pos, 0.);
+        battle.tick_automated_cultures(0.25);
+        assert!(spent(&battle, Rebirth));
+        let revived = battle.enemies.last().unwrap();
+        assert_eq!(revived.kind, Kind::CrownTarantula);
+        assert_eq!(revived.life, revived.max_life * 0.5);
+
+        let mut battle = automated_setup(Molt);
+        for _ in 0..3 {
+            battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        }
+        battle.enemies[0].life *= 0.95;
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Molt));
+        for enemy in &mut battle.enemies {
+            enemy.life = enemy.max_life * 0.6;
+        }
+        battle.tick_automated_cultures(0.25);
+        assert!(spent(&battle, Molt));
+        assert!(
+            battle
+                .enemies
+                .iter()
+                .all(|enemy| enemy.life >= enemy.max_life * 0.84)
+        );
+
+        let mut battle = automated_setup(Pact);
+        for _ in 0..3 {
+            battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        }
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Pact));
+        for enemy in &mut battle.enemies {
+            enemy.state = EnemyState::Attack {
+                time: 0.,
+                landed: false,
+                barrier: Barrier::Wall,
+            };
+        }
+        battle.tick_automated_cultures(0.25);
+        assert!(spent(&battle, Pact));
+        assert!(
+            battle
+                .enemies
+                .iter()
+                .all(|enemy| enemy.ability_state.pact_left == 5.)
+        );
+    }
+
+    #[test]
+    fn automated_echo_waits_for_a_strong_individual_hatch_and_duplicates_it() {
+        use crate::hive::{Approach, Hatch};
+
+        let mut battle = automated_setup(Echo);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.wave = [Kind::WoodAnt, Kind::StagBeetle]
+            .map(|kind| Hatch {
+                kind,
+                approach: Approach::West,
+            })
+            .into();
+        hive.spawned = 0;
+        hive.next_hatch = battle.time;
+        battle.automated_echo();
+        assert!(!battle.hive.as_ref().unwrap().cultures.spent(Echo));
+        battle.spawn_hive_wave();
+        battle.time = battle.hive.as_ref().unwrap().next_hatch;
+        battle.automated_echo();
+        assert!(battle.hive.as_ref().unwrap().cultures.echo);
+        battle.spawn_hive_wave();
+        let beetles: Vec<_> = battle
+            .enemies
+            .iter()
+            .filter(|enemy| enemy.kind == Kind::StagBeetle)
+            .collect();
+        assert_eq!(beetles.len(), 2);
+        assert!(beetles.iter().all(|enemy| enemy.pos.x < 0.));
+        let hive = battle.hive.as_ref().unwrap();
+        assert_eq!(hive.spawned, 2);
+        assert!(!hive.cultures.echo);
+        assert!(hive.cultures.spent(Echo));
+    }
+
     #[test]
     fn culture_slots_and_unlocks_persist_without_precharging_or_spending_orders() {
         let mut battle = Battle::siege(Side::Hive);
@@ -412,6 +736,8 @@ mod tests {
         let hive = battle.hive.as_ref().unwrap();
         assert_eq!(hive.resources, [0; 3]);
         assert_eq!(hive.charges, 2);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
         battle.tick(0.05);
         assert_eq!(battle.phase, Phase::Day);
         let hive = battle.hive.as_ref().unwrap();
@@ -527,7 +853,9 @@ mod tests {
     #[test]
     fn echo_follows_redirect_and_does_not_change_the_standing_army() {
         let mut battle = setup();
+        battle.hive = Some(Default::default());
         let hive = battle.hive.as_mut().unwrap();
+        hive.apply_cheat(true);
         hive.cultures.prepared = [Echo, Molt];
         let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
         assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
@@ -551,6 +879,8 @@ mod tests {
         for use_bloom in [false, true] {
             let mut battle = setup();
             battle.start_night();
+            let hive = battle.hive.as_mut().unwrap();
+            hive.spawned = hive.wave.len();
             remains(&mut battle, Kind::WoodAnt, Vec2::Y * 670., 0.);
             assert!(!cast(&mut battle, Bloom));
             assert_eq!(battle.last_culture_chance(), Some(4.5));
@@ -570,7 +900,9 @@ mod tests {
         }
         let mut battle = setup();
         battle.start_night();
-        battle.hive.as_mut().unwrap().resources = [0; 3];
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
+        hive.resources = [0; 3];
         remains(&mut battle, Kind::WoodAnt, Vec2::Y * 670., 0.);
         battle.tick(0.05);
         assert_eq!(battle.phase, Phase::Day);

@@ -1,6 +1,6 @@
 use crate::combat::Kind;
 
-use super::{Approach, BroodStats, Hatch, Hive};
+use super::{Approach, BroodPath, BroodStats, Culture, Evolution, Hatch, Hive, Order};
 
 #[derive(Clone, Copy)]
 struct SoloWave {
@@ -92,6 +92,72 @@ impl SoloWave {
 }
 
 impl Hive {
+    pub(crate) fn prepare_automated_cultures(&mut self, night: u32, fence: bool, electric: bool) {
+        // The solo Hive's progression is driven by the night rather than a worker economy.
+        if night < 4 {
+            return;
+        }
+        for project in [
+            Evolution::EggStudies,
+            Evolution::EssenceForaging,
+            Evolution::FermentationChamber,
+        ] {
+            if !self.researched(project) {
+                let spec = project.spec();
+                self.resources[2] = self.resources[2].max(spec.essence);
+                self.evolution_points = self.evolution_points.max(spec.points);
+                self.apply(Order::Research(project), false, 0.);
+            }
+        }
+        for (culture, unlock_night) in [
+            (Culture::Acid, 6),
+            (Culture::Pact, 6),
+            (Culture::Rebirth, 8),
+            (Culture::Echo, 8),
+        ] {
+            if night >= unlock_night && !self.cultures.knows(culture) {
+                self.resources[2] = self.resources[2].max(Culture::UNLOCK_COST);
+                self.unlock_culture(culture);
+            }
+        }
+
+        let tier = self.solo_wave_tier.unwrap_or(1);
+        let elite = self
+            .wave
+            .iter()
+            .any(|hatch| hatch.kind.difficulty_level() > tier);
+        let boss = self
+            .wave
+            .iter()
+            .any(|hatch| hatch.kind.difficulty_level() > tier + 1);
+        let armor = self
+            .wave
+            .iter()
+            .filter(|hatch| hatch.kind.brood_path() == BroodPath::Armor)
+            .count();
+        let corpse = if self.cultures.knows(Culture::Rebirth) && boss {
+            Culture::Rebirth
+        } else if self.cultures.knows(Culture::Acid) && fence {
+            Culture::Acid
+        } else {
+            Culture::Bloom
+        };
+        let support = if self.cultures.knows(Culture::Echo) && elite && corpse != Culture::Rebirth {
+            Culture::Echo
+        } else if electric || armor * 3 >= self.wave.len() || !self.cultures.knows(Culture::Pact) {
+            Culture::Molt
+        } else {
+            Culture::Pact
+        };
+        self.cultures.prepared = [corpse, support];
+
+        // Budget the two casts, including their regular activation costs.
+        let [resin, essence] = corpse.cost();
+        let [support_resin, support_essence] = support.cost();
+        self.resources[1] = self.resources[1].max(resin + support_resin);
+        self.resources[2] = self.resources[2].max(essence + support_essence);
+    }
+
     pub(crate) fn begin_automated_night(&mut self, night: u32, rng: &mut fastrand::Rng) {
         let size = SoloWave::for_night(night);
         let tier = size.tier;

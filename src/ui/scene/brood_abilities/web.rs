@@ -2,16 +2,16 @@ use bevy::prelude::*;
 
 use super::super::{Art, Painter, smoothstep};
 use crate::{
-    combat::{Battle, Enemy, WebAttack},
-    hive::animation::ATTACK_IMPACT,
+    combat::{Battle, Enemy, Guard, WebAttack},
+    hive::animation::{ATTACK_IMPACT, AttackPhase, BroodMotion},
 };
 
 const MESH: u8 = 87;
 const BINDINGS: u8 = 88;
 const GLINT: u8 = 89;
 const NET_DEPTH: f32 = 6.38;
-const SPOKES: usize = 7;
-const RINGS: [f32; 5] = [0.24, 0.41, 0.58, 0.77, 1.];
+const SPOKES: usize = 6;
+const RINGS: [f32; 4] = [0.28, 0.49, 0.73, 1.];
 
 pub(in crate::ui::scene) fn spider_pose(web: WebAttack) -> (f32, f32, f32) {
     let t = web.time;
@@ -30,16 +30,39 @@ pub(in crate::ui::scene) fn spider_pose(web: WebAttack) -> (f32, f32, f32) {
     (progress, shift, 0.032 * load + 0.020 * shot)
 }
 
-pub(in crate::ui::scene) fn struggle(web: WebAttack, pos: Vec2) -> f32 {
-    (web.time * 29. + pos.x * 0.03 + pos.y * 0.02).sin() * (0.32 - 0.18 * web.pull())
+// The mouth in the painted attack advances independently of the body.
+// Sample the same cel as the sprite, including the second windup while reeling.
+pub(in crate::ui::scene) fn jaw_reach(progress: f32) -> f32 {
+    let last = (BroodMotion::Attack.frames() - 1) as f32;
+    let phase = AttackPhase::at((progress * last).round() / last, ATTACK_IMPACT);
+    0.205 - 0.063 * phase.load + 0.146 * phase.strike - 0.032 * phase.recoil
 }
 
-pub(in crate::ui::scene) fn victim_lift(web: WebAttack) -> Vec2 {
-    Vec2::Y * (web.pull() * std::f32::consts::PI).sin() * 9.
+pub(in crate::ui::scene) struct Victim {
+    pub center: Vec2,
+    pub rotation: f32,
+    pub scale: f32,
 }
 
-pub(in crate::ui::scene) fn victim_scale(web: WebAttack) -> f32 {
-    1. - 0.83 * smoothstep((web.pull() - 0.71) / 0.29)
+// Keep the bindings and the soldier together. Short threads tighten first.
+pub(in crate::ui::scene) fn victim(enemy: &Enemy, guard: Guard, web: WebAttack) -> Victim {
+    let mouth = enemy.web_mouth();
+    let anchor = guard.web_anchor().unwrap_or(guard.pos);
+    let offset = anchor - mouth;
+    let lag = (offset.length() / WebAttack::reach(enemy.size())).min(1.);
+    let t = (web.time - WebAttack::REEL) / (WebAttack::BITE - WebAttack::REEL);
+    let pull = smoothstep((t - 0.15 * lag) / 0.80);
+    let lift = (pull * std::f32::consts::PI).sin();
+    let side = enemy.facing.perp();
+    let swing = (offset.dot(side) * 0.075).tanh() * 8.;
+    let kick = (web.time * 24. + anchor.x * 0.12 + anchor.y * 0.09).sin();
+    // Draw them under the waiting fangs before the jaws spring forward.
+    let contact = enemy.pos + enemy.facing * (enemy.size() * jaw_reach(0.31));
+    Victim {
+        center: anchor.lerp(contact, pull) + (Vec2::Y * 10. + side * swing) * lift,
+        rotation: kick * (0.32 - 0.21 * pull) + swing * 0.08 * lift,
+        scale: 1. - smoothstep((t - 0.73 - lag * 0.10) / 0.17),
+    }
 }
 
 pub(in crate::ui::scene) fn draw(
@@ -58,14 +81,14 @@ pub(in crate::ui::scene) fn draw(
     let open = 1. - (1. - flight).powi(2);
     let pull = web.pull();
     if web.time < WebAttack::BITE {
-        draw_mesh(p, enemy, web, jaws, open, pull);
+        if pull < 0.8 {
+            draw_mesh(p, enemy, web, jaws, open, pull);
+        }
         for (index, guard) in battle.guards.iter().enumerate() {
             if guard.webbed_by() == Some(enemy.id) {
-                let center = guard.pos + victim_lift(web);
-                let axis = guard
-                    .facing
-                    .rotate(Vec2::from_angle(struggle(web, guard.pos)));
-                bind_soldier(p, index as u64, jaws, center, axis, web);
+                let pose = victim(enemy, *guard, web);
+                let axis = guard.facing.rotate(Vec2::from_angle(pose.rotation));
+                bind_soldier(p, index as u64, jaws, pose, axis, web);
             }
         }
     }
@@ -121,7 +144,9 @@ fn draw_mesh(p: &mut Painter, enemy: &Enemy, web: WebAttack, jaws: Vec2, open: f
             + tangent * (side * width * flare)
     };
     let mut strand = 0;
-    let opacity = smoothstep(open * 5.) * (1. - 0.72 * pull);
+    let opacity = smoothstep(open * 3.)
+        * (1. - smoothstep(pull / 0.8))
+        * (1. - 0.52 * smoothstep((web.time - WebAttack::CATCH) / 0.14));
     for spoke in 0..SPOKES {
         let side = 2. * spoke as f32 / (SPOKES - 1) as f32 - 1.;
         let tip = point(1., side);
@@ -131,8 +156,8 @@ fn draw_mesh(p: &mut Painter, enemy: &Enemy, web: WebAttack, jaws: Vec2, open: f
             enemy.id * 256 + strand,
             jaws,
             tip,
-            1.65,
-            opacity * 0.85,
+            1.05,
+            opacity * 0.74,
         );
         strand += 1;
 
@@ -140,9 +165,17 @@ fn draw_mesh(p: &mut Painter, enemy: &Enemy, web: WebAttack, jaws: Vec2, open: f
             let next = side + 2. / (SPOKES - 1) as f32;
             for ring in RINGS {
                 // Every cross-thread sags toward the mouth between its anchors.
-                let joint = point(ring - 0.027, (side + next) * 0.5);
+                let joint = point(ring * 0.94, (side + next) * 0.5);
                 for (from, to) in [(point(ring, side), joint), (joint, point(ring, next))] {
-                    silk(p, MESH, enemy.id * 256 + strand, from, to, 1.4, opacity);
+                    silk(
+                        p,
+                        MESH,
+                        enemy.id * 256 + strand,
+                        from,
+                        to,
+                        0.80,
+                        opacity * 0.78,
+                    );
                     strand += 1;
                 }
             }
@@ -150,23 +183,30 @@ fn draw_mesh(p: &mut Painter, enemy: &Enemy, web: WebAttack, jaws: Vec2, open: f
     }
 }
 
-fn bind_soldier(p: &mut Painter, id: u64, jaws: Vec2, center: Vec2, axis: Vec2, web: WebAttack) {
-    let alpha = 0.35 + 0.65 * smoothstep((web.time - WebAttack::CATCH) / 0.075);
-    let width = victim_scale(web) * 11.;
+fn bind_soldier(p: &mut Painter, id: u64, jaws: Vec2, pose: Victim, axis: Vec2, web: WebAttack) {
+    let alpha = smoothstep((web.time - WebAttack::CATCH) / 0.09) * pose.scale;
+    let width = pose.scale * 6.8;
+    let center = pose.center;
     let across = axis.perp();
     let front = center + axis * (width * 0.7);
     let back = center - axis * (width * 0.7);
-    silk(p, BINDINGS, id * 16, jaws, back, 1.7, alpha);
+    silk(p, BINDINGS, id * 16, jaws, back, 0.95, alpha * 0.64);
     for (index, (a, b)) in [
-        (front - across * width, front + across * width * 0.85),
-        (back - across * width * 0.9, back + across * width),
-        (back - across * width * 0.9, front + across * width * 0.85),
-        (front - across * width, back + across * width),
+        (back - across * width, front + across * width),
+        (back + across * width, front - across * width),
     ]
     .into_iter()
     .enumerate()
     {
-        silk(p, BINDINGS, id * 16 + index as u64 + 1, a, b, 1.9, alpha);
+        silk(
+            p,
+            BINDINGS,
+            id * 16 + index as u64 + 1,
+            a,
+            b,
+            0.85,
+            alpha * 0.50,
+        );
     }
 }
 
@@ -182,8 +222,8 @@ fn silk(p: &mut Painter, group: u8, id: u64, a: Vec2, b: Vec2, width: f32, alpha
         group,
         id * 2,
         Sprite::from_color(
-            Color::srgba(0.12, 0.18, 0.22, alpha * 0.48),
-            Vec2::new(length + 1., width + 2.4),
+            Color::srgba(0.07, 0.10, 0.12, alpha * 0.42),
+            Vec2::new(length + 0.4, width + 0.85),
         ),
         position - Vec2::Y * 0.8,
         NET_DEPTH,

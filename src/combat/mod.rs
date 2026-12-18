@@ -1298,6 +1298,22 @@ pub struct Fx {
     pub size: f32,
 }
 
+impl Fx {
+    // Keep the flight duration tied to ATTACK_IMPACT. The same effect then
+    // breaks into droplets at the target, without scheduling another hit.
+    pub(crate) const SPLASH_TIME: f32 = 0.21;
+
+    fn active(&self) -> bool {
+        match self.kind {
+            FxKind::DisturbedGround => true,
+            FxKind::Spit | FxKind::AcidLob | FxKind::EtchingSpit => {
+                self.age < self.life + Self::SPLASH_TIME
+            }
+            _ => self.age < self.life,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) enum EnemyMovement {
     Walking,
@@ -1400,10 +1416,12 @@ pub struct Battle {
     pub(crate) hive: Option<crate::hive::Hive>,
     #[serde(default)]
     pub(crate) local_side: crate::hive::Side,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lan: bool,
     #[serde(skip)]
     pub(crate) lan_guest: bool,
+    #[serde(skip)]
+    pub(crate) lan_offline: bool,
     #[serde(skip)]
     pub(crate) pending_actions: Vec<orders::PlayerOrder>,
     pub phase: Phase,
@@ -1529,7 +1547,8 @@ impl Battle {
     pub(crate) fn enable_siege(&mut self, side: crate::hive::Side) {
         self.practice = false;
         self.local_side = side;
-        self.hive.get_or_insert_with(Default::default);
+        self.hive
+            .get_or_insert_with(crate::hive::Hive::starting_colony);
     }
 
     pub(crate) fn winner(&self) -> Option<crate::hive::Side> {
@@ -1538,6 +1557,11 @@ impl Battle {
 
     pub(crate) fn solo_opponent(&self) -> Option<crate::hive::Side> {
         (self.hive.is_some() && !self.lan).then(|| self.local_side.other())
+    }
+
+    pub(crate) fn hive_needs_brood(&self) -> bool {
+        self.solo_opponent() != Some(crate::hive::Side::Hive)
+            && self.hive.as_ref().is_some_and(|hive| hive.army_size() == 0)
     }
 
     // The defender sees the same completed nights as the Hive. A tie gives
@@ -1658,6 +1682,7 @@ impl Battle {
             local_side: crate::hive::Side::Outpost,
             lan: false,
             lan_guest: false,
+            lan_offline: false,
             pending_actions: Vec::new(),
             night: 1,
             queued_night_skips: 0,
@@ -1757,7 +1782,7 @@ impl Battle {
     pub(crate) fn start_night_with_rng(&mut self, wave_rng: &mut fastrand::Rng) {
         use crate::hive::Side;
 
-        if self.phase != Phase::Day {
+        if self.phase != Phase::Day || self.hive_needs_brood() {
             return;
         }
         let opponent = self.solo_opponent();
@@ -1767,6 +1792,8 @@ impl Battle {
         if let Some(hive) = &mut self.hive {
             if opponent == Some(Side::Hive) {
                 hive.begin_automated_night(self.night, wave_rng);
+                let fence = self.fence.has_standing_panels();
+                hive.prepare_automated_cultures(self.night, fence, fence && self.fence.electric);
             } else {
                 hive.begin_night();
             }
@@ -2682,9 +2709,13 @@ impl Battle {
     }
 
     pub fn apply_cheat(&mut self, shift: bool) {
+        self.issue(orders::PlayerOrder::Cheat(shift));
+    }
+
+    fn apply_side_cheat(&mut self, side: crate::hive::Side, shift: bool) {
         use crate::hive::Side;
 
-        let advance_day = self.local_side == Side::Outpost || shift;
+        let advance_day = side == Side::Outpost || shift;
         match self.phase {
             Phase::Day if advance_day => self.night = self.night.saturating_add(1),
             Phase::Night if advance_day => {
@@ -2693,7 +2724,7 @@ impl Battle {
             Phase::Lost => return,
             _ => {}
         }
-        if self.local_side == Side::Hive {
+        if side == Side::Hive {
             if let Some(hive) = &mut self.hive {
                 hive.apply_cheat(shift);
                 if shift {
@@ -2785,8 +2816,7 @@ impl Battle {
         for fx in &mut self.effects {
             fx.age += dt;
         }
-        self.effects
-            .retain(|fx| fx.age < fx.life || matches!(fx.kind, FxKind::DisturbedGround));
+        self.effects.retain(Fx::active);
         self.total_time += dt;
         if self.phase == Phase::Night {
             self.time += step;
@@ -2795,6 +2825,7 @@ impl Battle {
                 self.time = self.duration;
             }
             if self.hive.is_some() {
+                self.automated_echo();
                 self.spawn_hive_wave();
             } else {
                 self.spawn_wave();
@@ -2821,6 +2852,7 @@ impl Battle {
         self.fire(dt);
         self.projectiles(dt);
         self.release_webbed_guards();
+        self.tick_automated_cultures(step);
         let opponent = self.solo_opponent();
         let player_hive = self.hive.is_some() && opponent != Some(Side::Hive);
         let hive_finished = self
@@ -2894,6 +2926,7 @@ impl Battle {
             return;
         }
         let slot = hive.spawned;
+        let echo = std::mem::take(&mut hive.cultures.echo);
         hive.spawned += 1;
         // A saved wave from before solo tiers were spaced out used the night as its tier.
         let solo_tier = hive
@@ -2936,29 +2969,30 @@ impl Battle {
         }
         let inner_hatch = later_wave && self.night >= 6 && count > 1 && slot % 3 == 2;
         if count > 1 {
-            self.spawn_hive_group(kind, count, side, bearing, inner_hatch);
+            self.spawn_hive_group(kind, count, side, bearing, inner_hatch, !close_hatch);
             return;
         }
-        // Mix field hatches in between the close hatches and perimeter formations.
-        if automated
-            && slot % 3 == 1
-            && !boss
-            && kind != Kind::RhinoBeetle
-            && self.try_spawn_in_clearing(kind, side)
-        {
-            return;
-        }
-        if (inner_hatch
-            || (kind.burrows() && !opening_boss)
-            || (close_hatch && !boss && kind != Kind::RhinoBeetle))
-            && self.try_spawn_from_approach(kind, boss, side, bearing, inner_hatch)
-        {
-            return;
-        }
-        if automated && kind == Kind::RhinoBeetle {
-            self.spawn_escorted_bastion(boss, bearing);
-        } else {
-            self.spawn_from(kind, boss, bearing);
+        for copy in 0..=u8::from(echo) {
+            let angle = f32::from(copy) * 0.12;
+            let bearing = bearing.rotate(Vec2::from_angle(angle));
+            // Most ordinary hatches can use the entire clearing between closer attacks.
+            if (!automated || (!close_hatch && !boss && kind != Kind::RhinoBeetle))
+                && self.try_spawn_in_clearing(kind, boss, side, angle, 0.)
+            {
+                continue;
+            }
+            if (inner_hatch
+                || (kind.burrows() && !opening_boss)
+                || (close_hatch && !boss && kind != Kind::RhinoBeetle))
+                && self.try_spawn_from_approach(kind, boss, side, bearing, inner_hatch)
+            {
+                continue;
+            }
+            if automated && kind == Kind::RhinoBeetle && copy == 0 {
+                self.spawn_escorted_bastion(boss, bearing);
+            } else {
+                self.spawn_from(kind, boss, bearing);
+            }
         }
     }
 
@@ -2987,6 +3021,9 @@ impl Battle {
             for copy in 0..=u8::from(echo) {
                 let angle = planned.angle + (self.rand() - 0.5) * 0.08 + f32::from(copy) * 0.07;
                 let bearing = side.rotate(Vec2::from_angle(angle));
+                if self.try_spawn_in_clearing(kind, boss, side, angle, planned.depth) {
+                    continue;
+                }
                 if !kind.burrows()
                     || !self.try_spawn_from_approach(kind, boss, side, bearing, false)
                 {
@@ -3175,6 +3212,7 @@ impl Battle {
         side: Vec2,
         bearing: Vec2,
         inner_hatch: bool,
+        spread_group: bool,
     ) {
         let mut rng = fastrand::Rng::with_seed(self.random);
         let formation = rng.u8(..3);
@@ -3221,6 +3259,12 @@ impl Battle {
                 let local = bearing / bearing.abs().max_element();
                 let close = local * (radius - depth).max(*inner.start());
                 let size = kind.size(false);
+                if spread_group
+                    && !inner_hatch
+                    && self.try_spawn_in_clearing(kind, false, side, angle, depth)
+                {
+                    continue;
+                }
                 let pos = if inner_hatch && self.hatch_is_clear(close, size) {
                     Some(close)
                 } else {
@@ -3268,29 +3312,74 @@ impl Battle {
         let dry = !self.moat
             || opening.abs().max_element() < MOAT_INNER
             || pos.abs().max_element() > MOAT_OUTER;
-        dry && [pos, opening]
-            .into_iter()
-            .all(|point| ground_exit_clear(self.hidden_scenery, &self.traps, point, size))
+        dry && [pos, opening].into_iter().all(|point| {
+            scenery::hatch_terrain_clear(point, size * 0.65 + 6.)
+                && ground_exit_clear(self.hidden_scenery, &self.traps, point, size)
+        })
     }
 
-    fn try_spawn_in_clearing(&mut self, kind: Kind, side: Vec2) -> bool {
-        let size = kind.size(false);
-        for _ in 0..16 {
-            // Sample by area across this side's whole sector, including the corners.
-            let depth = FIELD * self.rand().sqrt();
-            let across = depth * (self.rand() * 2. - 1.);
+    fn try_spawn_in_clearing(
+        &mut self,
+        kind: Kind,
+        boss: bool,
+        side: Vec2,
+        angle: f32,
+        rank_depth: f32,
+    ) -> bool {
+        let size = kind.size(boss);
+        let inner = *self.inner_hatch_edges().start() + size * 0.21;
+        let mut best = None;
+        let mut best_gap = f32::NEG_INFINITY;
+        for attempt in 0..32 {
+            // Sample by area across the whole sector. Formation lanes and ranks
+            // bias the roll, with the last attempts free to use all of the sand.
+            let bias = if attempt < 20 { 1. } else { 0. };
+            let depth = (inner * inner + (FIELD * FIELD - inner * inner) * self.rand()).sqrt()
+                - rank_depth * bias;
+            let across = depth * (self.rand() * 2. - 1. + angle.tan() * 0.6 * bias);
+            if depth < inner || across.abs() >= depth {
+                continue;
+            }
             let pos = side * depth + side.perp() * across;
-            if self.clearing_hatch_is_clear(pos, size)
-                && (kind.flies()
-                    || self
+            if !self.clearing_hatch_is_clear(pos, size)
+                || (!kind.flies()
+                    && !self
                         .navigation
                         .can_approach_fort(pos, size * 0.21, self.hidden_scenery))
             {
-                self.spawn_enemy(kind, false, pos, EnemyState::Emerging(0.));
-                return true;
+                continue;
+            }
+
+            let opening = pos + pos.normalize_or_zero() * size * 0.23;
+            // Prefer a fresh patch of sand over the current emergence holes and
+            // the dirt marks left behind by earlier arrivals.
+            let gap = self
+                .enemies
+                .iter()
+                .filter(|enemy| matches!(enemy.state, EnemyState::Emerging(_)))
+                .map(|enemy| (enemy.emergence_pos(), enemy.size()))
+                .chain(
+                    self.effects
+                        .iter()
+                        .filter(|fx| matches!(fx.kind, FxKind::DisturbedGround))
+                        .map(|fx| (fx.pos, fx.size)),
+                )
+                .map(|(other, other_size)| opening.distance(other) - (size + other_size) * 0.23)
+                .fold(f32::INFINITY, f32::min);
+            if gap > best_gap {
+                best = Some(pos);
+                best_gap = gap;
+            }
+            if gap >= 86. {
+                break;
             }
         }
-        false
+        if let Some(pos) = best {
+            self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
+            true
+        } else {
+            false
+        }
     }
 
     fn clearing_hatch_is_clear(&self, pos: Vec2, size: f32) -> bool {
@@ -3319,12 +3408,11 @@ impl Battle {
     }
 
     pub(crate) fn restore_hatch_sites(&mut self) {
-        let automated = self.solo_opponent() == Some(crate::hive::Side::Hive);
         for index in 0..self.enemies.len() {
             let enemy = &self.enemies[index];
             if !matches!(enemy.state, EnemyState::Emerging(_))
                 || self.hatch_is_clear(enemy.pos, enemy.size())
-                || (automated && self.clearing_hatch_is_clear(enemy.pos, enemy.size()))
+                || self.clearing_hatch_is_clear(enemy.pos, enemy.size())
             {
                 continue;
             }
@@ -3586,6 +3674,12 @@ impl Battle {
             .collect();
         for (index, enemy) in self.enemies.iter_mut().enumerate() {
             let escort = escorts[index];
+            if let Some((_, age)) = &mut enemy.ability_state.hatch {
+                *age += dt;
+                if *age >= BroodAbilityState::HATCH_TIME {
+                    enemy.ability_state.hatch = None;
+                }
+            }
             if enemy.kind == Kind::RhinoBeetle {
                 enemy.update_shell(guarding[index], dt);
             }
@@ -4114,6 +4208,7 @@ impl Battle {
                 let gnawer = self.enemies.last_mut().unwrap();
                 gnawer.facing = heading;
                 gnawer.ability_state.group = group;
+                gnawer.ability_state.hatch = Some((center, 0.));
             }
         }
         // Strikes aimed at a tower in this step are spent on it, including the killing blow.

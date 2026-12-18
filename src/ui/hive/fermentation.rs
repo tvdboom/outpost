@@ -61,7 +61,6 @@ fn culture_card(
         let compact = view.available_width() < 390.;
         let touch = mobile::compact(view.ctx().content_rect()) || ui.touch_input;
         let height = if touch { mobile::TAP_HEIGHT } else { 30. };
-        let [resin, essence] = culture.cost();
         view.horizontal_top(|view| {
             if let Some(texture) = ui.evolution_textures[art as usize] {
                 let edge = if compact {
@@ -78,9 +77,9 @@ fn culture_card(
                 );
             }
             view.vertical(|view| {
-                view.horizontal_wrapped(|view| {
+                view.horizontal(|view| {
                     view.label(RichText::new(culture.name()).size(17.).strong().color(INK));
-                    view.colored_label(MUTED, format!("{resin} Resin + {essence} Essence"));
+                    activation_costs(view, culture);
                 });
                 if !compact {
                     view.label(culture.description());
@@ -125,6 +124,32 @@ fn culture_card(
         }
     });
     order
+}
+
+fn activation_costs(view: &mut egui::Ui, culture: Culture) {
+    let [resin, essence] = culture.cost();
+    let costs = [
+        (Glyph::Resin, resin, "Resin"),
+        (Glyph::Essence, essence, "Essence"),
+    ];
+    let size = 13.;
+    let gap = 10.;
+    let (row, _) =
+        view.allocate_exact_size(vec2(view.available_width(), 18.), egui::Sense::hover());
+    let mut right = row.right_center();
+    for (icon, amount, resource) in costs.into_iter().rev() {
+        let left = currency_amount(view.painter(), right, icon, amount, ACCENT, size);
+        let bounds = egui::Rect::from_min_max(
+            egui::pos2(left, row.top()),
+            egui::pos2(right.x, row.bottom()),
+        );
+        let description = format!("{amount} {resource} per activation");
+        let response = view.interact(bounds, view.id().with(resource), egui::Sense::hover());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &description));
+        response.on_hover_text(description);
+        right.x = left - gap;
+    }
 }
 
 pub(super) fn night(view: &mut egui::Ui, battle: &Battle, hive: &Hive) -> Option<Order> {
@@ -266,4 +291,60 @@ pub(super) fn night(view: &mut egui::Ui, battle: &Battle, hive: &Hive) -> Option
         }
     }
     order
+}
+
+#[test]
+fn culture_costs_stay_in_the_top_right_on_desktop_and_mobile() {
+    use crate::ui::hud::CURRENCY_ICON_WIDTH;
+
+    let hive = Hive::default();
+    let mut ui = Interface::default();
+    ui.evolution_textures
+        .fill(Some(egui::load::SizedTexture::new(
+            egui::TextureId::User(50),
+            [320., 320.],
+        )));
+    for width in [520., 350., 280.] {
+        for culture in Culture::ALL {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width + 16., 300.));
+            let mut right = 0.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |view| {
+                    view.set_width(width);
+                    view.spacing_mut().item_spacing = vec2(10., 10.);
+                    right = view.next_widget_position().x + view.available_width();
+                    culture_card(view, &hive, &ui, culture, width >= 480.);
+                },
+            );
+            output.textures_delta.clear();
+            let text_rect = |label: &str| {
+                output.shapes.iter().find_map(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        return None;
+                    };
+                    let rect = text.visual_bounding_rect();
+                    (text.galley.text() == label && shape.clip_rect.contains_rect(rect))
+                        .then_some(rect)
+                })
+            };
+            let title = text_rect(culture.name()).unwrap();
+            let [resin, essence] = culture.cost();
+            let price = |amount, name| {
+                assert!(text_rect(&format!("{amount} {name}")).is_none());
+                text_rect(&format!("{amount}"))
+                    .unwrap_or_else(|| panic!("Missing {name} cost for {culture:?} at {width}"))
+            };
+            let resin = price(resin, "Resin");
+            let essence = price(essence, "Essence");
+            assert!(title.right() < resin.left() - CURRENCY_ICON_WIDTH);
+            assert!(resin.right() < essence.left() - CURRENCY_ICON_WIDTH);
+            assert!((title.center().y - essence.center().y).abs() < 4.);
+            assert!((right - essence.right()).abs() < 20.);
+        }
+    }
 }

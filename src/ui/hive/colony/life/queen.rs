@@ -1,5 +1,5 @@
 use bevy_egui::egui::{
-    self, Color32, Context, Id, Painter, Pos2, Shape, Vec2, emath::Rot2, epaint::Vertex,
+    self, Color32, Context, Id, Mesh, Painter, Pos2, Shape, Vec2, emath::Rot2, epaint::Vertex,
     load::SizedTexture, remap_clamp, vec2,
 };
 
@@ -8,7 +8,7 @@ use super::{DROP_AT, Floor, Map, grid, project, scale, shadow, smoothstep};
 const ART_SIZE: Vec2 = vec2(900., 450.);
 const OUTLET: Vec2 = vec2(857.7, 401.4);
 
-pub(super) fn animated_width(ctx: &Context, capacity: u32, unit: Vec2) -> f32 {
+pub(super) fn animated_width(ctx: &Context, capacity: u32, unit: Vec2, time: f32) -> f32 {
     const STARTING_CAPACITY: u32 = 10;
     const FULL_SIZE_CAPACITY: u32 = 21;
     let growth = remap_clamp(
@@ -21,7 +21,8 @@ pub(super) fn animated_width(ctx: &Context, capacity: u32, unit: Vec2) -> f32 {
     } else {
         0.
     };
-    let growth = ctx.animate_value_with_time(Id::new("hive-queen-growth"), growth, duration);
+    let growth =
+        super::super::animate_value(ctx, Id::new("hive-queen-growth"), growth, duration, time);
     // The shell keeps its aspect ratio even when the map stretches. Leave
     // the rear passage visible above a fully grown queen on wide screens.
     let width_limit = 224. * (ART_SIZE.x / ART_SIZE.y) * unit.y / unit.x;
@@ -56,12 +57,15 @@ impl Queen {
 
     pub(super) fn receive_food(&mut self, reach: f32, bite: f32) {
         // Ease out of the idle gesture, lower the head and close on the
-        // offered leaf. The worker follows this same animated jaw seam.
+        // offered food. The worker follows this same animated jaw seam.
         let pose = &mut self.pose;
         let nod = -0.085 + 0.045 * bite;
         pose.head = Rot2::from_angle(egui::lerp(pose.head.angle()..=nod, reach));
         pose.head_shift = egui::lerp(pose.head_shift..=vec2(-10., 6.), reach);
         pose.jaw_closure = egui::lerp(pose.jaw_closure..=0.98 * bite, reach);
+        // The feelers probe the offering, then flick apart as the jaws close.
+        pose.far_antenna = pose.far_antenna * Rot2::from_angle(reach * (-0.08 + 0.14 * bite));
+        pose.near_antenna = pose.near_antenna * Rot2::from_angle(reach * (0.12 - 0.18 * bite));
     }
 
     // Both sprites keep their aspect ratio on stretched maps.
@@ -69,13 +73,19 @@ impl Queen {
         self.contact(Self::MOUTH) + offset * (self.art_unit / self.art_unit.x)
     }
 
-    pub(super) fn draw(
-        &self,
-        painter: &Painter,
-        map: &Map,
-        texture: SizedTexture,
-        opacity: f32,
-    ) -> Pos2 {
+    pub(super) fn mesh(&self, map: &Map, texture: SizedTexture, opacity: f32) -> Mesh {
+        let tint = Color32::from_rgb(224, 205, 185).gamma_multiply(opacity);
+        grid(texture.id, [64, 36], |uv| {
+            let point = art_point(uv);
+            Vertex {
+                pos: project(map, self.contact(point)),
+                uv: (point / ART_SIZE).to_pos2(),
+                color: tint,
+            }
+        })
+    }
+
+    pub(super) fn draw(&self, painter: &Painter, map: &Map, mesh: Mesh, opacity: f32) -> Pos2 {
         let size = ART_SIZE * self.art_unit * scale(map);
         shadow(
             painter,
@@ -83,15 +93,6 @@ impl Queen {
             vec2(0.51, 0.22) * size,
             0.78 * opacity,
         );
-        let tint = Color32::from_rgb(224, 205, 185).gamma_multiply(opacity);
-        let mesh = grid(texture.id, [64, 36], |uv| {
-            let point = art_point(uv);
-            Vertex {
-                pos: project(map, self.contact(point)),
-                uv: (point / ART_SIZE).to_pos2(),
-                color: tint,
-            }
-        });
         painter.add(Shape::mesh(mesh));
         project(map, self.contact(OUTLET))
     }
@@ -115,6 +116,7 @@ struct Pose {
     breath: f32,
     abdomen_breath: f32,
     egg_phase: f32,
+    lay_age: f32,
     contraction: f32,
     head: Rot2,
     head_shift: Vec2,
@@ -134,6 +136,7 @@ impl Pose {
             breath: breath.sin(),
             abdomen_breath: (breath - 0.5).sin(),
             egg_phase: breath - 1.1,
+            lay_age: age - DROP_AT,
             contraction: smoothstep((age - (DROP_AT - 0.64)) / 0.64)
                 * (1. - smoothstep((age - DROP_AT) / 0.74)),
             head: Rot2::from_angle(
@@ -156,9 +159,13 @@ impl Pose {
         let tail = smoothstep((x - 690.) / 100.);
         let shell = abdomen * (above_feet + (1. - above_feet) * tail);
         let breathing = (point - vec2(554., 187.)) * vec2(0.027, 0.052);
+        // A contraction travels from the base to the outlet just before release.
+        // The front of the shell lifts first, with the feet still bearing weight.
+        let wave = gesture(self.lay_age + 1.02 - 0.62 * abdomen, 0.36, 0.08, 0.52);
         let strain = self.contraction * shell * (0.62 + 0.38 * y / ART_SIZE.y);
         let mut offset = vec2(0., -3.2 * above_feet * self.breath)
             + breathing * (shell * self.abdomen_breath)
+            + vec2(5., -10.) * (wave * above_feet * smoothstep((x - 250.) / 155.))
             + vec2(16.2, 29.25) * strain;
 
         if x < 298. {
@@ -168,7 +175,7 @@ impl Pose {
             // The softer, egg-filled part of the abdomen follows the shell with a delay.
             let membrane = falloff((point - vec2(706., 227.)) / vec2(196., 132.));
             let roll = (self.egg_phase - 0.009 * (x - 600.)).sin();
-            offset += vec2(3.2, 4.8) * (membrane * roll);
+            offset += vec2(3.2, 4.8) * (membrane * roll) + vec2(6., 11.) * (membrane * wave);
         }
         point + offset
     }

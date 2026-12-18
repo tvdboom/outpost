@@ -552,6 +552,9 @@ fn day_overview_panels_open_and_dismiss_without_interrupting_report_controls() {
         };
         for _ in 0..2 {
             battle.start_night();
+            if let Some(hive) = &mut battle.hive {
+                hive.spawned = hive.wave.len();
+            }
             battle.time = battle.duration;
             battle.tick(0.01);
         }

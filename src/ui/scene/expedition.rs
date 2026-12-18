@@ -350,32 +350,71 @@ pub(super) fn draw(
             }
             let step = (age * 20.).sin();
             let y = ExpeditionAnimation::scout_y(age);
-            let pos = Vec2::new(scout_x(y) + offset + step * 0.9, y + step * 1.2);
+            let pos = Vec2::new(scout_x(y) + offset, y);
             let facing = Vec2::new(scout_x(y - 1.) - scout_x(y + 1.), -2.);
-            p.sprite(
-                EXPEDITION_GROUP,
+            draw_walker(
+                p,
+                art,
                 u64::from(scout),
-                walking_soldier(
-                    art,
-                    step,
-                    1.,
-                    tint.with_alpha((age * 5.).min(1.) * opacity_at(y)),
-                ),
                 pos,
                 3.5,
-                north_angle(facing * direction) + step * 0.08,
+                north_angle(facing * direction),
+                step,
+                1.,
+                tint.with_alpha((age * 5.).min(1.) * opacity_at(y)),
             );
         }
     }
 }
 
-fn walking_soldier(art: &Art, step: f32, scale: f32, color: Color) -> Sprite {
-    Sprite {
-        image: art.expedition_scout.clone(),
-        custom_size: Some(SCOUT_SIZE * scale + Vec2::Y * (step * 1.5)),
-        color,
-        ..default()
+#[allow(clippy::too_many_arguments)]
+fn draw_walker(
+    p: &mut Painter,
+    art: &Art,
+    id: u64,
+    pos: Vec2,
+    depth: f32,
+    angle: f32,
+    step: f32,
+    scale: f32,
+    color: Color,
+) {
+    let axis = Vec2::from_angle(angle);
+    let hips = pos + axis.rotate(Vec2::new(0.55 * step, -1.65)) * scale;
+    // The scout carries a pack. Use the extended boot on both sides, pivoting
+    // under the hem so the pack keeps its shape through a stride.
+    for (foot, side) in [-1., 1.].into_iter().enumerate() {
+        let reach = 7. + side * step * 2.5;
+        p.sprite(
+            EXPEDITION_GROUP,
+            20 + id * 2 + foot as u64,
+            Sprite {
+                image: art.expedition_scout.clone(),
+                rect: Some(Rect::new(29., 90., 51., 148.)),
+                custom_size: Some(Vec2::new(5.1, reach) * scale),
+                flip_x: side < 0.,
+                color,
+                ..default()
+            },
+            hips + axis.rotate(Vec2::new(side * 2.25, -reach * 0.5)) * scale,
+            depth - 0.01,
+            angle + side * 0.065,
+        );
     }
+    p.sprite(
+        EXPEDITION_GROUP,
+        id,
+        Sprite {
+            image: art.expedition_scout.clone(),
+            rect: Some(Rect::new(0., 0., 66., 93.)),
+            custom_size: Some(Vec2::new(SCOUT_SIZE.x, 14.) * scale),
+            color,
+            ..default()
+        },
+        hips + axis.perp() * ((5.9 + step * step * 0.52) * scale),
+        depth,
+        angle + step * 0.07,
+    );
 }
 
 fn draw_jeep_crew(
@@ -398,18 +437,16 @@ fn draw_jeep_crew(
         };
         if pose.boarding < 1. {
             let step = (pose.age * 20.).sin() * (1. - pose.boarding);
-            p.sprite(
-                EXPEDITION_GROUP,
+            draw_walker(
+                p,
+                art,
                 11 + index,
-                walking_soldier(
-                    art,
-                    step,
-                    1. - 0.32 * pose.boarding,
-                    tint.with_alpha(tint.alpha() * (pose.age * 6.).min(1.) * (1. - pose.boarding)),
-                ),
-                pose.position + pose.facing.perp() * (step * 0.9),
+                pose.position,
                 3.6,
-                north_angle(pose.facing * direction) + step * 0.08,
+                north_angle(pose.facing * direction),
+                step,
+                1. - 0.32 * pose.boarding,
+                tint.with_alpha(tint.alpha() * (pose.age * 6.).min(1.) * (1. - pose.boarding)),
             );
         }
         if pose.boarding > 0. {

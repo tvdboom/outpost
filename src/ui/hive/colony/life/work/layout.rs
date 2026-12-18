@@ -2,12 +2,13 @@ use std::sync::OnceLock;
 
 use bevy_egui::egui::{Pos2, pos2, vec2};
 
-use super::{CHAMBER_WORKER_LIMIT, Path, Queen, Stage};
+use super::{CHAMBER_WORKER_LIMIT, Path, Queen, Stage, WorkerRole};
 
 pub(super) struct Station {
     pub path: Path,
     pub source: Pos2,
     pub destination: Pos2,
+    pub source_in_tunnel: bool,
 }
 
 pub(super) const FERMENTATION: [(Pos2, Pos2); 2] = [
@@ -31,23 +32,32 @@ pub(super) struct Routes {
 }
 
 #[rustfmt::skip]
-pub(super) fn biomass_station(stage: Stage, queen: &Queen) -> Station {
-    let mut points = match stage {
-        Stage::Starter => vec![
+pub(super) fn forage_station(stage: Stage, queen: &Queen, role: WorkerRole) -> Station {
+    let floor = stage.floor();
+    let source_in_tunnel = role != WorkerRole::Biomass;
+    let mut points = match (source_in_tunnel, stage) {
+        (true, _) => floor.scavenger_tunnel().iter().rev().copied()
+            .chain(floor.west_approach.last().copied()).collect::<Vec<_>>(),
+        (false, Stage::Starter) => vec![
             pos2(163., 161.), pos2(235., 179.), pos2(253., 209.), pos2(295., 232.),
         ],
-        Stage::Growing => vec![
+        (false, Stage::Growing) => vec![
             pos2(121., 163.), pos2(202., 179.), pos2(259., 187.), pos2(303., 195.), pos2(341., 218.),
         ],
-        Stage::Expanded | Stage::Mature => vec![
+        (false, Stage::Expanded | Stage::Mature) => vec![
             pos2(66., 135.), pos2(151., 151.), pos2(203., 153.), pos2(250., 170.), pos2(261., 202.),
         ],
+    };
+    let source = if source_in_tunnel {
+        points[0] + (points[0] - points[1]).normalized() * 12.
+    } else {
+        biomass_source(stage)
     };
     // Leave the ramp at the bend. As the queen grows, the crossing to her
     // front gets shorter. Idle head movement must not move the whole trail.
     let wide = matches!(stage, Stage::Expanded | Stage::Mature);
     let ramp_end = if wide { 366. } else { 340. };
-    points.extend(stage.floor().west_approach.iter().rev().skip(1).take_while(|p| p.y <= ramp_end));
+    points.extend(floor.west_approach.iter().rev().skip(1).take_while(|p| p.y <= ramp_end));
     let bend = *points.last().unwrap();
     let destination = queen.landmark(Queen::MOUTH);
     let feet = destination + vec2(-29., 19.);
@@ -66,8 +76,9 @@ pub(super) fn biomass_station(stage: Stage, queen: &Queen) -> Station {
     points.extend([turn, incline, feet]);
     Station {
         path: Path::new(points),
-        source: biomass_source(stage),
+        source,
         destination,
+        source_in_tunnel,
     }
 }
 
@@ -77,11 +88,11 @@ fn study_stations(stage: Stage) -> [Station; CHAMBER_WORKER_LIMIT] {
     let (pool, ledges) = match stage {
         Stage::Starter => (pos2(182., 507.), [
             (231., 541.), (183., 537.), (262., 518.), (124., 534.), (274., 550.),
-            (216., 569.), (151., 552.), (275., 487.), (181., 568.), (253., 570.),
+            (216., 569.), (151., 540.), (275., 487.), (203., 548.), (253., 570.),
         ]),
         Stage::Growing => (pos2(205., 507.), [
             (276., 546.), (322., 518.), (226., 571.), (345., 484.), (307., 567.),
-            (264., 590.), (197., 597.), (340., 550.), (375., 514.), (353., 454.),
+            (264., 590.), (201., 601.), (329., 540.), (375., 514.), (353., 454.),
         ]),
         Stage::Expanded | Stage::Mature => (pos2(196., 540.), [
             (303., 593.), (350., 551.), (247., 616.), (369., 505.), (338., 610.),
@@ -96,6 +107,7 @@ fn study_stations(stage: Stage) -> [Station; CHAMBER_WORKER_LIMIT] {
             path: Path::new(vec![ledge - along_rim * 7., ledge + along_rim * 7.]),
             source: ledge - along_rim * 7. + inward * 12.,
             destination: ledge + along_rim * 7. + inward * 12.,
+            source_in_tunnel: false,
         }
     })
 }

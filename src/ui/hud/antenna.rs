@@ -4,7 +4,7 @@ use bevy_egui::egui::{
 };
 
 use super::{
-    Glyph, day_panel_transform, icon_button, row_surface, scaled_panel,
+    day_panel_transform, row_surface, scaled_panel,
     status::{StatusIcon, status_icon},
     within_popover, within_popover_path,
 };
@@ -22,7 +22,7 @@ use crate::{
 
 pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interface) {
     let target = FortTarget::Antenna;
-    let selected = ui.selected == Some(target);
+    let selected = ui.touch_input && ui.selected == Some(target);
     let offset = (ANTENNA_POS - ui.map_center) / ui.map_scale;
     let anchor = vp.center() + vec2(offset.x, -offset.y);
     let half_size = ANTENNA_SIZE * 0.5 / ui.map_scale;
@@ -65,43 +65,29 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         area.fixed_pos(Pos2::new(x, anchor.y - 42.))
     };
     let response = area.show(ctx, |view| {
-        window_frame()
-            .inner_margin(12)
-            .show(view, |view| {
-                view.set_width(width - 26.);
-                // Allow the scroll area to grow when the viewport gets taller.
-                view.set_max_height(local_vp.height());
-                view.spacing_mut().item_spacing.y = 5.;
-                let close = header(view, ui, selected);
-                let (row_height, reserved_height) = if ui.touch_input {
-                    (mobile::TAP_HEIGHT, 220.)
-                } else {
-                    (37., 112.)
-                };
-                let scroll = egui::ScrollArea::vertical()
-                    .auto_shrink([false, true])
-                    .max_height((local_vp.height() - reserved_height).max(56.))
-                    .show(view, |view| settings(view, battle, row_height));
-                scrollbar_cursor(view, scroll);
-                close
-            })
-            .inner
+        window_frame().inner_margin(12).show(view, |view| {
+            view.set_width(width - 26.);
+            // Allow the scroll area to grow when the viewport gets taller.
+            view.set_max_height(local_vp.height());
+            view.spacing_mut().item_spacing.y = 5.;
+            header(view, ui);
+            let (row_height, reserved_height) = if ui.touch_input {
+                (mobile::TAP_HEIGHT, 220.)
+            } else {
+                (37., 112.)
+            };
+            let scroll = egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height((local_vp.height() - reserved_height).max(56.))
+                .show(view, |view| settings(view, battle, row_height));
+            scrollbar_cursor(view, scroll);
+        });
     });
-    if response.inner {
-        ui.selected = None;
-        ui.antenna_popover = None;
-    } else {
-        ui.antenna_popover = Some(transform * response.response.rect);
-    }
+    ui.antenna_popover = Some(transform * response.response.rect);
 }
 
-fn header(view: &mut egui::Ui, ui: &Interface, selected: bool) -> bool {
+fn header(view: &mut egui::Ui, ui: &Interface) {
     let art_size = vec2(66., 72.);
-    let close_size = if ui.touch_input {
-        mobile::TAP_HEIGHT
-    } else {
-        23.
-    };
     view.horizontal(|view| {
         view.spacing_mut().item_spacing.x = 8.;
         let (art, _) = view.allocate_exact_size(art_size, Sense::hover());
@@ -122,8 +108,7 @@ fn header(view: &mut egui::Ui, ui: &Interface, selected: bool) -> bool {
                 Color32::WHITE,
             );
         }
-        let close_width = if selected { close_size + 8. } else { 0. };
-        let title_width = (view.available_width() - close_width).max(0.);
+        let title_width = view.available_width();
         view.allocate_ui_with_layout(
             vec2(title_width, art_size.y),
             egui::Layout::top_down(egui::Align::Min),
@@ -143,16 +128,7 @@ fn header(view: &mut egui::Ui, ui: &Interface, selected: bool) -> bool {
                 );
             },
         );
-        selected
-            && view
-                .allocate_ui_with_layout(
-                    vec2(close_size, art_size.y),
-                    egui::Layout::top_down(egui::Align::Center),
-                    |view| icon_button(view, Glyph::Close, "Close", close_size),
-                )
-                .inner
-    })
-    .inner
+    });
 }
 
 fn settings(view: &mut egui::Ui, battle: &mut Battle, row_height: f32) {

@@ -158,16 +158,14 @@ fn overview_entry(
     let boss = kind == Kind::CrownTarantula;
     let stats = solo_night.map_or_else(|| kind.stats(boss), |night| kind.solo_stats(boss, night));
     profile(view, kind, boss, texture, side, |view| {
-        view.horizontal_wrapped(|view| {
-            combat_stats(
-                view,
-                &spec,
-                stats.health,
-                stats.damage,
-                stats.armor,
-                STAT_FONT,
-            );
-        });
+        combat_stats(
+            view,
+            &spec,
+            stats.health,
+            stats.damage,
+            stats.armor,
+            STAT_FONT,
+        );
     });
 }
 
@@ -199,8 +197,8 @@ fn profile(
     let notes = |view: &mut egui::Ui| tactical_notes(view, kind, boss, side);
     let width = view.available_width();
     if width >= 665. {
-        let stats_width = 184.;
-        let notes_width = (width * 0.26).clamp(170., 216.);
+        let stats_width = 216.;
+        let notes_width = (width * 0.29).clamp(190., 250.);
         let gap = view.spacing().item_spacing.x;
         view.horizontal_top(|view| {
             let identity_width = width - stats_width - notes_width - 2. * gap;
@@ -243,15 +241,12 @@ pub(super) fn draw_selected(
         profile(view, enemy.kind, enemy.boss, texture, side, |view| {
             level(view, enemy);
             health(view, enemy);
-            view.horizontal_wrapped(|view| live_stats(view, enemy));
+            live_stats(view, enemy);
         });
     });
 }
 
 fn level(view: &mut egui::Ui, enemy: &Enemy) {
-    if enemy.boss {
-        view.label(caption("Boss", ACCENT));
-    }
     view.label(
         RichText::new(format!("Level {}", enemy.kind.difficulty_level()))
             .size(13.)
@@ -260,15 +255,15 @@ fn level(view: &mut egui::Ui, enemy: &Enemy) {
 }
 
 fn health(view: &mut egui::Ui, enemy: &Enemy) {
-    let health = enemy.life.ceil();
-    let max_health = enemy.max_life.ceil();
+    let health = compact_stat(enemy.life.ceil());
+    let max_health = compact_stat(enemy.max_life.ceil());
     view.add(
         egui::ProgressBar::new(enemy.life / enemy.max_life)
             .desired_height(19.)
             .corner_radius(2)
             .fill(Color32::from_rgb(170, 53, 49))
             .text(
-                RichText::new(format!("{health:.0} / {max_health:.0}"))
+                RichText::new(format!("{health} / {max_health}"))
                     .size(12.)
                     .strong()
                     .color(Color32::WHITE),
@@ -317,7 +312,7 @@ pub(super) fn draw(ctx: &egui::Context, enemy: &Enemy, texture: Option<TextureId
             });
         });
         view.separator();
-        view.horizontal_wrapped(|view| live_stats(view, enemy));
+        live_stats(view, enemy);
         view.separator();
         tactical_notes(view, enemy.kind, enemy.boss, side);
     });
@@ -369,6 +364,15 @@ pub(crate) fn stat(
     response.on_hover_text(description);
 }
 
+fn compact_stat(value: f32) -> String {
+    if value < 1000. {
+        return format!("{value:.0}");
+    }
+    // Round to the nearest hundred, rounding exact halfway values down.
+    let thousands = (value / 100. - 0.5).ceil() / 10.;
+    format!("{thousands}K")
+}
+
 pub(crate) fn combat_stats(
     view: &mut egui::Ui,
     spec: &EnemySpec,
@@ -381,34 +385,37 @@ pub(crate) fn combat_stats(
     let damage_per_second = strike_damage / spec.interval;
     let armor_percent = armor * 100.;
     let meters_per_second = world_to_meters(spec.speed);
-    stat(
-        view,
-        Glyph::Health,
-        &format!("{health:.0}"),
-        "Health",
-        font_size,
-    );
-    stat(
-        view,
-        Glyph::Damage,
-        &format!("{damage_per_second:.0}"),
-        "Damage per second",
-        font_size,
-    );
-    stat(
-        view,
-        Glyph::Shield,
-        &format!("{armor_percent:.0}%"),
-        "Armor",
-        font_size,
-    );
-    stat(
-        view,
-        Glyph::Speed,
-        &format!("{meters_per_second:.1}"),
-        "Base movement speed",
-        font_size,
-    );
+    view.horizontal_wrapped(|view| {
+        view.spacing_mut().item_spacing.x = 6.;
+        stat(
+            view,
+            Glyph::Health,
+            &compact_stat(health),
+            "Health",
+            font_size,
+        );
+        stat(
+            view,
+            Glyph::Damage,
+            &compact_stat(damage_per_second),
+            "Damage per second",
+            font_size,
+        );
+        stat(
+            view,
+            Glyph::Shield,
+            &format!("{armor_percent:.0}%"),
+            "Armor",
+            font_size,
+        );
+        stat(
+            view,
+            Glyph::Speed,
+            &format!("{meters_per_second:.1}"),
+            "Base movement speed",
+            font_size,
+        );
+    });
 }
 
 pub(crate) fn tactical_notes(view: &mut egui::Ui, kind: Kind, boss: bool, side: Side) {
@@ -443,8 +450,14 @@ pub(crate) fn tactical_notes(view: &mut egui::Ui, kind: Kind, boss: bool, side: 
         view.spacing_mut().item_spacing = egui::vec2(6., 2.);
         note(view, "Size", ACCENT, kind.size_class(boss).name());
         note(view, "Threat", threat_color, threat);
-        if kind.has_special_ability(Trait::Web) {
-            note(view, "Web", threat_color, Trait::Web.name());
+        let abilities = kind.special_abilities();
+        if !abilities.is_empty() {
+            let description = abilities
+                .iter()
+                .map(|ability| ability.name())
+                .collect::<Vec<_>>()
+                .join("\n");
+            note(view, "Ability", threat_color, &description);
         }
         note(view, "Counter", counter_color, counter);
     });
@@ -560,7 +573,6 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
         "Strength ×1.00",
         "Night 1 stats",
         "CROSSING",
-        "ABILITY",
         "AURA",
         "Crown tarantula",
     ] {
@@ -586,6 +598,8 @@ fn enemy_overview_scrolls_through_all_brood_tiers() {
     let bottom = frame(vec![]);
     assert!(visible(&bottom.shapes, "Level 10"));
     assert!(visible(&bottom.shapes, "Crown tarantula"));
+    assert!(visible(&bottom.shapes, "ABILITY"));
+    assert!(visible(&bottom.shapes, Trait::Web.name()));
     assert!(!visible(&bottom.shapes, "Strength ×10.00"));
     assert!(visible(&bottom.shapes, "Ash shroud"));
     assert!(!visible(&bottom.shapes, "Bark ripper"));
@@ -629,6 +643,46 @@ fn tactical_notes_align_wrapped_counters_in_both_factions() {
         assert_eq!(left("Tiny"), left("Swarm attacker"));
         assert_eq!(left("Swarm attacker"), left(counter));
         assert!(text_shape(counter).unwrap().galley.rows.len() > 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tactical_notes_include_every_special_ability() {
+    for kind in Kind::HIVE {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |view| {
+            tactical_notes(view, kind, kind == Kind::CrownTarantula, Side::Hive);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        let abilities = kind.special_abilities();
+        assert_eq!(labels.contains(&"ABILITY"), !abilities.is_empty());
+        for ability in abilities {
+            assert!(labels.iter().any(|label| label.contains(ability.name())));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_statistics_round_to_one_decimal_in_thousands() {
+    for (value, label) in [
+        (999., "999"),
+        (1000., "1K"),
+        (1380., "1.4K"),
+        (2550., "2.5K"),
+        (2551., "2.6K"),
+        (20000., "20K"),
+    ] {
+        assert_eq!(compact_stat(value), label);
     }
 }
 
@@ -702,7 +756,7 @@ fn armored_boss_card_wraps_near_the_window_edge() {
                     .unwrap_or_else(|| panic!("missing {label}"))
             };
             let level_y = label_y("Level 10");
-            let health_y = label_y("13657 / 20000");
+            let health_y = label_y("13.7K / 20K");
             let size_y = label_y("SIZE");
             assert!(level_y < health_y && health_y < size_y);
             assert!(
@@ -710,18 +764,24 @@ fn armored_boss_card_wraps_near_the_window_edge() {
                     .iter()
                     .any(|(label, _)| label.starts_with("Strength"))
             );
-            for label in ["20000", "1134", "78%", "8.3"] {
+            for label in ["20K", "1.1K", "78%", "8.3"] {
                 assert!((health_y..size_y).contains(&label_y(label)), "{label}");
+                assert!((label_y(label) - label_y("20K")).abs() < 2., "{label}");
             }
             assert!(label_y("Crown tarantula") < level_y);
-            assert!(size_y < label_y("THREAT") && label_y("THREAT") < label_y("COUNTER"));
+            assert!(!labels.iter().any(|(label, _)| *label == "BOSS"));
+            assert!(size_y < label_y("THREAT") && label_y("THREAT") < label_y("ABILITY"));
+            assert!(label_y("ABILITY") < label_y("COUNTER"));
+            assert!(label_y(Trait::Web.name()) < label_y("COUNTER"));
             assert!(label_y("Huge") < label_y("THREAT"));
             assert!(label_y("THREAT") < label_y("Armor-piercing attacks cut through heavy armor."));
             assert!(!labels.iter().any(|(label, _)| label.contains("m/s")));
             assert!(!labels.iter().any(|(label, _)| *label == "ILLUMINATED"));
-            assert!(!labels.iter().any(|(label, _)| {
-                *label == "ABILITY" || *label == boss.kind.brood().description
-            }));
+            assert!(
+                !labels
+                    .iter()
+                    .any(|(label, _)| *label == boss.kind.brood().description)
+            );
             assert!(
                 ctx.tessellate(output.shapes, output.pixels_per_point)
                     .iter()

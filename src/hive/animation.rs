@@ -131,8 +131,11 @@ pub(crate) const COLONY_BROOD_WIDTH: u32 = 104;
 pub(crate) const COLONY_BROOD_HEIGHT: u32 = 88;
 pub(crate) const COLONY_BROOD_FOOT_Y: f32 = 57.;
 pub(crate) const COLONY_BROOD_FLOOR_TILT: f32 = 0.56;
-pub(crate) const HEAVY_STRIDE: f32 = 18.;
-pub(crate) const CROWN_STRIDE: f32 = 19.;
+// Distance travelled by a planted toe in model space, in colony sheet order.
+// The baker and playback must use the same sweep for each species.
+pub(crate) const COLONY_FOOT_SWEEP: [f32; 14] = [
+    12., 14., 7., 9., 10., 15., 13., 17., 14., 20., 20., 18., 18., 19.,
+];
 pub(crate) const SWING_FRACTION: f32 = 0.4;
 
 #[derive(Clone, Copy)]

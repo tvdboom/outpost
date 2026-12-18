@@ -219,6 +219,7 @@ fn a_player_hive_reaches_dawn_as_soon_as_the_last_brood_dies() {
     ] {
         let mut battle = Battle::siege(side);
         battle.lan = lan;
+        battle.hive = Some(Default::default());
         let ant = Hatch {
             kind: Kind::WoodAnt,
             approach: Approach::West,
@@ -385,6 +386,9 @@ fn research_upgrades_require_their_foundations_and_survive_a_save() {
 
 fn finish_quiet_night(battle: &mut Battle) {
     battle.start_night();
+    if let Some(hive) = &mut battle.hive {
+        hive.spawned = hive.wave.len();
+    }
     battle.time = battle.duration;
     battle.boss_sent = true;
     battle.next_spawn = battle.time as f32 + 1.;
@@ -6079,7 +6083,9 @@ fn solo_outpost_hatches_reach_the_clearing_edge_early_and_survive_loading() {
                     let opening = enemy.emergence_pos();
                     assert!(battle.hatch_ground_is_clear(enemy.pos, opening, enemy.size()));
                     corner |= opening.abs().min_element() > 575.;
-                    if scenery::clearing_distance(opening) < FIELD - 100. {
+                    // The usable sand ends at the painted perimeter; the long
+                    // roads beyond it no longer count as outer clearing.
+                    if scenery::clearing_distance(opening) < BASE_SIGHT_RADIUS + 50. {
                         continue;
                     }
                     far_sides[approach as usize] = true;
@@ -6306,6 +6312,8 @@ fn the_solo_defender_builds_and_upgrades_weapons_without_a_daytime_economy() {
         assert!(battle.ammo > 0 && battle.fuel > 0);
 
         let supplies = [battle.ammo, battle.fuel];
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
         battle.tick(NIGHT_DURATION);
         assert_eq!([battle.ammo, battle.fuel], supplies);
         assert_eq!(battle.scrap, 0);
@@ -6321,6 +6329,7 @@ fn solo_defender_commits_to_past_assaults_and_leaves_the_switch_open() {
     use crate::hive::{Approach, AssaultPhase, Hatch, Order, Side};
 
     let mut battle = Battle::siege(Side::Hive);
+    battle.hive = Some(Default::default());
     let hive = battle.hive.as_mut().unwrap();
     let kind = Kind::WoodAnt;
     let hatch = Hatch {
@@ -6388,11 +6397,80 @@ fn solo_defender_commits_to_past_assaults_and_leaves_the_switch_open() {
 }
 
 #[test]
+fn a_new_hive_starts_with_five_bark_rippers_and_can_recruit_more() {
+    use crate::hive::{Order, Side};
+
+    for (side, lan) in [
+        (Side::Hive, false),
+        (Side::Hive, true),
+        (Side::Outpost, true),
+    ] {
+        let mut battle = Battle::siege(side);
+        battle.lan = lan;
+        let hive = battle.hive.as_mut().unwrap();
+        assert_eq!(hive.army_size(), 5);
+        assert_eq!(hive.army_kind(Kind::WoodAnt), 5);
+        assert_eq!(hive.resources, [60, 25, 8]);
+        assert_eq!(hive.breeding_remaining(), 10);
+        assert!(!hive.apply(Order::RemoveBrood(Kind::WoodAnt, 5), false, 0.));
+        let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
+        assert!(hive.apply(Order::AddBrood(hatch, 2), false, 0.));
+        assert_eq!(hive.army_size(), 7);
+        assert!(hive.apply(Order::UndoBroodPurchases, false, 0.));
+        assert_eq!(hive.army_size(), 5);
+
+        battle.start_night();
+        assert_eq!(battle.phase, Phase::Night);
+        let hive = battle.hive.as_ref().unwrap();
+        assert_eq!(hive.wave.len(), 5);
+        assert!(hive.wave.iter().all(|hatch| hatch.kind == Kind::WoodAnt));
+    }
+}
+
+#[test]
+fn an_empty_player_hive_cannot_ready_up_or_start_a_night() {
+    use crate::{
+        combat::orders::PlayerOrder,
+        hive::{Order, Side},
+    };
+
+    let mut battle = Battle::siege(Side::Hive);
+    battle.hive = Some(Default::default());
+    battle.start_night();
+    assert_eq!((battle.phase, battle.night), (Phase::Day, 1));
+
+    battle.lan = true;
+    assert!(battle.apply_order(Side::Outpost, PlayerOrder::Ready(true)));
+    assert!(!battle.apply_order(Side::Hive, PlayerOrder::Ready(true)));
+    battle.start_if_ready();
+    assert_eq!(battle.phase, Phase::Day);
+    assert_eq!(battle.hive.as_ref().unwrap().ready, [true, false]);
+
+    let hatch = battle
+        .hive
+        .as_ref()
+        .unwrap()
+        .hatch_for_purchase(Kind::WoodAnt);
+    assert!(battle.apply_order(Side::Hive, PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
+    assert!(battle.apply_order(Side::Hive, PlayerOrder::Ready(true)));
+    battle.start_if_ready();
+    assert_eq!(battle.phase, Phase::Night);
+    assert_eq!(battle.hive.as_ref().unwrap().wave.len(), 1);
+
+    let mut solo_outpost = Battle::siege(Side::Outpost);
+    solo_outpost.hive = Some(Default::default());
+    solo_outpost.start_night();
+    assert_eq!(solo_outpost.phase, Phase::Night);
+    assert!(!solo_outpost.hive.as_ref().unwrap().wave.is_empty());
+}
+
+#[test]
 fn player_swarm_purchases_hatch_individual_creatures() {
     use crate::hive::{Approach, Hatch, Order, Side};
 
     for kind in [Kind::DustMite, Kind::NeedleThrips, Kind::MossWeevil] {
         let mut battle = Battle::siege(Side::Hive);
+        battle.hive = Some(Default::default());
         let hive = battle.hive.as_mut().unwrap();
         if kind == Kind::MossWeevil {
             assert!(hive.apply(
@@ -6439,6 +6517,7 @@ fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
     };
 
     let mut battle = Battle::siege(Side::Hive);
+    battle.hive = Some(Default::default());
     let hive = battle.hive.as_mut().unwrap();
     for _ in 0..6 {
         hive.dawn();
@@ -6523,6 +6602,105 @@ fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
 }
 
 #[test]
+fn player_hatches_cover_the_sandy_clearing_and_survive_loading() {
+    use crate::hive::Side;
+
+    for moat in [false, true] {
+        let mut battle = Battle::siege(Side::Hive);
+        battle.lan = true;
+        battle.random = 8473291;
+        battle.hive.as_mut().unwrap().grant_brood(5);
+        battle.build_fence();
+        battle.moat = moat;
+        battle.start_night();
+        battle.time = battle.duration;
+        battle.spawn_hive_wave();
+        let wave = &battle.hive.as_ref().unwrap().wave;
+        assert_eq!(battle.enemies.len(), wave.len());
+
+        let mut corners = [[false; 2]; 2];
+        let mut near = 0;
+        let mut far = 0;
+        let mut separated = 0;
+        for (enemy, hatch) in battle.enemies.iter().zip(wave) {
+            let opening = enemy.emergence_pos();
+            assert_eq!(enemy.approach, hatch.approach.bearing());
+            assert!(battle.clearing_hatch_is_clear(enemy.pos, enemy.size()));
+            if opening.abs().min_element() > 530. {
+                corners[usize::from(opening.x > 0.)][usize::from(opening.y > 0.)] = true;
+            }
+            near += usize::from(opening.abs().max_element() < 660.);
+            far += usize::from(scenery::clearing_distance(opening) > BASE_SIGHT_RADIUS + 50.);
+            separated += usize::from(battle.enemies.iter().all(|other| {
+                enemy.id == other.id || opening.distance(other.emergence_pos()) >= 55.
+            }));
+        }
+        assert_eq!(corners, [[true; 2]; 2]);
+        assert!(near > 10 && far > 10, "moat={moat}, near={near}, far={far}");
+        assert!(separated > wave.len() * 3 / 4);
+
+        let saved = ron::to_string(&battle).unwrap();
+        let mut restored: Battle = ron::from_str(&saved).unwrap();
+        restored.restore_hatch_sites();
+        assert!(
+            restored
+                .enemies
+                .iter()
+                .zip(&battle.enemies)
+                .all(|(restored, enemy)| restored.pos == enemy.pos)
+        );
+    }
+}
+
+#[test]
+fn hatches_on_the_short_road_entrances_can_reach_the_fort() {
+    let mut battle = Battle::new(false);
+    let size = Kind::WoodAnt.size(false);
+    for road in [
+        Vec2::new(0., 730.),
+        Vec2::new(750., -24.),
+        Vec2::new(0., -740.),
+        Vec2::new(-750., -24.),
+    ] {
+        let pos = scenery::widen_clearing(road);
+        assert!(battle.clearing_hatch_is_clear(pos, size), "{pos}");
+        assert!(
+            battle
+                .navigation
+                .can_approach_fort(pos, size * 0.21, battle.hidden_scenery,)
+        );
+    }
+}
+
+#[test]
+fn saved_hatches_beyond_the_old_fence_are_moved_to_open_ground() {
+    use crate::hive::Side;
+
+    let mut battle = Battle::siege(Side::Hive);
+    let kind = Kind::WoodAnt;
+    // The old distance limit allowed this patch just south of the painted fence.
+    let outside = scenery::widen_clearing(Vec2::new(-276., -781.));
+    let size = kind.size(false);
+    let opening = outside + outside.normalize() * size * 0.23;
+    assert!(scenery::clearing_distance(opening) < FIELD);
+    assert!(ground_exit_clear(
+        battle.hidden_scenery,
+        &battle.traps,
+        outside,
+        size
+    ));
+    assert!(!battle.clearing_hatch_is_clear(outside, size));
+    battle.spawn_enemy(kind, false, outside, EnemyState::Emerging(0.));
+
+    let saved = ron::to_string(&battle).unwrap();
+    let mut restored: Battle = ron::from_str(&saved).unwrap();
+    restored.restore_hatch_sites();
+    let enemy = &restored.enemies[0];
+    assert_ne!(enemy.pos, outside);
+    assert!(restored.clearing_hatch_is_clear(enemy.pos, enemy.size()));
+}
+
+#[test]
 fn bought_brood_accumulates_and_casualties_return_at_full_health() {
     use crate::{
         combat::orders::PlayerOrder,
@@ -6531,6 +6709,7 @@ fn bought_brood_accumulates_and_casualties_return_at_full_health() {
 
     let mut battle = Battle::siege(Side::Hive);
     battle.lan = true;
+    battle.hive = Some(Default::default());
     let ant = Hatch {
         kind: Kind::WoodAnt,
         approach: Approach::West,
@@ -6611,6 +6790,7 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
     };
 
     let mut battle = Battle::siege(Side::Hive);
+    battle.hive = Some(Default::default());
     let hive = battle.hive.as_mut().unwrap();
     hive.apply_cheat(false);
     hive.resources = [100, 200, 200];
@@ -6859,6 +7039,27 @@ fn targeting_modes_and_weapon_damage_distinguish_ground_and_air() {
 }
 
 #[test]
+fn liquid_impact_lingers_without_extending_projectile_flight() {
+    let mut fx = Fx {
+        id: 1,
+        kind: FxKind::NeedleVolley,
+        pos: Vec2::ZERO,
+        facing: Vec2::Y,
+        age: 0.2,
+        life: 0.2,
+        size: 100.,
+    };
+    assert!(!fx.active());
+    for kind in [FxKind::Spit, FxKind::AcidLob, FxKind::EtchingSpit] {
+        fx.kind = kind;
+        fx.age = fx.life;
+        assert!(fx.active());
+        fx.age += Fx::SPLASH_TIME;
+        assert!(!fx.active());
+    }
+}
+
+#[test]
 fn brood_splits_only_once_and_the_lan_siege_continues_after_seven_nights() {
     use crate::{combat::orders::PlayerOrder, hive::Side};
     let mut battle = Battle::siege(Side::Hive);
@@ -6899,6 +7100,8 @@ fn brood_splits_only_once_and_the_lan_siege_continues_after_seven_nights() {
             assert_eq!(battle.enemies.len(), HATCHMOTHER_YOUNG as usize + 1);
             battle.enemies.clear();
         }
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
         battle.tick(NIGHT_DURATION);
         assert_eq!(battle.phase, Phase::Day);
         assert_eq!(battle.night, night + 1);

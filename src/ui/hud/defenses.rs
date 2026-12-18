@@ -114,7 +114,7 @@ impl Installed {
             for &(gun, mount) in &self.weapons {
                 let spec = battle.gun_spec(gun);
                 disclosure(view, spec.name, expanded, touch, |view| {
-                    for setting in firing_controls(view, mount, gun, &spec)
+                    for setting in firing_controls(view, mount, gun, &spec, true)
                         .into_iter()
                         .flatten()
                     {

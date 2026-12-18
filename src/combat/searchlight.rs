@@ -76,6 +76,7 @@ pub(crate) struct Searchlight {
 
 impl Searchlight {
     pub(crate) const FUEL_INTERVAL: f32 = 4.;
+    pub(crate) const SELL_VALUE: u32 = WallEquipment::Searchlight.cost() / 2;
     // The texture is centered on the swivel and the lens faces local +Y.
     pub(crate) const SIZE: Vec2 = Vec2::new(37.2, 54.);
 
@@ -170,6 +171,17 @@ impl Battle {
 
     pub(crate) fn searchlight(&self, tile: WallTile) -> Option<Searchlight> {
         self.searchlights.get(tile.index()).copied().flatten()
+    }
+
+    pub(crate) fn sell_searchlight(&mut self, tile: WallTile) -> bool {
+        if self.phase != Phase::Day
+            || self.wall_section(tile).integrity <= 0.
+            || self.searchlights[tile.index()].take().is_none()
+        {
+            return false;
+        }
+        self.refund_sale(Searchlight::SELL_VALUE);
+        true
     }
 
     pub(crate) fn set_searchlight_power(

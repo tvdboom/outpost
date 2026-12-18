@@ -88,6 +88,8 @@ pub struct Covers {
     pub night_music: Handle<AudioSource>,
     pub menu_click: Handle<AudioSource>,
     pub save_success: Handle<AudioSource>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub connection_warning: Handle<AudioSource>,
     pub side_hover: [Handle<AudioSource>; 2],
 }
 
@@ -124,6 +126,8 @@ impl FromWorld for Covers {
             night_music: server.load("audio/night-music.ogg"),
             menu_click: server.load("audio/menu-click.ogg"),
             save_success: server.load("audio/save-success.ogg"),
+            #[cfg(not(target_arch = "wasm32"))]
+            connection_warning: server.load("audio/dusk-cue.ogg"),
             side_hover: ["outpost-hover", "hive-hover"]
                 .map(|name| server.load(format!("audio/{name}.ogg"))),
         }
@@ -367,7 +371,7 @@ pub struct Art {
     pub landmark_terrain: Handle<Image>,
     pub woodland_detail: Handle<Image>,
     pub clearing_gravel: Handle<Image>,
-    pub woodland: [Handle<Image>; 4],
+    pub woodland: [Handle<Image>; 2],
     pub apron: Handle<Image>,
     pub wall: Handle<Image>,
     pub stone: Handle<Image>,
@@ -440,7 +444,7 @@ pub struct Art {
     pub gunshots: [Handle<AudioSource>; Gun::ALL.len()],
     pub explosion: Handle<AudioSource>,
     pub(crate) brood_sounds: BroodSounds,
-    pub defeat: Handle<AudioSource>,
+    pub result_cues: [Handle<AudioSource>; Side::ALL.len()],
     pub dusk_cue: Handle<AudioSource>,
     pub dawn_cue: Handle<AudioSource>,
     pub door_open: Handle<AudioSource>,
@@ -570,7 +574,7 @@ impl Art {
         });
         let explosion = audio("audio/explosion.ogg");
         let brood_sounds = BroodSounds::load(&mut audio);
-        let defeat = audio("audio/defeat.ogg");
+        let result_cues = ["audio/defeat.ogg", "audio/victory.ogg"].map(&mut audio);
         let dusk_cue = audio("audio/dusk-cue.ogg");
         let dawn_cue = audio("audio/dawn-cue.ogg");
         let door_open = audio("audio/door-open.ogg");
@@ -697,8 +701,6 @@ impl Art {
             woodland_detail: img(WOODLAND_DETAIL.to_owned()),
             clearing_gravel: image!("art/battlefield.png"),
             woodland: [
-                image!("art/woodland/spruce.png"),
-                image!("art/woodland/pine.png"),
                 image!("art/woodland/boulder.png"),
                 image!("art/woodland/brush.png"),
             ],
@@ -798,7 +800,7 @@ impl Art {
             gunshots,
             explosion,
             brood_sounds,
-            defeat,
+            result_cues,
             dusk_cue,
             dawn_cue,
             door_open,

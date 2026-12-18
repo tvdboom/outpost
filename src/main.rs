@@ -178,14 +178,10 @@ fn run() {
 }
 
 fn simulate_battle(time: Res<Time<Real>>, mut battle: ResMut<Battle>, ui: Res<Interface>) {
-    if battle.lan_guest || battle.winner().is_some() {
+    if (battle.lan_guest && !battle.lan_offline) || battle.winner().is_some() {
         return;
     }
     if battle.lan {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !ui.lobby.connected {
-            return;
-        }
         battle.start_if_ready();
     } else if ui.game_paused(battle.phase) {
         return;

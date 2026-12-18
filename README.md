@@ -8,9 +8,12 @@
 <br><br>
 </div>
 
-<img src="scenery/woodland-outpost.png" alt="The Day 14 outpost with stone walls, a moat, and weapons on the walls and in the field">
-<img src="scenery/armory.png" alt="The Day 14 Armory showing level 5 weapon upgrades">
-<img src="scenery/night-siege.png" alt="The Night 14 siege with searchlights, weapons firing on the Hive, and all eight weapon types listed in the battle panel">
+<img src="scenery/outpost-preparation.png" alt="The fortified Day 18 Outpost with stone walls, a water moat, field emplacements, traps, and a salvage convoy leaving the gate">
+<img src="scenery/outpost-engineering.png" alt="The Day 18 Engineering depot offering land mines, pits, fire traps, shock traps, and three kinds of field barriers">
+<img src="scenery/outpost-night-defense.png" alt="The Night 18 siege with searchlights illuminating attacking brood, flamethrowers firing, and the perimeter under attack">
+<img src="scenery/hive-colony.png" alt="The mature Day 15 Hive colony with a large queen, foragers carrying resources, eggs, and brood roaming the cavern">
+<img src="scenery/hive-assault-planning.png" alt="The Day 15 Assault tunnels with 79 brood assigned across three attack waves and advanced formation and tactic settings">
+<img src="scenery/hive-night-assault.png" alt="The Night 15 Hive assault with armored brood breaking through the Outpost, webs ensnaring defenders, and Corpse bloom shielding the attackers">
 
 <br>
 
@@ -60,6 +63,10 @@ and across the clearing. As nights advance, more low-level brood join the heavie
    clears your readiness. Night starts as soon as both players are ready.
 
 In LAN games the host runs combat at 1× and streams the live battlefield to the other player.
+If the connection drops, either player can continue locally and save the game. Reconnecting to the
+same match restores the host's current battlefield. Select **Save Game** from the game menu during
+preparation or combat. Loading a multiplayer save opens a new host lobby with the saved faction
+selected, ready for the other player to join and continue.
 
 ### Defending the Outpost
 
@@ -131,8 +138,8 @@ In LAN games the host runs combat at 1× and streams the live battlefield to the
 #### Manage the siege
 
 - **Match weapons to the brood.** Use mortars and missile launchers against dense ground
-  swarms. Their blasts have low armor penetration and deal reduced damage to bosses. Use
-  artillery and turrets against armored brood. The anti-air gun defaults to **Airborne** for 1.8×
+  swarms. Their blasts have low armor penetration and deal reduced damage to some stronger brood.
+  Use artillery and turrets against armored brood. The anti-air gun defaults to **Airborne** for 1.8×
   base damage against flyers. Turrets deal 30% damage to flyers.
   **Ground** targets ground brood only and **All** engages both. Shots against ground brood deal
   55% of base damage at 65% range. At level 5, the three modes fire 7, 5, and 4 shots per second,
@@ -254,8 +261,8 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   tunnel under moats and attack outer fences. Large brood step over outer fences, stakes, and
   metal barriers. The fort wall still stops ground attackers. Ditchvaults leap over moats and
   stakes. Bile drinkers spit venom, and mortarbacks lob acid from farther away. Hatchmothers
-  carry six grit gnawers that spill out when they die. War chanters and bosses speed up nearby
-  brood, and crown tarantulas also improve their protection and damage.
+  carry six grit gnawers that spill out when they die. War chanters and some stronger brood speed
+  up nearby brood, and crown tarantulas also improve their protection and damage.
 - **Build around specialist brood.** Iron bastions unfold a shell over up to four ground brood
   from their wave and approach. The escorts match the bastion's pace and are safe from frontal
   blasts. Undermaws lead up to three light brood through a tunnel, and mortarbacks coat the
@@ -306,7 +313,7 @@ between totals and averages per weapon or trap. Scroll each list separately to c
 | `Home` | Recenter the camera on the outpost. |
 | Left click | Open a building or chamber panel, or place the selected trap. |
 | Hover | Inspect an enemy, weapon mount, or fortification. |
-| `Esc` | Exit placement, close a panel, or toggle the in-game menu. |
+| `Esc` | Go back from faction selection or multiplayer menus. In-game, exit placement, close a panel, or toggle the game menu. |
 | `Enter` | Start a solo night or toggle LAN readiness. |
 | `E` | Open **Enemies** as the Outpost or **Weapons** as the Hive. Both pause solo combat and close with `E`, `S`, or `Esc`. |
 | `B` | Hide or show the night battle panel for either side. |

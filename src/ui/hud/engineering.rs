@@ -14,8 +14,8 @@ use crate::{
     combat::{
         Battle, DamageKind, EngineeringBlocker, FIRE_TRAP_DAMAGE_PER_SECOND, FIRE_TRAP_DURATION,
         FIRE_TRAP_RADIUS, MINE_BLAST_RADIUS, MINE_DAMAGE, PIT_DAMAGE, PIT_SLOW_DURATION, Phase,
-        SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION, Trap, TrapKind,
-        WallEquipment, WallTile, Watchtower, world_to_meters,
+        SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION, Searchlight, Trap,
+        TrapKind, WallEquipment, WallTile, Watchtower, world_to_meters,
     },
     outposts::fort::FortTarget,
     ui::{
@@ -98,7 +98,6 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         _ => None,
     };
     let target = match ui.selected {
-        Some(target @ FortTarget::Searchlight(_)) => Some(target),
         Some(target) if ui.touch_input => Some(target),
         None if !ui.touch_input => {
             let previous = ui.engineering_popover.and_then(|(target, panel)| {
@@ -231,11 +230,11 @@ fn equipment_details(
             TOWER_DESCRIPTION,
             Some((Watchtower::SELL_VALUE, FortOrder::SellWatchtower(tile))),
         ),
-        FortTarget::Searchlight(_) => (
+        FortTarget::Searchlight(tile) => (
             WallEquipment::Searchlight.name(),
             EngineeringArt::Searchlight,
             searchlight::DESCRIPTION,
-            None,
+            Some((Searchlight::SELL_VALUE, FortOrder::SellSearchlight(tile))),
         ),
         FortTarget::Trap(id) => {
             let Some(trap) = battle.trap(id) else { return };
@@ -732,12 +731,39 @@ fn wall_popovers_build_and_sell_at_the_targeted_slot() {
     let details = frame(&mut battle, &mut ui, vec![]);
     assert!(details.contains_key(searchlight::DESCRIPTION));
     assert!(details.contains_key("Standard"));
-    ui.selected = None;
+    assert!(details["Sell"].x > details[light.name()].x);
 
+    ui.touch_input = false;
+    ui.selected = None;
+    ui.map_center = light_pos;
+    ui.hovered = Some(FortTarget::Searchlight(light_tile));
+    frame(
+        &mut battle,
+        &mut ui,
+        vec![egui::Event::PointerMoved(anchor)],
+    );
+    let details = frame(&mut battle, &mut ui, vec![]);
+    assert!(details["Sell"].x > details[light.name()].x);
+    click(&mut battle, &mut ui, details["Sell"]);
+    assert!(battle.searchlight(light_tile).is_none());
+    assert!(battle.wall_equipment_slot_open(light_tile));
+    assert!(ui.engineering_popover.is_none());
+    assert!(!battle.issue_fort(FortOrder::SellSearchlight(light_tile)));
+    assert_eq!(battle.scrap, scrap - light.cost() + Searchlight::SELL_VALUE);
+
+    assert!(battle.place_wall_equipment(light, light_tile));
     assert!(battle.place_wall_equipment(tower, tower_tile));
     battle.start_night();
     assert_eq!(battle.phase, Phase::Night);
+    ui.touch_input = true;
     assert!(frame(&mut battle, &mut ui, vec![]).is_empty());
+
+    ui.selected = Some(FortTarget::Searchlight(light_tile));
+    frame(&mut battle, &mut ui, vec![]);
+    let details = frame(&mut battle, &mut ui, vec![]);
+    assert!(details.contains_key(searchlight::DESCRIPTION));
+    assert!(!details.contains_key("Sell"));
+    assert!(!battle.issue_fort(FortOrder::SellSearchlight(light_tile)));
 
     ui.selected = Some(FortTarget::Watchtower(tower_tile));
     frame(&mut battle, &mut ui, vec![]);

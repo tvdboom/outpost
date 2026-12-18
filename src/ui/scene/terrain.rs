@@ -11,8 +11,8 @@ use crate::{
     combat::{
         Battle, LAND_HALF, MOAT_OUTER,
         scenery::{
-            CLEARING_ART_SCALE, CLEARING_CENTER, CLEARING_GAP, CLEARING_HALF, CLEARING_REMAP,
-            PropKind, clearing_distance, widen_clearing,
+            CLEARING_CENTER, CLEARING_FIELD_WIDTH, CLEARING_GAP, CLEARING_REMAP,
+            CLEARING_TEXTURE_SIZE, PropKind, clearing_distance, widen_clearing,
         },
     },
     outposts::fort::GATE_POS,
@@ -25,8 +25,6 @@ pub(crate) struct TerrainPlugin;
 #[derive(Component)]
 struct ApronDetail;
 
-const LANDMARK_TEXTURE_SIZE: f32 = 1254.;
-const LANDMARK_FIELD_WIDTH: f32 = 2. * CLEARING_HALF * CLEARING_ART_SCALE;
 // Centers of the two towers and six wrecks in the original clearing artwork.
 const LANDMARK_PIXELS: [(f32, f32); 8] = [
     (115., 103.),
@@ -209,10 +207,10 @@ fn spawn(
                 south_gate_x: GATE_POS.x,
                 clearing_remap: CLEARING_REMAP,
                 clearing_gap: CLEARING_GAP,
-                landmark_field_width: LANDMARK_FIELD_WIDTH,
+                landmark_field_width: CLEARING_FIELD_WIDTH,
                 landmark_positions: LANDMARK_PIXELS.map(|(x, y)| {
-                    let focal = Vec2::new(x, y) / LANDMARK_TEXTURE_SIZE - 0.5;
-                    let original = clearing_center + focal * LANDMARK_FIELD_WIDTH;
+                    let focal = Vec2::new(x, y) / CLEARING_TEXTURE_SIZE - 0.5;
+                    let original = clearing_center + focal * CLEARING_FIELD_WIDTH;
                     let shifted = widen_clearing(original);
                     Vec4::new(shifted.x, shifted.y, original.x, original.y)
                 }),

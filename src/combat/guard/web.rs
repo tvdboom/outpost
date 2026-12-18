@@ -41,6 +41,10 @@ impl Guard {
     pub(crate) fn webbed_by(self) -> Option<u64> {
         self.web.map(|web| web.source)
     }
+
+    pub(crate) fn web_anchor(self) -> Option<Vec2> {
+        self.web.map(|web| web.anchor)
+    }
 }
 
 impl Enemy {

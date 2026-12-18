@@ -4,7 +4,7 @@ use bevy_egui::egui::{
 };
 
 use crate::ui::{
-    audio::{AudioMode, AudioSettings, set_ui_click, volume_feedback},
+    audio::{AudioMode, AudioSettings, set_ui_click, set_volume_toggle_click, volume_feedback},
     interface::{ACCENT, BORDER, INK, MUTED, PANEL, window_frame},
     menu::{self, Menu},
     mobile,
@@ -48,10 +48,11 @@ pub(crate) fn draw(ctx: &egui::Context, menu: &mut Menu, show_settings: bool) {
         .inner;
     if settings.clicked() {
         menu.settings_open = !menu.settings_open;
-        set_ui_click(ctx, menu.settings_open);
+        set_ui_click(ctx, true);
     }
     if volume.clicked() {
         menu.audio.toggle_mute();
+        set_volume_toggle_click(ctx, menu.audio.mode());
     }
     if !compact {
         volume_popover(&volume, settings.hovered(), &mut menu.audio);

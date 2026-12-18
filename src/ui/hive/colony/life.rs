@@ -7,7 +7,8 @@ use super::{
     paths::{ART_SIZE, Floor, Path},
 };
 use crate::{
-    hive::{Hive, animation::WORKER_WALK_FRAMES},
+    combat::EnemySize,
+    hive::{Hive, WorkerRole, animation::WORKER_WALK_FRAMES},
     ui::interface::Interface,
     utils::math::smoothstep,
 };
@@ -22,7 +23,15 @@ const DROP_AT: f32 = 1.53;
 const LAND_AT: f32 = 2.13;
 // About three walking cycles from the entrance to the back of a passage.
 const TUNNEL_SHRINK: f32 = 68.;
-const TUNNEL_FADE: f32 = 34.;
+// Extra travel time at each mouth, measured in reference pixels at full pace.
+const TUNNEL_EXTRA: f32 = 32.;
+
+// Integrate a smoothstep in speed from 36% deep inside to 100% on the floor.
+// The distance and speed both match the straight path at the join.
+fn tunnel_distance(travel: f32) -> f32 {
+    let t = (travel / (TUNNEL_SHRINK + TUNNEL_EXTRA)).clamp(0., 1.);
+    travel - TUNNEL_EXTRA * t * (2. - t * t * (2. - t))
+}
 
 pub(super) fn draw(
     painter: &Painter,
@@ -39,20 +48,25 @@ pub(super) fn draw(
         (map.to, smoothstep(map.mix * 2. - 1.))
     };
     let floor = stage.floor();
-    let queen_width =
-        queen::animated_width(painter.ctx(), hive.daily_breeding_capacity(), scale(map));
+    let queen_width = queen::animated_width(
+        painter.ctx(),
+        hive.daily_breeding_capacity(),
+        scale(map),
+        ui.hive_animation_time,
+    );
     let (laying_spot, age) = work::laying_egg(stage, time);
     let mut queen = queen::Queen::new(floor, queen_width, scale(map), time, age);
     let mut workers = Vec::new();
     let mut residents = Vec::new();
-    let mut add_workers = |workers: &mut Vec<Worker>, role: fn(usize) -> ResidentId| {
-        residents.extend(
-            workers
-                .drain(..)
-                .enumerate()
-                .map(|(index, worker)| (role(index), Resident::Worker(worker))),
-        );
-    };
+    let add_workers =
+        |residents: &mut Vec<_>, workers: &mut Vec<Worker>, role: fn(usize) -> ResidentId| {
+            residents.extend(
+                workers
+                    .drain(..)
+                    .enumerate()
+                    .map(|(index, worker)| (role(index), Resident::Worker(worker))),
+            );
+        };
     let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
     if fermentation_visible {
         fermentation::surface(painter, map, time, opened);
@@ -60,17 +74,22 @@ pub(super) fn draw(
     if ui.hive_worker.is_some() {
         work::biomass_patch(painter, map, stage, opacity);
         work::chambers(&mut workers, stage, hive, time);
-        add_workers(&mut workers, ResidentId::Researcher);
-        work::foragers(&mut workers, stage, hive, time, &mut queen);
-        add_workers(&mut workers, ResidentId::Forager);
+        add_workers(&mut residents, &mut workers, ResidentId::Researcher);
+        let mut foragers = Vec::new();
+        work::foragers(&mut foragers, stage, hive, time, &mut queen);
+        residents.extend(
+            foragers
+                .into_iter()
+                .map(|(id, worker)| (id, Resident::Worker(worker))),
+        );
         traffic::workers(&mut workers, stage, time);
-        add_workers(&mut workers, ResidentId::Traveler);
+        add_workers(&mut residents, &mut workers, ResidentId::Traveler);
         if fermentation_visible {
             work::fermentation(painter, map, &mut workers, stage, time, (opened, opacity));
-            add_workers(&mut workers, ResidentId::Stirrer);
+            add_workers(&mut residents, &mut workers, ResidentId::Stirrer);
         }
     }
-    let remaining = hive.assigned(crate::hive::WorkerRole::Queen) as usize;
+    let remaining = hive.assigned(WorkerRole::Queen) as usize;
     let (attendants, mut crew) = if let Some((sent_on, start)) = ui.scavenge_sent_at
         && let Some(trip) = hive.scavenging.filter(|trip| trip.sent_on == sent_on)
         && time - start < work::SCAVENGE_ANIMATION_SECS
@@ -119,37 +138,65 @@ pub(super) fn draw(
         time,
         ui.hive_worker,
     );
-    // The queen's feet can sit well below her jaws. Keep workers touching
-    // her face in front of the sprite, including on the way back out.
-    let depth = |(id, resident): &(ResidentId, Resident)| match id {
-        ResidentId::Attendant(_) | ResidentId::Forager(_) => {
-            resident.depth().max(floor.queen_anchor.y)
-        }
-        _ => resident.depth(),
-    };
+    let depth = |resident: &(ResidentId, Resident)| queen_depth(resident, floor, &queen);
     residents.sort_by(|a, b| depth(a).total_cmp(&depth(b)));
     let foreground = residents.partition_point(|resident| depth(resident) < floor.queen_anchor.y);
-    let paint_residents = |residents: &[(ResidentId, Resident)]| {
-        for (_, resident) in residents {
+    let queen_mesh = ui
+        .hive_queen
+        .map(|texture| queen.mesh(map, texture, opacity));
+    let queen_bounds = queen_mesh.as_ref().map(Mesh::calc_bounds);
+    let (order, foreground) =
+        resident_paint_order(&residents, map, ui.hive_worker, foreground, queen_bounds);
+    let paint_residents = |order: &[usize]| {
+        for &index in order {
+            let (id, resident) = &residents[index];
             match resident {
                 Resident::Worker(worker) => {
                     if let Some(texture) = ui.hive_worker {
                         draw_worker(painter, map, texture, ui.hive_egg, worker, opacity);
                     }
                 }
-                Resident::Brood(brood, texture) => brood.draw(painter, map, *texture, opacity),
+                Resident::Brood(brood, texture) => {
+                    brood.draw(painter, map, *texture, opacity, *id, time)
+                }
             }
         }
     };
-    paint_residents(&residents[..foreground]);
-    if let Some(texture) = ui.hive_queen {
-        let outlet = queen.draw(painter, map, texture, opacity);
+    paint_residents(&order[..foreground]);
+    if let Some(mesh) = queen_mesh {
+        let outlet = queen.draw(painter, map, mesh, opacity);
         if let Some(egg) = ui.hive_egg {
             let laid_egg = (laying_spot, work::EGG_SIZE);
             draw_dropping_egg(painter, map, egg, outlet, laid_egg, age, opacity);
         }
     }
-    paint_residents(&residents[foreground..]);
+    paint_residents(&order[foreground..]);
+}
+
+fn queen_depth(
+    (id, resident): &(ResidentId, Resident),
+    floor: &Floor,
+    queen: &queen::Queen,
+) -> f32 {
+    // Grooming and feeding workers approach the elevated front of the queen.
+    // Workers farther up the west ramp still follow the ordinary ground depth.
+    let beside_queen = match (id, resident) {
+        (ResidentId::Attendant(_), Resident::Worker(worker))
+            if worker.tunnel_distance.is_infinite() =>
+        {
+            true
+        }
+        (ResidentId::Attendant(_) | ResidentId::Forager(..), Resident::Worker(worker)) => {
+            matches!(worker.motion, Motion::Feed(_))
+                || worker.ground.y >= queen.landmark(queen::Queen::MOUTH).y
+        }
+        _ => false,
+    };
+    if beside_queen {
+        resident.depth().max(floor.queen_anchor.y)
+    } else {
+        resident.depth()
+    }
 }
 
 fn project(map: &Map, point: Pos2) -> Pos2 {
@@ -191,7 +238,7 @@ impl Worker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ResidentId {
     Researcher(usize),
-    Forager(usize),
+    Forager(WorkerRole, usize),
     Traveler(usize),
     Stirrer(usize),
     Attendant(usize),
@@ -206,12 +253,76 @@ enum Resident {
 }
 
 impl Resident {
+    fn size_class(&self) -> EnemySize {
+        match self {
+            Self::Worker(_) => EnemySize::Small,
+            Self::Brood(brood, _) => brood.kind().size_class(false),
+        }
+    }
+
     fn depth(&self) -> f32 {
         match self {
             Self::Worker(worker) => worker.ground.y,
             Self::Brood(brood, _) => brood.ground().y,
         }
     }
+
+    fn paint_bounds(&self, map: &Map, texture: Option<SizedTexture>) -> Rect {
+        match self {
+            Self::Worker(worker) => worker.sprite_bounds(
+                project(map, worker.ground),
+                scale(map).x * tunnel_scale(worker.tunnel_distance),
+                texture.expect("workers are added only when their texture is loaded"),
+            ),
+            Self::Brood(brood, _) => brood.paint_bounds(map),
+        }
+    }
+}
+
+// Begin with the ground-depth order. When sprites can overlap, delay larger
+// brood until after every smaller resident that can pass underneath them.
+fn resident_paint_order(
+    residents: &[(ResidentId, Resident)],
+    map: &Map,
+    worker_texture: Option<SizedTexture>,
+    foreground: usize,
+    queen_bounds: Option<Rect>,
+) -> (Vec<usize>, usize) {
+    let silhouettes: Vec<_> = residents
+        .iter()
+        .map(|(_, resident)| {
+            (
+                resident.size_class(),
+                resident.paint_bounds(map, worker_texture),
+            )
+        })
+        .collect();
+    let mut order: Vec<_> = (0..residents.len()).collect();
+    let mut ranks = order.clone();
+    // Visit smaller residents first so their own ordering constraints are
+    // included when assigning the rank of a larger creature.
+    order.sort_by_key(|&i| silhouettes[i].0);
+    for &i in &order {
+        let (size, bounds) = silhouettes[i];
+        for (j, &(other_size, other_bounds)) in silhouettes.iter().enumerate() {
+            if other_size < size
+                && !spacing::bodies_collide(size, other_size)
+                && bounds.is_positive()
+                && other_bounds.is_positive()
+                && bounds.intersects(other_bounds)
+            {
+                ranks[i] = ranks[i].max(ranks[j]);
+            }
+        }
+        // A smaller insect in front of the queen must never pull a rear
+        // insect across her sprite as they pass one another.
+        if i < foreground && queen_bounds.is_some_and(|queen| queen.intersects(bounds)) {
+            ranks[i] = ranks[i].min(foreground - 1);
+        }
+    }
+    order.sort_by_key(|&i| (ranks[i], silhouettes[i].0));
+    let foreground = order.partition_point(|&i| ranks[i] < foreground);
+    (order, foreground)
 }
 
 enum Motion {
@@ -220,10 +331,15 @@ enum Motion {
     Feed(f32),
 }
 
-fn tunnel_appearance(distance: f32) -> (f32, f32) {
-    let scale = egui::lerp(0.42..=1., smoothstep(distance / TUNNEL_SHRINK));
-    let opacity = smoothstep(distance / TUNNEL_FADE);
-    (scale, opacity)
+fn tunnel_scale(distance: f32) -> f32 {
+    // Recede to a point deep in the passage, then grow on the way out.
+    smoothstep(distance / TUNNEL_SHRINK).sqrt()
+}
+
+fn tunnel_light(distance: f32, surface: Color32) -> Color32 {
+    // The light falls away along the floor as the resident enters the cave.
+    // Keep the sprite opaque so the legs and shell retain their silhouettes.
+    Color32::from_rgb(112, 98, 86).lerp_to_gamma(surface, smoothstep(distance / TUNNEL_SHRINK))
 }
 
 fn draw_worker(
@@ -234,9 +350,9 @@ fn draw_worker(
     worker: &Worker,
     opacity: f32,
 ) {
-    let (tunnel_scale, tunnel_opacity) = tunnel_appearance(worker.tunnel_distance);
-    let alpha = worker.visibility * opacity * tunnel_opacity;
-    if alpha <= 0. {
+    let tunnel_scale = tunnel_scale(worker.tunnel_distance);
+    let alpha = worker.visibility * opacity;
+    if alpha <= 0. || tunnel_scale <= 0. {
         return;
     }
     let feet = project(map, worker.ground);
@@ -280,7 +396,8 @@ fn draw_worker(
         texture.id,
         bounds,
         uv,
-        Color32::from_rgb(224, 192, 166).gamma_multiply(alpha),
+        tunnel_light(worker.tunnel_distance, Color32::from_rgb(224, 192, 166))
+            .gamma_multiply(alpha),
     );
     if let Some(cargo) = &worker.cargo {
         let facing = if worker.heading.x < 0. { -1. } else { 1. };
@@ -395,6 +512,7 @@ fn draw_dropping_egg(
         let destination = project(map, destination);
         let progress = (age - DROP_AT) / (LAND_AT - DROP_AT);
         let travel = destination - outlet;
+        let release = smoothstep(progress / 0.32);
         let center = outlet + travel * vec2(smoothstep(progress), progress * progress);
         shadow(
             painter,
@@ -402,7 +520,17 @@ fn draw_dropping_egg(
             size * vec2(0.52, 0.25),
             opacity * progress * 0.55,
         );
-        paint_egg(painter, egg, center, size, (1. - progress) * -0.75, opacity);
+        // Ease the egg out of the opening before it drops under gravity.
+        let stretch = (progress * std::f32::consts::PI).sin();
+        let size = size * vec2(1. - 0.09 * stretch, 1. + 0.10 * stretch) * (0.56 + 0.44 * release);
+        paint_egg(
+            painter,
+            egg,
+            center,
+            size,
+            (1. - progress) * -0.75,
+            opacity * release,
+        );
     }
 }
 
@@ -434,7 +562,95 @@ mod tests {
     };
 
     #[test]
-    fn colony_traffic_keeps_visible_bodies_apart_and_off_the_eggs_at_each_stage() {
+    fn foragers_on_the_upper_ramp_are_behind_the_queen_until_they_reach_her_face() {
+        for stage in Stage::ALL {
+            let floor = stage.floor();
+            for width in [174., 320., 448.] {
+                let queen = queen::Queen::new(floor, width, Vec2::ONE, 0., 0.);
+                let mouth = queen.landmark(queen::Queen::MOUTH);
+                let worker = |ground, motion, tunnel_distance| {
+                    Resident::Worker(Worker {
+                        ground,
+                        heading: Vec2::X,
+                        motion,
+                        tunnel_distance,
+                        visibility: 1.,
+                        size: 1.,
+                        cargo: None,
+                    })
+                };
+                let upper = worker(mouth - vec2(20., 25.), Motion::Walk(0.), 100.);
+                let feeding = worker(mouth, Motion::Feed(1.), 100.);
+                let forager = ResidentId::Forager(WorkerRole::Biomass, 0);
+                assert!(queen_depth(&(forager, upper), floor, &queen) < floor.queen_anchor.y);
+                assert!(queen_depth(&(forager, feeding), floor, &queen) >= floor.queen_anchor.y);
+                let departing = worker(mouth - vec2(20., 25.), Motion::Walk(50.), 100.);
+                assert!(
+                    queen_depth(&(ResidentId::Attendant(0), departing), floor, &queen)
+                        < floor.queen_anchor.y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dense_swarms_stay_on_the_dirt_after_passing_each_other() {
+        let mut hive = Hive::default();
+        for _ in 0..3 {
+            hive.apply_cheat(false);
+        }
+        assert!(hive.apply(
+            Order::Assign {
+                chamber: WorkerRole::Evolution as usize,
+                workers: 10
+            },
+            false,
+            0.
+        ));
+        hive.grant_brood(20);
+        let texture = brood_texture(egui::TextureId::User(2), ColonySheet::REGULAR);
+        let worker = SizedTexture::new(egui::TextureId::User(1), [2304., 768.]);
+        for stage in Stage::ALL {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, ART_SIZE);
+            let map = Map::new(vp, stage as usize as f32);
+            let mut passed_below = false;
+            for step in 0..1200 {
+                let time = step as f32 * 0.05;
+                let mut residents: Vec<_> = traffic::brood(stage, &hive, time)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, brood)| (ResidentId::Brood(i), Resident::Brood(brood, texture)))
+                    .collect();
+                let mut workers = Vec::new();
+                work::chambers(&mut workers, stage, &hive, time);
+                residents.extend(
+                    workers
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, worker)| (ResidentId::Researcher(i), Resident::Worker(worker))),
+                );
+                spacing::arrange(&ctx, &mut residents, &map, stage, time, Some(worker));
+                for (id, resident) in residents {
+                    let feet = match &resident {
+                        Resident::Worker(worker) => worker.ground,
+                        Resident::Brood(brood, _) => brood.ground(),
+                    };
+                    let gap = stage.floor().rock_clearance(feet);
+                    assert!(gap >= 0., "{stage:?} {id:?} at {time}s, {feet:?}, {gap}");
+                    if matches!(resident, Resident::Brood(brood, _) if brood.tunnel_distance().is_infinite())
+                    {
+                        assert!(gap >= 5. - 0.001, "{stage:?} at {time}s, {feet:?}, {gap}");
+                        passed_below |= (320. ..350.).contains(&feet.x) && feet.y > 666.;
+                    }
+                }
+            }
+            assert!(passed_below, "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn colony_traffic_keeps_similar_bodies_apart_and_off_the_eggs_at_each_stage() {
         let residents = [
             SizedTexture::new(egui::TextureId::User(1), [2304., 768.]),
             brood_texture(egui::TextureId::User(2), ColonySheet::REGULAR),
@@ -465,6 +681,7 @@ mod tests {
             ));
         }
 
+        let mut saw_underpass = false;
         for size in [ART_SIZE, vec2(390., 740.), vec2(1680., 800.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
@@ -495,18 +712,45 @@ mod tests {
                             }
                             seen[index] = true;
                             let extent = a.pos.distance(b.pos).max(a.pos.distance(c.pos));
-                            let center = mesh.calc_bounds().center();
+                            let bounds = mesh.calc_bounds();
+                            let center = bounds.center();
                             let delta = (center - project(&map, stage.floor().nest)) / scale(&map);
                             assert!(
                                 delta.x.abs() > 44. || delta.y.abs() > 26.,
                                 "{stage:?} at {time}s, body on eggs at {delta:?}"
                             );
-                            Some((center, extent))
+                            let size_class = if index == 0 {
+                                EnemySize::Small
+                            } else {
+                                let sheet = if index == 1 {
+                                    ColonySheet::REGULAR
+                                } else {
+                                    ColonySheet::HEAVY
+                                };
+                                let (_, block_height) = sheet.dimensions(1);
+                                let row = sheet.first
+                                    + (a.uv.y * residents[index].size.y / block_height as f32)
+                                        as usize;
+                                COLONY_BROOD_KINDS[row].size_class(false)
+                            };
+                            Some((bounds, extent, size_class))
                         })
                         .collect();
                     if step >= 30 {
-                        for (i, &(center, extent)) in sprites.iter().enumerate() {
-                            for &(other, other_extent) in &sprites[i + 1..] {
+                        for (i, &(bounds, extent, size)) in sprites.iter().enumerate() {
+                            for &(other_bounds, other_extent, other_size) in &sprites[i + 1..] {
+                                if !spacing::bodies_collide(size, other_size) {
+                                    if bounds.intersects(other_bounds) {
+                                        saw_underpass = true;
+                                        assert!(
+                                            size < other_size,
+                                            "{stage:?} at {time}s: {size:?} over {other_size:?}"
+                                        );
+                                    }
+                                    continue;
+                                }
+                                let center = bounds.center();
+                                let other = other_bounds.center();
                                 let distance = center.distance(other);
                                 assert!(
                                     distance >= 0.16 * (extent + other_extent),
@@ -520,6 +764,7 @@ mod tests {
                 assert!(seen.into_iter().all(|visible| visible), "{stage:?}");
             }
         }
+        assert!(saw_underpass);
     }
 
     #[test]
@@ -539,7 +784,10 @@ mod tests {
                     hive.apply_cheat(false);
                 }
                 // The west ramp passes through the pool's bounding box.
-                for (role, workers) in [(WorkerRole::Biomass, 0), (WorkerRole::Evolution, workers)]
+                for (role, workers) in WorkerRole::FORAGERS
+                    .into_iter()
+                    .map(|role| (role, 0))
+                    .chain([(WorkerRole::Evolution, workers)])
                 {
                     if hive.assigned(role) != workers {
                         assert!(hive.apply(
@@ -576,6 +824,17 @@ mod tests {
         let mut hive = Hive::default();
         for _ in 0..3 {
             hive.apply_cheat(false);
+        }
+        // Isolate biomass from the crews that can be inside or outside the tunnel.
+        for role in [WorkerRole::Resin, WorkerRole::Essence] {
+            assert!(hive.apply(
+                Order::Assign {
+                    chamber: role as usize,
+                    workers: 0
+                },
+                false,
+                0.
+            ));
         }
         for stage in Stage::ALL {
             let map = Map::new(vp, stage as usize as f32);
@@ -629,7 +888,8 @@ mod tests {
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let maps = Stage::ALL.map(|stage| Map::new(vp, stage as usize as f32));
             let starter = &maps[Stage::Starter as usize];
-            let queen_width = |map: &Map, hive: &Hive, time| {
+            let mut queen_width = |map: &Map, hive: &Hive, time| {
+                ui.hive_animation_time = time as f32;
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(vp),
@@ -699,18 +959,16 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_scale_eases_over_several_strides_before_fading() {
-        let (approach_scale, approach_opacity) = tunnel_appearance(75.);
-        let (mouth_scale, mouth_opacity) = tunnel_appearance(40.);
-        let (inside_scale, inside_opacity) = tunnel_appearance(17.);
-        let (end_scale, end_opacity) = tunnel_appearance(0.);
+    fn tunnel_scale_eases_over_several_strides_to_zero() {
+        let approach_scale = tunnel_scale(75.);
+        let mouth_scale = tunnel_scale(40.);
+        let inside_scale = tunnel_scale(17.);
+        let end_scale = tunnel_scale(0.);
 
-        assert_eq!((approach_scale, approach_opacity), (1., 1.));
+        assert_eq!(approach_scale, 1.);
         assert!(mouth_scale < approach_scale && mouth_scale > 0.7);
-        assert_eq!(mouth_opacity, 1.);
         assert!(end_scale < inside_scale && inside_scale < mouth_scale);
-        assert!((0.4..0.6).contains(&inside_opacity));
-        assert_eq!(end_opacity, 0.);
+        assert_eq!(end_scale, 0.);
     }
 
     #[test]

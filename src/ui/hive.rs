@@ -76,12 +76,66 @@ impl Chamber {
     fn icon(self) -> Glyph {
         match self {
             Self::Scavenger => Glyph::Ant,
-            Self::Hatchery | Self::Queen => Glyph::Nest,
+            Self::Hatchery => Glyph::BreedingCapacity,
             Self::Evolution => Glyph::Essence,
             Self::Tunnels => Glyph::Crosshair,
-            Self::Fermentation => Glyph::Resin,
+            Self::Fermentation => Glyph::Fermentation,
+            Self::Queen => Glyph::Nest,
         }
     }
+}
+
+fn side_card(
+    view: &mut egui::Ui,
+    side: Side,
+    art: Option<(egui::TextureId, bevy::prelude::Vec2)>,
+    size: Vec2,
+    enabled: bool,
+    selected: bool,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = view.allocate_exact_size(size, sense);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, side.name()));
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let painter = view.painter();
+    painter.rect_filled(rect, 5, Color32::from_rgb(27, 35, 29));
+    cover(painter, rect, art, if enabled { 1. } else { 0.35 });
+    let caption_height = 45_f32.min(size.y * 0.45);
+    let caption = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.bottom() - caption_height),
+        rect.max,
+    );
+    painter.rect_filled(caption, 0, Color32::from_black_alpha(198));
+    painter.text(
+        caption.center(),
+        Align2::CENTER_CENTER,
+        side.name(),
+        egui::FontId::proportional(26_f32.min(caption_height * 0.65)),
+        if enabled { INK } else { MUTED },
+    );
+    painter.rect_stroke(
+        rect,
+        5,
+        egui::Stroke::new(
+            if selected { 3. } else { 1.5 },
+            if selected || (enabled && (response.hovered() || response.has_focus())) {
+                ACCENT
+            } else {
+                MUTED
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    response
 }
 
 pub(crate) fn side_picker(
@@ -89,6 +143,11 @@ pub(crate) fn side_picker(
     vp: Rect,
     ui: &mut Interface,
 ) -> (Option<Side>, Option<Side>) {
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        ui.front = Front::Menu;
+        ui.hovered_side = None;
+        return (None, None);
+    }
     let pointer = ctx.input(|input| {
         if input.any_touches() {
             None
@@ -131,47 +190,19 @@ pub(crate) fn side_picker(
                 let selected = view
                     .horizontal(|view| {
                         Side::ALL.into_iter().find(|&side| {
-                            let (rect, response) =
-                                view.allocate_exact_size(vec2(width, height), egui::Sense::click());
-                            response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    side.name(),
-                                )
-                            });
-                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if response.hovered() && pointer.is_some_and(|pos| rect.contains(pos)) {
+                            let response = side_card(
+                                view,
+                                side,
+                                ui.side_art[side.index()],
+                                vec2(width, height),
+                                true,
+                                false,
+                            );
+                            if response.hovered()
+                                && pointer.is_some_and(|pos| response.rect.contains(pos))
+                            {
                                 hovered = Some(side);
                             }
-                            let painter = view.painter();
-                            painter.rect_filled(rect, 5, Color32::from_rgb(27, 35, 29));
-                            cover(painter, rect, ui.side_art[side.index()], 1.);
-                            let caption = Rect::from_min_max(
-                                Pos2::new(rect.left(), rect.bottom() - 45.),
-                                rect.max,
-                            );
-                            painter.rect_filled(caption, 0, Color32::from_black_alpha(198));
-                            painter.text(
-                                caption.center(),
-                                Align2::CENTER_CENTER,
-                                side.name(),
-                                egui::FontId::proportional(26.),
-                                INK,
-                            );
-                            painter.rect_stroke(
-                                rect,
-                                5,
-                                egui::Stroke::new(
-                                    1.5,
-                                    if response.hovered() || response.has_focus() {
-                                        ACCENT
-                                    } else {
-                                        MUTED
-                                    },
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
                             response.clicked()
                         })
                     })
@@ -191,149 +222,377 @@ pub(crate) fn side_picker(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_lobby(ui: &mut Interface) {
+    ui.lobby = crate::platform::lan::Lobby::menu();
+    ui.front = Front::Lobby;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn back_from_lobby(ctx: &egui::Context, ui: &mut Interface) {
+    ctx.data_mut(|data| data.remove::<f64>(Id::new("lan-waiting-dots")));
+    if ui.lobby.busy() && (ui.lobby.is_host || ui.lobby.connected) && !ui.lobby.resuming() {
+        open_lobby(ui);
+    } else {
+        ui.lobby = Default::default();
+        ui.front = Front::Menu;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn update_lobby_address(ctx: &egui::Context, lobby: &mut crate::platform::lan::Lobby) {
+    use egui::{Event, Key};
+
+    let original = lobby.address.clone();
+    ctx.input_mut(|input| {
+        let mut replace = false;
+        input.events.retain(|event| {
+            match event {
+                Event::Text(text) | Event::Paste(text) => {
+                    let text = text.trim();
+                    if !text.is_empty()
+                        && text
+                            .chars()
+                            .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '[' | ']'))
+                    {
+                        if replace || matches!(event, Event::Paste(_)) {
+                            lobby.address.clear();
+                        }
+                        lobby.address.push_str(text);
+                    }
+                    replace = false;
+                }
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } => {
+                    lobby.address.pop();
+                }
+                Event::Key {
+                    key: Key::A,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command => {
+                    lobby.address.clear();
+                }
+                Event::Key {
+                    key: Key::V,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command => {
+                    replace = true;
+                }
+                _ => return true,
+            }
+            false
+        });
+    });
+    if lobby.address != original {
+        lobby.error = None;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lobby(ctx: &egui::Context, vp: Rect, ui: &mut Interface) -> Option<Side> {
+    use crate::ui::menu::{navigation_gap, navigation_metrics};
+
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        back_from_lobby(ctx, ui);
+        return None;
+    }
+    if ui.lobby.busy() && (ui.lobby.is_host || ui.lobby.connected) {
+        return active_lobby(ctx, vp, ui);
+    }
+    if ui.lobby.busy() {
+        let short = vp.height() < 430.;
+        let margin = if short { mobile::INSET } else { 32. };
+        let status_size = if short {
+            20.
+        } else if mobile::compact(vp) {
+            26.
+        } else {
+            32.
+        };
+        egui::Area::new(Id::new("lan-connecting-status"))
+            .anchor(Align2::RIGHT_TOP, vec2(-margin, margin))
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.set_max_width(vp.width() - 2. * margin);
+                view.label(waiting_status(ctx, "Connecting to host", status_size));
+            });
+    } else {
+        ctx.data_mut(|data| data.remove::<f64>(Id::new("lan-waiting-dots")));
+        update_lobby_address(ctx, &mut ui.lobby);
+    }
+    let (size, text) = navigation_metrics(vp);
+    let gap = navigation_gap(vp);
     egui::Area::new(Id::new("lan-lobby"))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .fade_in(false)
         .show(ctx, |view| {
-            crate::ui::interface::window_frame()
+            view.set_width(size.x);
+            view.set_max_height(vp.height() - 2. * mobile::INSET);
+            egui::ScrollArea::vertical()
+                .max_height(vp.height() - 2. * mobile::INSET)
                 .show(view, |view| {
-                    let width = (vp.width() - 60.).clamp(225., 460.);
-                    view.set_width(width);
-                    view.heading("LAN Lobby");
-                    view.separator();
-                    if ui.lobby.busy() {
-                        if ui.lobby.is_host {
-                            view.horizontal(|view| {
-                                view.label("Host address");
-                                if view
-                                    .button(&ui.lobby.address)
-                                    .on_hover_text("Copy address")
-                                    .clicked()
-                                {
-                                    view.ctx().copy_text(ui.lobby.address.clone());
-                                }
-                            });
-                        } else {
-                            view.label(format!("Host  {}", ui.lobby.address));
-                        }
-                        view.add_space(8.);
-                        egui::Grid::new("lan-players")
-                            .num_columns(3)
-                            .striped(true)
-                            .show(view, |view| {
-                                for (host, side, present) in [
-                                    (
-                                        true,
-                                        ui.lobby.host_side,
-                                        ui.lobby.is_host || ui.lobby.connected,
-                                    ),
-                                    (false, ui.lobby.guest_side, ui.lobby.connected),
-                                ] {
-                                    view.strong(if host { "Host" } else { "Guest" });
-                                    view.colored_label(
-                                        if present { ACCENT } else { MUTED },
-                                        if present { "Connected" } else { "Waiting" },
-                                    );
-                                    view.label(side.map_or("Choosing side", Side::name));
-                                    view.end_row();
-                                }
-                            });
-                        view.add_space(10.);
-                        view.strong("Your side");
-                        view.horizontal(|view| {
-                            let my = if ui.lobby.is_host {
-                                ui.lobby.host_side
-                            } else {
-                                ui.lobby.guest_side
-                            };
-                            let other = if ui.lobby.is_host {
-                                ui.lobby.guest_side
-                            } else {
-                                ui.lobby.host_side
-                            };
-                            for side in Side::ALL {
-                                if action(
-                                    view,
-                                    side.name(),
-                                    (ui.lobby.is_host || ui.lobby.connected) && other != Some(side),
-                                    my == Some(side),
-                                    (width - 16.) * 0.5,
-                                    40.,
-                                    17.,
-                                ) {
-                                    ui.lobby.select(side);
-                                }
-                            }
-                        });
-                        view.add_space(12.);
-                        if ui.lobby.is_host
-                            && action(
-                                view,
-                                "Start Game",
-                                ui.lobby.can_start(),
-                                true,
-                                width,
-                                43.,
-                                19.,
-                            )
+                    view.vertical_centered(|view| {
+                        view.spacing_mut().item_spacing = vec2(gap, gap);
+                        let lobby = &mut ui.lobby;
+                        view.label(RichText::new(format!("IP: {}", lobby.address)).size(text + 9.))
+                            .on_hover_text("Type the host IP address. Press Ctrl+A to clear it.");
+                        if menu_action(view, "Host Game", lobby.can_host(), false, size, text)
+                            && let Err(error) = lobby.host()
                         {
-                            return ui.lobby.start();
+                            lobby.error = Some(error.to_string());
                         }
+                        if menu_action(view, "Join Game", lobby.can_join(), false, size, text)
+                            && let Err(error) = lobby.join()
+                        {
+                            lobby.report_join_failure(error);
+                        }
+                        if let Some(error) = &lobby.error {
+                            view.colored_label(Color32::LIGHT_RED, error);
+                        }
+                        if menu_action(view, "Back", true, false, size, text) {
+                            back_from_lobby(ctx, ui);
+                        }
+                    });
+                });
+        });
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn waiting_status(ctx: &egui::Context, status: &str, size: f32) -> egui::text::LayoutJob {
+    let time = ctx.input(|input| input.time);
+    let start = ctx
+        .data_mut(|data| *data.get_temp_mut_or_insert_with(Id::new("lan-waiting-dots"), || time));
+    let elapsed = (time - start).max(0.);
+    let interval = 0.45;
+    let step = (elapsed / interval).floor();
+    let count = step as usize % 3 + 1;
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+        ((step + 1.) * interval - elapsed).max(0.01),
+    ));
+    let format = egui::TextFormat {
+        font_id: egui::FontId::proportional(size),
+        color: INK,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(status, 0., format.clone());
+    job.append(&"..."[..count], 0., format.clone());
+    // Reserve room for all three dots so the text does not shift as they animate.
+    job.append(
+        &"..."[count..],
+        0.,
+        egui::TextFormat {
+            color: Color32::TRANSPARENT,
+            ..format
+        },
+    );
+    job
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_lobby(ctx: &egui::Context, vp: Rect, ui: &mut Interface) -> Option<Side> {
+    let (size, text) = back_button_metrics(vp);
+    let short = vp.height() < 430.;
+    let margin = if short { mobile::INSET } else { 32. };
+    let gap = if short { 6. } else { 20. };
+    let width = vp.width() - 2. * margin;
+    let lobby = &mut ui.lobby;
+    let status_size = if short {
+        20.
+    } else if mobile::compact(vp) {
+        26.
+    } else {
+        32.
+    };
+    let draw_address = |view: &mut egui::Ui| {
+        let address =
+            RichText::new(format!("IP: {}", lobby.address)).size(if short { 24. } else { 28. });
+        if lobby.is_host {
+            if view
+                .add(egui::Label::new(address).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Copy host IP address")
+                .clicked()
+            {
+                view.ctx().copy_text(lobby.address.clone());
+            }
+        } else {
+            view.label(address);
+        }
+    };
+    let draw_status = |view: &mut egui::Ui| {
+        if lobby.connected {
+            ctx.data_mut(|data| data.remove::<f64>(Id::new("lan-waiting-dots")));
+            view.label(
+                RichText::new("Opponent connected")
+                    .size(status_size)
+                    .strong()
+                    .color(INK),
+            );
+        } else {
+            view.label(waiting_status(
+                ctx,
+                "Waiting for opponent to connect",
+                status_size,
+            ));
+        }
+    };
+    let header = if vp.width() >= 900. && !short {
+        let address = egui::Area::new(Id::new("lan-lobby-address"))
+            .anchor(Align2::LEFT_TOP, vec2(margin, margin))
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.set_max_width(width * 0.4 - gap);
+                draw_address(view);
+            });
+        let status = egui::Area::new(Id::new("lan-lobby-status"))
+            .anchor(Align2::RIGHT_TOP, vec2(-margin, margin))
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.set_max_width(width * 0.6);
+                draw_status(view);
+            });
+        address.response.rect.union(status.response.rect)
+    } else {
+        egui::Area::new(Id::new("lan-lobby-header"))
+            .anchor(Align2::CENTER_TOP, vec2(0., margin))
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.set_width(width.min(620.));
+                view.vertical_centered(|view| {
+                    view.spacing_mut().item_spacing.y = if short { 4. } else { 10. };
+                    draw_address(view);
+                    draw_status(view);
+                });
+            })
+            .response
+            .rect
+    };
+
+    let card_gap = 12.;
+    let card_width = ((vp.width() - 48.) * 0.5)
+        .min((width - card_gap) * 0.5)
+        .clamp(1., 305.);
+    let cards_width = 2. * card_width + card_gap;
+    let button_width = if lobby.is_host {
+        size.x.min((width - card_gap) * 0.5)
+    } else {
+        size.x
+    };
+    let button_size = vec2(button_width, size.y);
+    let controls_width = if lobby.is_host {
+        2. * button_width + card_gap
+    } else {
+        button_width
+    };
+    let show_cards = lobby.is_host || lobby.connected;
+    let body_width = if show_cards {
+        cards_width.max(controls_width)
+    } else {
+        controls_width
+    };
+    let top = header.bottom() + gap;
+    let bottom = vp.bottom() - margin;
+    let section_gap = if short { 5. } else { 16. };
+    let title_size = if short {
+        22.
+    } else if mobile::compact(vp) {
+        26.
+    } else {
+        36.
+    };
+    let (back, start) = egui::Area::new(Id::new("lan-lobby-factions"))
+        .pivot(Align2::CENTER_CENTER)
+        .fixed_pos(egui::pos2(vp.center().x, (top + bottom) * 0.5))
+        .fade_in(false)
+        .show(ctx, |view| {
+            view.set_width(body_width);
+            view.vertical_centered(|view| {
+                view.spacing_mut().item_spacing = vec2(card_gap, 0.);
+                if show_cards {
+                    let (my, other) = if lobby.is_host {
+                        (lobby.host_side, lobby.guest_side)
                     } else {
-                        if action(view, "Host Game", true, true, width, 43., 19.)
-                            && let Err(error) = ui.lobby.host()
-                        {
-                            ui.lobby.error = Some(error.to_string());
+                        (lobby.guest_side, lobby.host_side)
+                    };
+                    let heading_top = view.next_widget_position().y;
+                    view.heading(
+                        RichText::new("Choose your side")
+                            .size(title_size)
+                            .strong()
+                            .color(INK),
+                    );
+                    if !short {
+                        view.add_space(6.);
+                        let (rule, _) =
+                            view.allocate_exact_size(vec2(48., 2.), egui::Sense::hover());
+                        view.painter().rect_filled(rule, 1, ACCENT);
+                    }
+                    view.add_space(section_gap);
+                    let heading_height = view.next_widget_position().y - heading_top;
+                    let footer_height =
+                        button_size.y + section_gap + if lobby.error.is_some() { 36. } else { 0. };
+                    let card_height = (bottom - top - heading_height - footer_height)
+                        .clamp(36., card_width * 1.36);
+                    view.horizontal(|view| {
+                        view.add_space((body_width - cards_width) * 0.5);
+                        for side in Side::ALL {
+                            if side_card(
+                                view,
+                                side,
+                                ui.side_art[side.index()],
+                                vec2(card_width, card_height),
+                                other != Some(side),
+                                my == Some(side),
+                            )
+                            .clicked()
+                            {
+                                lobby.select(side);
+                            }
                         }
-                        view.add_space(8.);
-                        view.label("Join by host IP address");
-                        view.add(
-                            egui::TextEdit::singleline(&mut ui.lobby.address)
-                                .desired_width(width)
-                                .hint_text("192.168.1.10"),
-                        );
-                        if action(
+                    });
+                    view.add_space(section_gap);
+                }
+                if let Some(error) = &lobby.error {
+                    view.colored_label(Color32::LIGHT_RED, error);
+                    view.add_space(section_gap);
+                }
+                view.horizontal(|view| {
+                    view.add_space((body_width - controls_width) * 0.5);
+                    let back = menu_action(view, "Back", true, false, button_size, text);
+                    let start = lobby.is_host
+                        && menu_action(
                             view,
-                            "Join Game",
-                            !ui.lobby.address.trim().is_empty(),
+                            if lobby.resuming() {
+                                "Continue Game"
+                            } else {
+                                "Start Game"
+                            },
+                            lobby.can_start(),
                             false,
-                            width,
-                            43.,
-                            19.,
-                        ) && let Err(error) = ui.lobby.join()
-                        {
-                            ui.lobby.error = Some(error.to_string());
-                        }
-                    }
-                    if let Some(error) = &ui.lobby.error {
-                        view.colored_label(Color32::LIGHT_RED, error);
-                    }
-                    view.add_space(8.);
-                    if action(
-                        view,
-                        if ui.lobby.busy() {
-                            "Leave Lobby"
-                        } else {
-                            "Back"
-                        },
-                        true,
-                        false,
-                        width,
-                        39.,
-                        17.,
-                    ) {
-                        if ui.lobby.busy() {
-                            ui.lobby = Default::default();
-                        } else {
-                            ui.front = Front::Menu;
-                        }
-                    }
-                    None
+                            button_size,
+                            text,
+                        );
+                    (back, start)
                 })
                 .inner
+            })
+            .inner
         })
-        .inner
+        .inner;
+    if back {
+        back_from_lobby(ctx, ui);
+    } else if start {
+        return lobby.start();
+    }
+    None
 }
 
 pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interface) {
@@ -349,6 +608,9 @@ pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
     let overview_open = active && ui.overview_open();
     let chamber_open = day && active && ui.hive_chamber.is_some();
     let inspector_open = compact && (overview_open || chamber_open);
+    if !active || overview_open || day {
+        ui.mount_popover = None;
+    }
     if day && let Some(hive) = &battle.hive {
         colony::draw(ctx, vp, ui, hive, battle.night);
     }
@@ -381,6 +643,7 @@ pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
             }
         } else if battle.phase == Phase::Night {
             crate::ui::hud::battle_controls(ctx, battle, ui, None);
+            crate::ui::hud::inspect_weapons(ctx, vp, battle, ui);
             crate::ui::hud::draw_enemy_details(ctx, battle, ui);
         }
     }
@@ -481,7 +744,7 @@ fn chamber_panel(
     {
         match order {
             Order::Scavenge(..) => {
-                ui.scavenge_sent_at = Some((battle.night, ctx.input(|input| input.time) as f32));
+                ui.scavenge_sent_at = Some((battle.night, ui.hive_animation_time));
                 ui.dispatch_sound = Some(Side::Hive);
                 ui.hive_chamber = None;
             }
@@ -996,6 +1259,7 @@ mod tests {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
+            battle.hive = Some(Default::default());
             let mut ui = Interface::default();
             ui.hive_chamber = Some(Chamber::Tunnels);
             let hive = battle.hive.as_mut().unwrap();
@@ -1869,7 +2133,9 @@ mod tests {
             };
 
             frame(vec![]);
-            let (output, initial, _) = frame(vec![]);
+            let (output, initial, initial_tunnels) = frame(vec![]);
+            assert_eq!(initial.0, 5);
+            assert_eq!(initial_tunnels, [2, 1, 1, 1]);
             let [biomass, resin, essence] = initial.1;
             let capacity = initial.2;
             for label in [
@@ -1909,6 +2175,7 @@ mod tests {
                 assert!(find(&output, label).is_none());
             }
             assert!(portrait_count(&output, "0").is_none());
+            assert!(portrait_count(&output, "5").is_some());
             let header_capacity = position(&output, &capacity.to_string());
             let swarm = position(&output, "Swarm");
             let unlocked = position(&output, "Unlocked");
@@ -1936,23 +2203,27 @@ mod tests {
                 let (_, state, tunnels) = frame(vec![click(plus, false)]);
                 assert_eq!(
                     state,
-                    (i as usize, [biomass - 3 * i, resin, essence], capacity - i)
+                    (
+                        5 + i as usize,
+                        [biomass - 3 * i, resin, essence],
+                        capacity - i
+                    )
                 );
-                assert_eq!(tunnels, [1, (i - 1) as usize, 0, 0]);
+                assert_eq!(tunnels, [2, 2, i as usize, 1]);
             }
             let (output, _, _) = frame(vec![]);
-            assert!(portrait_count(&output, "2").is_some());
+            assert!(portrait_count(&output, "7").is_some());
             assert!(find(&output, "Army total 2").is_none());
             let remaining = position(&output, &(capacity - 2).to_string());
             assert!(remaining.distance(header_capacity) < 5.);
             let minus = position(&output, "−");
             let quantity = Rect::from_min_max(minus - vec2(0., 10.), plus + vec2(0., 10.));
-            assert!(bounds(&output, "2", quantity).is_some());
+            assert!(bounds(&output, "7", quantity).is_some());
             frame(vec![Event::PointerMoved(minus), click(minus, true)]);
             let (_, state, tunnels) = frame(vec![click(minus, false)]);
-            assert_eq!(state, (1, [biomass - 3, resin, essence], capacity - 1));
-            assert_eq!(tunnels, [1, 0, 0, 0]);
-            assert!(portrait_count(&frame(vec![]).0, "1").is_some());
+            assert_eq!(state, (6, [biomass - 3, resin, essence], capacity - 1));
+            assert_eq!(tunnels, [2, 2, 1, 1]);
+            assert!(portrait_count(&frame(vec![]).0, "6").is_some());
 
             frame(vec![
                 Event::ModifiersChanged(Modifiers::SHIFT),
@@ -1960,12 +2231,12 @@ mod tests {
                 shift_click(plus, true),
             ]);
             let (_, shifted, tunnels) = frame(vec![shift_click(plus, false)]);
-            assert_eq!(shifted, (6, [biomass - 18, resin, essence], capacity - 6));
-            assert_eq!(tunnels, [2, 2, 1, 1]);
+            assert_eq!(shifted, (11, [biomass - 18, resin, essence], capacity - 6));
+            assert_eq!(tunnels, [3, 3, 3, 2]);
             frame(vec![Event::PointerMoved(minus), shift_click(minus, true)]);
             let (_, shifted, tunnels) = frame(vec![shift_click(minus, false)]);
             assert_eq!(shifted, state);
-            assert_eq!(tunnels, [1, 0, 0, 0]);
+            assert_eq!(tunnels, [2, 2, 1, 1]);
             frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
 
             if !grit_visible {
@@ -1994,7 +2265,8 @@ mod tests {
             position(&filtered, "Cinder lance");
             if size.x >= 1000. {
                 position(&filtered, Kind::FireWasp.brood().description);
-                assert!(find(&filtered, "ABILITY").is_none());
+                position(&filtered, "ABILITY");
+                position(&filtered, crate::hive::Trait::Needles.name());
             }
             let air = position(&filtered, "Air");
             frame(vec![Event::PointerMoved(air), click(air, true)]);
@@ -2019,14 +2291,14 @@ mod tests {
             let (filtered, _, _) = frame(vec![click(swarm, false)]);
             position(&filtered, "Bark ripper");
             assert!(find(&filtered, "Gallowhorn").is_none());
-            assert!(portrait_count(&filtered, "1").is_some());
+            assert!(portrait_count(&filtered, "6").is_some());
 
             let minus = position(&filtered, "−");
             frame(vec![Event::PointerMoved(minus), click(minus, true)]);
             let (_, state, _) = frame(vec![click(minus, false)]);
             assert_eq!(state, initial);
             let (output, _, _) = frame(vec![]);
-            assert!(portrait_count(&output, "1").is_none());
+            assert!(portrait_count(&output, "5").is_some());
             assert!(portrait_count(&output, "0").is_none());
         }
     }
@@ -2204,6 +2476,25 @@ mod tests {
             };
             frame(vec![Event::PointerMoved(pos), click(true)]);
             assert!(frame(vec![click(false)]).1);
+            interface.front = Front::Sides;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(vp),
+                    events: vec![Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |view| {
+                    side_picker(view.ctx(), vp, &mut interface);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(interface.front == Front::Menu);
         }
     }
 }

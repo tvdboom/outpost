@@ -14,7 +14,7 @@ use crate::{
         AntiAirMode, Battle, Cadence, CannonRange, EnemySize, FiringSetting, Gun, GunSpec,
         MAX_FLAME_POWER, MAX_GUN_LEVEL, Mount, Phase, Rate, Resupply, Target, world_to_meters,
     },
-    hive::{Approach, AssaultPhase, Formation, Tactic},
+    hive::{Approach, AssaultPhase, Formation, Side, Tactic},
     outposts::{
         expeditions::ExpeditionMovement,
         fort::{FortTarget, Site},
@@ -299,48 +299,72 @@ fn touch_toolbar(ctx: &egui::Context, ui: &mut Interface) {
 }
 
 pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
-    let (label, status) = if battle.lan {
-        let ready = battle.hive.as_ref().unwrap().ready;
-        (
-            if ready[battle.local_side.index()] {
-                "Ready · Cancel"
-            } else {
-                "Ready for Night"
-            },
-            Some(if ready[battle.local_side.other().index()] {
-                "Opponent is ready"
-            } else {
-                "Opponent is preparing"
-            }),
-        )
+    let local_ready = battle.lan && battle.hive.as_ref().unwrap().ready[battle.local_side.index()];
+    let blocked = battle.local_side == Side::Hive && battle.hive_needs_brood() && !local_ready;
+    let label = if local_ready {
+        "Cancel"
+    } else if battle.lan {
+        "Ready for Night"
     } else {
-        ("Begin Night", None)
+        "Begin Night"
     };
-    let compact = mobile::compact(ctx.content_rect());
+    let viewport = ctx.content_rect();
+    let compact = mobile::compact(viewport);
     let (inset, width, height) = if compact {
         (mobile::INSET, 180., 50.)
     } else {
         (PAD, 250., NIGHT_BUTTON_HEIGHT)
     };
+    if local_ready {
+        let gap = 12.;
+        let status_width = (viewport.width() - 2. * inset - width - gap).min(200.);
+        egui::Area::new(Id::new("night-waiting-status"))
+            .anchor(Align2::RIGHT_BOTTOM, [-inset - width - gap, -inset])
+            .interactable(false)
+            .fade_in(false)
+            .show(ctx, |view| {
+                view.set_width(status_width);
+                view.set_height(height);
+                view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
+                    view.add(
+                        egui::Label::new(
+                            RichText::new("Waiting for opponent")
+                                .size(if compact { 15. } else { 18. })
+                                .color(INK)
+                                .background_color(crate::ui::interface::PANEL),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+    }
     egui::Area::new(Id::new("begin-night"))
         .anchor(Align2::RIGHT_BOTTOM, [-inset, -inset])
         .fade_in(false)
         .show(ctx, |view| {
-            if let Some(status) = status {
+            if blocked {
                 view.set_width(width);
                 view.vertical_centered(|view| {
                     view.label(
-                        RichText::new(status)
+                        RichText::new("Recruit at least one brood")
                             .color(INK)
                             .background_color(crate::ui::interface::PANEL),
                     );
                 });
             }
-            let (rect, response) =
-                view.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            let (rect, response) = view
+                .add_enabled_ui(!blocked, |view| {
+                    view.allocate_exact_size(egui::vec2(width, height), egui::Sense::click())
+                })
+                .inner;
+            let response = response.on_hover_cursor(if blocked {
+                egui::CursorIcon::Default
+            } else {
+                egui::CursorIcon::PointingHand
+            });
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, label)
+            });
             let lit = response.hovered() || response.has_focus();
             let cut = |r: Rect| {
                 vec![
@@ -359,7 +383,9 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
             ));
             let points = cut(rect);
             let mut mesh = egui::Mesh::default();
-            let top = if lit {
+            let top = if blocked {
+                Color32::from_rgb(50, 45, 40)
+            } else if lit {
                 Color32::from_rgb(119, 70, 38)
             } else {
                 Color32::from_rgb(79, 49, 34)
@@ -377,7 +403,9 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
                 mesh.add_triangle(0, i, i + 1);
             }
             painter.add(mesh);
-            let edge = if lit {
+            let edge = if blocked {
+                BORDER
+            } else if lit {
                 Color32::from_rgb(255, 206, 132)
             } else {
                 NIGHT_EDGE
@@ -390,11 +418,55 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
                 Align2::CENTER_CENTER,
                 label,
                 FontId::proportional(22.),
-                INK,
+                if blocked { MUTED } else { INK },
             );
-            response.clicked()
+            !blocked && response.clicked()
         })
         .inner
+}
+
+#[test]
+fn lan_readiness_uses_a_cancel_button_and_waiting_text_beside_it() {
+    for (width, height) in [(1360., 850.), (390., 740.), (300., 280.)] {
+        let ctx = egui::Context::default();
+        let vp = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.lan = true;
+        let frame = |battle: &Battle| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |view| {
+                    night_button(view.ctx(), battle);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let bounds = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+        };
+        frame(&battle);
+        let output = frame(&battle);
+        assert!(bounds(&output, "Ready for Night").is_some());
+        assert!(bounds(&output, "Opponent is preparing").is_none());
+        assert!(bounds(&output, "Waiting for opponent").is_none());
+        battle.hive.as_mut().unwrap().ready[Side::Outpost.index()] = true;
+        frame(&battle);
+        let output = frame(&battle);
+        let cancel = bounds(&output, "Cancel").unwrap();
+        let waiting = bounds(&output, "Waiting for opponent").unwrap();
+        assert!(vp.contains_rect(waiting) && vp.contains_rect(cancel));
+        assert!(waiting.right() < cancel.left());
+        assert!((waiting.center().y - cancel.center().y).abs() < 12.);
+    }
 }
 
 fn map_labels(ctx: &egui::Context, vp: Rect, battle: &Battle, ui: &Interface) {
@@ -3405,9 +3477,7 @@ fn retained_mount_popover(
     let mount = *battle.mounts.get(slot)?;
     let pointer = ctx.pointer_hover_pos()?;
     let anchor = mount_screen_bounds(mount, vp, ui);
-    if !vp.contains(anchor.center())
-        || !FortTarget::Mount(slot).accessible(battle)
-        || !battle.mount_supported(&mount)
+    if !vp.contains(anchor.center()) || !mount.visible_in(battle) || !battle.mount_supported(&mount)
     {
         return None;
     }
@@ -3478,6 +3548,18 @@ fn fort_popovers(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut In
     mount_popover(ctx, vp, battle, ui, retained);
 }
 
+pub(super) fn inspect_weapons(
+    ctx: &egui::Context,
+    vp: Rect,
+    battle: &mut Battle,
+    ui: &mut Interface,
+) {
+    let retained = (!ui.touch_input)
+        .then(|| retained_mount_popover(ctx, vp, battle, ui))
+        .flatten();
+    mount_popover(ctx, vp, battle, ui, retained);
+}
+
 fn mount_popover(
     ctx: &egui::Context,
     vp: Rect,
@@ -3502,7 +3584,7 @@ fn mount_popover(
         return;
     };
     let mount = battle.mounts[slot];
-    if !FortTarget::Mount(slot).accessible(battle) || !battle.mount_supported(&mount) {
+    if !mount.visible_in(battle) || !battle.mount_supported(&mount) {
         ui.mount_popover = None;
         return;
     }
@@ -3555,14 +3637,14 @@ fn mount_popover(
 fn touch_mount_panel(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interface) {
     let Some(slot) = ui.tapped_mount else { return };
     let mount = battle.mounts[slot];
-    if !FortTarget::Mount(slot).accessible(battle) || !battle.mount_supported(&mount) {
+    if !mount.visible_in(battle) || !battle.mount_supported(&mount) {
         ui.tapped_mount = None;
         return;
     }
-    let bottom = if battle.phase == Phase::Night {
-        mobile::TOOLBAR_BOTTOM + mobile::INSET
-    } else {
-        mobile::INSET
+    let bottom = match battle.phase {
+        Phase::Night => mobile::TOOLBAR_BOTTOM + mobile::INSET,
+        Phase::Lost => 88.,
+        Phase::Day => mobile::INSET,
     };
     egui::Area::new(Id::new(("touch-mount", slot)))
         .anchor(Align2::CENTER_BOTTOM, [0., -bottom])
@@ -3572,8 +3654,10 @@ fn touch_mount_panel(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mu
         .show(ctx, |view| {
             window_frame().inner_margin(9).show(view, |view| {
                 view.set_width((vp.width() - 2. * mobile::INSET).min(TOUCH_POPOVER_WIDTH) - 20.);
+                let max_height = (vp.height() - bottom - 98.).max(95.);
+                view.set_max_height(max_height);
                 let scroll = egui::ScrollArea::vertical()
-                    .max_height((vp.height() - bottom - 98.).max(95.))
+                    .max_height(max_height)
                     .show(view, |view| mount_contents(view, battle, ui, slot, mount));
                 scrollbar_cursor(view, scroll);
             });
@@ -3589,7 +3673,7 @@ fn mount_contents(
 ) {
     match (battle.phase, mount.gun) {
         (Phase::Day, None) => weapon_picker(view, battle, ui, slot, mount),
-        (Phase::Day | Phase::Night, Some(gun)) => weapon_details(view, battle, ui, slot, gun),
+        (_, Some(gun)) => weapon_details(view, battle, ui, slot, gun),
         _ => {}
     }
 }
@@ -3597,6 +3681,7 @@ fn mount_contents(
 fn weapon_details(view: &mut egui::Ui, battle: &mut Battle, ui: &Interface, slot: usize, gun: Gun) {
     view.style_mut().interaction.selectable_labels = false;
     let spec = battle.gun_spec(gun);
+    let editable = battle.local_side == Side::Outpost && battle.phase != Phase::Lost;
     let header_height = if ui.touch_input && battle.phase == Phase::Day {
         mobile::TAP_HEIGHT
     } else {
@@ -3608,7 +3693,7 @@ fn weapon_details(view: &mut egui::Ui, battle: &mut Battle, ui: &Interface, slot
         |view| {
             view.set_min_height(header_height);
             view.label(RichText::new(spec.name).size(16.).strong());
-            if battle.phase == Phase::Day {
+            if editable && battle.phase == Phase::Day {
                 view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
                     if sell_button(view, gun.sell_value(), ui.touch_input) {
                         battle.issue_fort(FortOrder::SellGun(slot));
@@ -3638,11 +3723,11 @@ fn weapon_details(view: &mut egui::Ui, battle: &mut Battle, ui: &Interface, slot
         view.spacing_mut().interact_size.y = mobile::TAP_HEIGHT;
     }
     let mount = battle.mounts[slot];
-    for setting in firing_controls(view, mount, gun, &spec)
-        .into_iter()
-        .flatten()
-    {
-        battle.issue_fort(FortOrder::Firing(gun, setting));
+    let settings = firing_controls(view, mount, gun, &spec, editable);
+    if editable {
+        for setting in settings.into_iter().flatten() {
+            battle.issue_fort(FortOrder::Firing(gun, setting));
+        }
     }
     view.add(egui::Separator::default().spacing(DETAIL_SEPARATOR_SPACING));
     weapon_stats(view, battle, gun, &spec, Some(battle.mounts[slot]));
@@ -3834,9 +3919,10 @@ fn firing_controls(
     mount: Mount,
     gun: Gun,
     spec: &GunSpec,
+    editable: bool,
 ) -> [Option<FiringSetting>; 2] {
     let title = control_title(view, firing_slider_title(gun), firing_slider_hint(gun));
-    let tuning = firing_slider(view, mount, gun, spec, title.id);
+    let tuning = firing_slider(view, mount, gun, spec, title.id, editable);
     view.add_space(FIRING_CONTROL_GAP);
     let hint = if gun == Gun::HeavyMachineGun {
         "Choose whether to fire at flying enemies, ground enemies, or both."
@@ -3844,7 +3930,11 @@ fn firing_controls(
         "Choose which enemies to aim at first, or hold fire."
     };
     control_title(view, "Target priority", hint);
-    let focus = defense_option_row(view, |view| firing_options(view, mount, gun, spec));
+    let focus = view
+        .add_enabled_ui(editable, |view| {
+            defense_option_row(view, |view| firing_options(view, mount, gun, spec))
+        })
+        .inner;
     [tuning, focus]
 }
 
@@ -3874,7 +3964,11 @@ fn defense_slider_row<T: Copy>(
             let slider = add_slider(view, value);
             let changed = slider_changed(&slider, mixed);
             let (summary, tooltip) = readout(*value, mixed && !changed);
-            slider.on_hover_text(&tooltip);
+            if slider.enabled() {
+                slider.on_hover_text(&tooltip);
+            } else {
+                slider.on_disabled_hover_text(&tooltip);
+            }
             view.with_layout(egui::Layout::left_to_right(egui::Align::Center), |view| {
                 let label = view.add(
                     egui::Label::new(RichText::new(summary).size(12.).color(INK)).selectable(false),
@@ -3925,6 +4019,7 @@ fn firing_slider(
     gun: Gun,
     spec: &GunSpec,
     label: Id,
+    editable: bool,
 ) -> Option<FiringSetting> {
     let title = firing_slider_title(gun);
     let (mut value, range, to_setting): (_, _, fn(f32) -> FiringSetting) =
@@ -3977,7 +4072,8 @@ fn firing_slider(
         &mut value,
         false,
         |view, value| {
-            view.add(
+            view.add_enabled(
+                editable,
                 egui::Slider::new(value, range)
                     .step_by(step)
                     .clamping(egui::SliderClamping::Edits)
@@ -4172,7 +4268,12 @@ fn mount_option(
     );
     let (rect, response) = view.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
     });
     let painter = view.painter();
     let lit = response.hovered() || response.has_focus();
@@ -4199,9 +4300,14 @@ fn mount_option(
     } else {
         glyph(painter, rect.center(), icon, tint, 0.9);
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{label}\n{description}"))
+    let tooltip = format!("{label}\n{description}");
+    if response.enabled() {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip)
+    } else {
+        response.on_disabled_hover_text(tooltip)
+    }
 }
 
 #[cfg(test)]
@@ -4751,6 +4857,201 @@ fn weapon_picker_keeps_rows_equal_at_different_viewport_sizes() {
                 assert!(viewport.contains_rect(panel));
                 assert!((panel.width() - 242. * 1.5).abs() < 1.);
                 assert!((panel.left() - anchor.right() - MAP_POPOVER_GAP * 1.5).abs() < 1.);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hive_and_spectators_inspect_current_weapon_settings_without_editing_them() {
+    use egui::{Event, Modifiers, PointerButton, RawInput, Shape};
+
+    for (side, phase) in [
+        (Side::Hive, Phase::Night),
+        (Side::Outpost, Phase::Lost),
+        (Side::Hive, Phase::Lost),
+    ] {
+        for touch in [false, true] {
+            let ctx = egui::Context::default();
+            let viewport = Rect::from_min_size(
+                Pos2::ZERO,
+                if touch {
+                    egui::vec2(390., 740.)
+                } else {
+                    egui::vec2(920., 660.)
+                },
+            );
+            let mut battle = Battle::siege(side);
+            battle.start_night();
+            battle.phase = phase;
+            let gun = Gun::MachineGun;
+            let slot = 0;
+            let spec = battle.gun_spec(gun);
+            let mount = &mut battle.mounts[slot];
+            mount.gun = Some(gun);
+            FiringSetting::Speed(3.).apply(mount, gun, &spec);
+            FiringSetting::Target(Target::Strongest).apply(mount, gun, &spec);
+            let mut ui = Interface::default();
+            ui.map_center = mount.pos;
+            ui.hovered = if phase == Phase::Lost {
+                FortTarget::weapon_at(&battle, ui.map_center)
+            } else {
+                FortTarget::at(&battle, ui.map_center, false)
+            };
+            assert_eq!(ui.hovered, Some(FortTarget::Mount(slot)));
+            ui.touch_input = touch;
+            if touch {
+                ui.tapped_mount = Some(slot);
+            }
+            if phase == Phase::Lost {
+                ui.match_end = Some(MatchEnd::Spectating);
+            }
+            let snapshot = ron::to_string(&battle).unwrap();
+            let mut time = 0.;
+            let mut frame = |battle: &mut Battle, ui: &mut Interface, events| {
+                time += 0.1;
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(viewport),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |root| {
+                        if phase == Phase::Lost {
+                            results::draw(root.ctx(), battle, ui);
+                        } else {
+                            crate::ui::hive::play(root.ctx(), viewport, battle, ui);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            frame(
+                &mut battle,
+                &mut ui,
+                vec![Event::PointerMoved(viewport.center())],
+            );
+            for _ in 0..4 {
+                frame(&mut battle, &mut ui, vec![]);
+            }
+            let output = frame(&mut battle, &mut ui, vec![]);
+            let panel = if touch {
+                ctx.memory(|memory| memory.area_rect(Id::new(("touch-mount", slot))))
+                    .unwrap()
+            } else {
+                ui.mount_popover.unwrap().panel
+            };
+            assert!(viewport.contains_rect(panel));
+            let label = |output: &egui::FullOutput, name: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(text)
+                            if text.galley.text() == name
+                                && panel.contains_rect(text.visual_bounding_rect()) =>
+                        {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+            };
+            let current = "3 shots/sec";
+            for name in [
+                spec.name,
+                "Level 1",
+                spec.role,
+                "Firing speed",
+                current,
+                "Target priority",
+                "Hold fire",
+                "Weakest",
+                "Closest",
+                "Strongest",
+                "No AoE",
+                "10% armor pen.",
+            ] {
+                assert!(
+                    label(&output, name).is_some(),
+                    "{side:?} {phase:?} touch={touch}: {name}, panel {panel:?}, text {:?}",
+                    output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            Shape::Text(text) =>
+                                Some((text.galley.text(), text.visual_bounding_rect())),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            let selected = label(&output, "Strongest").unwrap();
+            let hold = label(&output, "Hold fire").unwrap();
+            let accent = ctx.global_style().visuals.disable(ACCENT);
+            let highlighted = |output: &egui::FullOutput, point| {
+                output.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape,
+                    Shape::Rect(rect) if rect.rect.contains(point) && rect.stroke.color == accent)
+                })
+            };
+            assert!(highlighted(&output, selected));
+            assert!(!highlighted(&output, hold));
+            let readout = label(&output, current).unwrap();
+            let track = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect)
+                        if rect.rect.width() > 80.
+                            && rect.rect.height() < 22.
+                            && panel.contains_rect(rect.rect)
+                            && rect.rect.left() > readout.x
+                            && (rect.rect.center().y - readout.y).abs() <= 2. =>
+                    {
+                        Some(rect.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            if !touch {
+                ui.hovered = None;
+                frame(
+                    &mut battle,
+                    &mut ui,
+                    vec![Event::PointerMoved(panel.center())],
+                );
+            }
+            for pos in [track.right_center() - egui::vec2(2., 0.), hold] {
+                frame(&mut battle, &mut ui, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    let output = frame(
+                        &mut battle,
+                        &mut ui,
+                        vec![Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        }],
+                    );
+                    assert!(label(&output, current).is_some());
+                    assert!(highlighted(&output, selected));
+                    assert!(!highlighted(&output, hold));
+                }
+            }
+            assert_eq!(ron::to_string(&battle).unwrap(), snapshot);
+            if phase == Phase::Night {
+                // A change by the defender should be reflected while the Hive panel is open.
+                let mount = &mut battle.mounts[slot];
+                FiringSetting::Speed(4.).apply(mount, gun, &spec);
+                FiringSetting::Hold.apply(mount, gun, &spec);
+                let output = frame(&mut battle, &mut ui, vec![]);
+                assert!(label(&output, "4 shots/sec").is_some());
+                assert!(highlighted(&output, hold));
+                assert!(!highlighted(&output, selected));
             }
         }
     }
@@ -5485,6 +5786,7 @@ pub(crate) enum Glyph {
     Essence,
     BreedingCapacity,
     Nest,
+    Fermentation,
     Sell,
     Crosshair,
     AssaultPhase(AssaultPhase),
@@ -5801,6 +6103,24 @@ pub(crate) fn glyph(
             for (x, y) in [(-3., 1.5), (3., 1.5), (0., -3.)] {
                 circle(x, y, 1.7);
             }
+        }
+        Glyph::Fermentation => {
+            // A culture pool with bubbles rising above the surface.
+            painter.add(egui::Shape::ellipse_stroke(
+                at(0., 0.),
+                egui::vec2(8., 2.8) * scale,
+                stroke,
+            ));
+            line(&[
+                (-8., 0.),
+                (-6., 5.),
+                (-3., 8.),
+                (3., 8.),
+                (6., 5.),
+                (8., 0.),
+            ]);
+            circle(-4., -5.3, 1.4);
+            circle(2.5, -7., 1.8);
         }
         Glyph::Scrap => {
             line(&[

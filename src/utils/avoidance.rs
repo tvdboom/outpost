@@ -271,6 +271,16 @@ impl<K: Copy + Eq + Hash> Crowd<K> {
         &mut self,
         time: f32,
         walkers: &mut [Walker<K>],
+        clip: impl FnMut(Vec2, Vec2) -> Vec2,
+    ) {
+        self.advance_with_filter(time, walkers, |_, _| true, clip);
+    }
+
+    pub fn advance_with_filter(
+        &mut self,
+        time: f32,
+        walkers: &mut [Walker<K>],
+        mut collides: impl FnMut(usize, usize) -> bool,
         mut clip: impl FnMut(Vec2, Vec2) -> Vec2,
     ) {
         let dt = time - self.time.replace(time).unwrap_or(time);
@@ -299,7 +309,9 @@ impl<K: Copy + Eq + Hash> Crowd<K> {
                 }
                 for (i, a) in walkers.iter().enumerate() {
                     for (j, b) in walkers.iter().enumerate().skip(i + 1) {
-                        if let Some(pair) = Encounter::predict(i, j, a, b, &mut clip) {
+                        if collides(i, j)
+                            && let Some(pair) = Encounter::predict(i, j, a, b, &mut clip)
+                        {
                             encounters.push(pair);
                         }
                     }

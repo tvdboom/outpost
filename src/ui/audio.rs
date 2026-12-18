@@ -27,6 +27,14 @@ const BATTLE_HEADROOM_DB: f32 = 6.;
 const MIN_SPATIAL_LEVEL: f32 = 0.015;
 const UI_CLICK_OVERRIDE: &str = "ui-click-override";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum UiClick {
+    #[default]
+    Silent,
+    Normal,
+    Muting,
+}
+
 #[derive(Resource)]
 pub(crate) struct DayMusic;
 
@@ -58,6 +66,7 @@ struct EffectVoice {
     positioned: Option<PositionedEffect>,
     applied_gain: f32,
     applied_pan: f32,
+    fixed_gain: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +225,27 @@ impl EffectsPlayback {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn connection_notice(
+        &mut self,
+        settings: &AudioSettings,
+        covers: &Covers,
+        audio: &Audio,
+        connected: bool,
+    ) {
+        if connected {
+            self.save_success(settings, covers, audio);
+        } else {
+            self.play(
+                audio,
+                &covers.connection_warning,
+                -7.,
+                settings.effects_level(),
+                1.,
+            );
+        }
+    }
+
     fn play(
         &mut self,
         audio: &Audio,
@@ -267,11 +297,30 @@ impl EffectsPlayback {
             positioned,
             applied_gain,
             applied_pan: mix.pan,
+            fixed_gain: false,
         });
     }
 
-    fn menu_click(&mut self, settings: &AudioSettings, covers: &Covers, audio: &Audio) {
-        self.play(audio, &covers.menu_click, -8., settings.effects_level(), 1.);
+    fn menu_click(
+        &mut self,
+        settings: &AudioSettings,
+        covers: &Covers,
+        audio: &Audio,
+        click: UiClick,
+    ) {
+        let level = match click {
+            UiClick::Silent => return,
+            UiClick::Normal => settings.effects_level(),
+            UiClick::Muting => settings.master * settings.effects,
+        };
+        let index = self.voices.len();
+        self.play(audio, &covers.menu_click, -8., level, 1.);
+        // Let the mute confirmation finish at the previous volume.
+        if click == UiClick::Muting
+            && let Some(voice) = self.voices.get_mut(index)
+        {
+            voice.fixed_gain = true;
+        }
     }
 
     pub(crate) fn side_hover(
@@ -306,8 +355,20 @@ impl EffectsPlayback {
         );
     }
 
-    pub(crate) fn defeat(&mut self, settings: &AudioSettings, art: &Art, audio: &Audio) {
-        self.play(audio, &art.defeat, -2., settings.effects_level(), 1.);
+    pub(crate) fn match_result(
+        &mut self,
+        settings: &AudioSettings,
+        art: &Art,
+        audio: &Audio,
+        side: Side,
+    ) {
+        self.play(
+            audio,
+            &art.result_cues[side.index()],
+            -2.,
+            settings.effects_level(),
+            1.,
+        );
     }
 
     pub(crate) fn mission_dispatch(
@@ -353,7 +414,21 @@ impl EffectsPlayback {
 }
 
 pub(super) fn set_ui_click(ctx: &egui::Context, play: bool) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new(UI_CLICK_OVERRIDE), play));
+    let click = if play {
+        UiClick::Normal
+    } else {
+        UiClick::Silent
+    };
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(UI_CLICK_OVERRIDE), click));
+}
+
+pub(super) fn set_volume_toggle_click(ctx: &egui::Context, mode: AudioMode) {
+    let click = if mode == AudioMode::Muted {
+        UiClick::Muting
+    } else {
+        UiClick::Normal
+    };
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(UI_CLICK_OVERRIDE), click));
 }
 
 pub(super) fn volume_feedback(response: &egui::Response) {
@@ -362,11 +437,11 @@ pub(super) fn volume_feedback(response: &egui::Response) {
     }
 }
 
-fn ui_click_requested(ctx: &egui::Context, events: &[egui::output::OutputEvent]) -> bool {
+fn ui_click_requested(ctx: &egui::Context, events: &[egui::output::OutputEvent]) -> UiClick {
     use egui::{Event, Key, WidgetType, output::OutputEvent};
 
     let override_click =
-        ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::new(UI_CLICK_OVERRIDE)));
+        ctx.data_mut(|data| data.remove_temp::<UiClick>(egui::Id::new(UI_CLICK_OVERRIDE)));
     if ctx.input(|input| {
         input.raw.events.iter().any(|event| {
             matches!(event, Event::Key {
@@ -377,10 +452,10 @@ fn ui_click_requested(ctx: &egui::Context, events: &[egui::output::OutputEvent])
             } if modifiers.ctrl)
         })
     }) {
-        return false;
+        return UiClick::Silent;
     }
     override_click.unwrap_or_else(|| {
-        events.iter().any(|event| {
+        if events.iter().any(|event| {
             matches!(event, OutputEvent::Clicked(info) if info.enabled && matches!(
                 info.typ,
                 WidgetType::Button
@@ -389,7 +464,11 @@ fn ui_click_requested(ctx: &egui::Context, events: &[egui::output::OutputEvent])
                     | WidgetType::RadioButton
                     | WidgetType::ComboBox
             ))
-        })
+        }) {
+            UiClick::Normal
+        } else {
+            UiClick::Silent
+        }
     })
 }
 
@@ -402,9 +481,9 @@ pub(crate) fn play_ui_click(
 ) {
     if let Ok((mut context, output)) = contexts.single_mut()
         && let Some(output) = output.0.as_ref()
-        && ui_click_requested(context.get_mut(), &output.platform_output.events)
     {
-        effects.menu_click(&ui.menu.audio, &covers, &audio);
+        let click = ui_click_requested(context.get_mut(), &output.platform_output.events);
+        effects.menu_click(&ui.menu.audio, &covers, &audio, click);
     }
 }
 
@@ -425,6 +504,9 @@ pub(crate) fn update_effects_volume(
         };
         if instance.state() == PlaybackState::Stopped {
             return false;
+        }
+        if voice.fixed_gain {
+            return true;
         }
         let mix = listener
             .as_ref()
@@ -795,6 +877,54 @@ mod tests {
     }
 
     #[test]
+    fn match_end_plays_the_local_result_cue_once_and_respects_mute() {
+        use crate::ui::{interface::advance_presentation, scene::Drag};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<Audio>()
+            .init_resource::<Drag>();
+        let server = app.world().resource::<AssetServer>();
+        let art = Art::load(server, true);
+        let results = [
+            (
+                Side::Outpost,
+                server.load::<AudioSource>("audio/defeat.ogg"),
+            ),
+            (Side::Hive, server.load::<AudioSource>("audio/victory.ogg")),
+        ];
+        app.insert_resource(art);
+        let world = app.world_mut();
+
+        for (side, expected) in results {
+            for mode in [AudioMode::Muted, AudioMode::Effects] {
+                let mut ui = Interface::default();
+                ui.menu.audio.set_mode(mode);
+                world.insert_resource(ui);
+                world.insert_resource(Battle::siege(side));
+                world.insert_resource(EffectsPlayback::default());
+
+                world.run_system_once(advance_presentation).unwrap();
+                assert!(world.resource::<EffectsPlayback>().voices.is_empty());
+
+                world.resource_mut::<Battle>().phase = Phase::Lost;
+                world.run_system_once(advance_presentation).unwrap();
+                world.run_system_once(advance_presentation).unwrap();
+
+                let voices = &world.resource::<EffectsPlayback>().voices;
+                if mode == AudioMode::Muted {
+                    assert!(voices.is_empty());
+                } else {
+                    assert_eq!(voices.len(), 1);
+                    assert_eq!(voices[0].source, expected.id());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn armory_door_cues_are_silent_in_the_hive_colony() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -865,7 +995,7 @@ mod tests {
             output.textures_delta.clear();
             (
                 controls,
-                ui_click_requested(&ctx, &output.platform_output.events),
+                ui_click_requested(&ctx, &output.platform_output.events) != UiClick::Silent,
             )
         };
 
@@ -909,6 +1039,76 @@ mod tests {
             );
             assert!(!frame(Vec::new()).1);
         }
+    }
+
+    #[test]
+    fn toolbar_toggles_play_clicks_at_the_selected_volume() {
+        use crate::ui::{controls, menu::Menu};
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<Covers>();
+        let covers = app.world().resource::<Covers>();
+        let audio = Audio::default();
+        let ctx = egui::Context::default();
+        let mut menu = Menu::default();
+        menu.audio.set_mode(AudioMode::Music);
+        menu.audio.set_master(0.65);
+        let expected_gain = gain(-8., menu.audio.effects_level());
+
+        let frame = |menu: &mut Menu, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 850.))),
+                    events,
+                    ..Default::default()
+                },
+                |view| controls::draw(view.ctx(), menu, menu.settings_open),
+            );
+            output.textures_delta.clear();
+            let click = ui_click_requested(&ctx, &output.platform_output.events);
+            let mut effects = EffectsPlayback::default();
+            effects.menu_click(&menu.audio, covers, &audio, click);
+            effects.voices.pop()
+        };
+        assert!(frame(&mut menu, vec![]).is_none());
+        assert!(frame(&mut menu, vec![]).is_none());
+        let toolbar = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("game-controls")))
+            .unwrap();
+        let gear = toolbar.left_center() + egui::vec2(18., 0.);
+        let speaker = toolbar.right_center() - egui::vec2(18., 0.);
+
+        for (pos, open, mode, audible) in [
+            (gear, true, AudioMode::Music, true),
+            (gear, false, AudioMode::Music, true),
+            (speaker, false, AudioMode::Muted, true),
+            (gear, true, AudioMode::Muted, false),
+            (gear, false, AudioMode::Muted, false),
+            (speaker, false, AudioMode::Music, true),
+        ] {
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(frame(&mut menu, vec![Event::PointerMoved(pos), button(true)]).is_none());
+            let voice = frame(&mut menu, vec![button(false)]);
+            assert_eq!(menu.settings_open, open);
+            assert_eq!(menu.audio.mode(), mode);
+            assert_eq!(voice.is_some(), audible);
+            if let Some(voice) = voice {
+                assert_eq!(voice.source, covers.menu_click.id());
+                assert_eq!(voice.applied_gain, expected_gain);
+                assert_eq!(voice.fixed_gain, mode == AudioMode::Muted);
+            }
+            assert!(frame(&mut menu, vec![]).is_none());
+        }
+        assert_eq!(menu.audio.master(), 0.65);
     }
 
     #[test]

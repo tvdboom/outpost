@@ -1,8 +1,8 @@
 use bevy_egui::egui::{Painter, Pos2, Vec2, load::SizedTexture, pos2, vec2};
 
 use super::{
-    Floor, LAND_AT, Map, Motion, Path, ResidentId, Stage, Worker, fermentation, paint_egg, project,
-    queen::Queen, scale, shadow, smoothstep,
+    Floor, LAND_AT, Map, Motion, Path, ResidentId, Stage, TUNNEL_EXTRA, Worker, fermentation,
+    paint_egg, project, queen::Queen, scale, shadow, smoothstep, tunnel_distance,
 };
 use crate::hive::{Hive, WorkerRole};
 
@@ -21,8 +21,9 @@ const DELIVERY_SPEED: f32 = 92.;
 const RETURN_SPEED: f32 = 94.;
 const PICKUP_OFFSET: Vec2 = vec2(-22., 52.);
 const CHAMBER_WORKER_LIMIT: usize = 10;
-// An 18 second circuit leaves one 1.8 second feeding slot per visible worker.
+// An 18 second circuit leaves room for ten 1.8 second feeding slots.
 const FORAGE_TIMES: [f32; 3] = [1.6, 7.35, 1.7];
+const FEEDING_SLOT: f32 = 1.8;
 pub(super) const SCAVENGE_ANIMATION_SECS: f32 = 14.;
 const WORKER_SIZE: [f32; Stage::ALL.len()] = [0.83, 0.90, 0.95, 1.];
 const NEST_SLOTS: [Vec2; 8] = [
@@ -120,18 +121,34 @@ fn shift(
     [gather, travel, work]: [f32; 3],
 ) -> (Worker, Shift) {
     let route = &station.path;
-    let speed = route.length / travel;
+    let extra = if station.source_in_tunnel {
+        TUNNEL_EXTRA
+    } else {
+        0.
+    };
+    let speed = (route.length + extra) / travel;
+    let walk = |elapsed: f32, forward| {
+        let distance = elapsed * speed;
+        let distance = if station.source_in_tunnel {
+            tunnel_distance(distance)
+        } else {
+            distance
+        };
+        let mut worker = walking(route, distance, forward, size, lane);
+        if station.source_in_tunnel {
+            worker.tunnel_distance = distance;
+        }
+        worker
+    };
     let t = time.rem_euclid(gather + work + 2. * travel);
     if t < gather {
-        (
-            tending(route.position(0.), station.source, t * 1.8, size),
-            Shift::Gathering(t / gather),
-        )
+        let mut worker = tending(route.position(0.), station.source, t * 1.8, size);
+        if station.source_in_tunnel {
+            worker.tunnel_distance = 0.;
+        }
+        (worker, Shift::Gathering(t / gather))
     } else if t < gather + travel {
-        (
-            walking(route, (t - gather) * speed, true, size, lane),
-            Shift::Delivering,
-        )
+        (walk(t - gather, true), Shift::Delivering)
     } else if t < gather + travel + work {
         let elapsed = t - gather - travel;
         (
@@ -145,10 +162,7 @@ fn shift(
         )
     } else {
         let remaining = gather + work + 2. * travel - t;
-        (
-            walking(route, remaining * speed, false, size, lane),
-            Shift::Returning,
-        )
+        (walk(remaining, false), Shift::Returning)
     }
 }
 
@@ -195,54 +209,67 @@ pub(super) fn chambers(workers: &mut Vec<Worker>, stage: Stage, hive: &Hive, tim
 }
 
 pub(super) fn foragers(
-    workers: &mut Vec<Worker>,
+    workers: &mut Vec<(ResidentId, Worker)>,
     stage: Stage,
     hive: &Hive,
     time: f32,
     queen: &mut Queen,
 ) {
-    let count = (hive.assigned(WorkerRole::Biomass) as usize).min(CHAMBER_WORKER_LIMIT);
-    if count == 0 {
-        return;
-    }
-    let station = layout::biomass_station(stage, queen);
-    let [gather, travel, unload] = FORAGE_TIMES;
-    let period = gather + 2. * travel + unload;
-    for index in 0..count {
-        // Fill every third slot first so the starting three ants are spread
-        // out and changing assignments leaves the others mid-stride.
-        let slot = (index * 3) % CHAMBER_WORKER_LIMIT;
-        let clock = time + period * slot as f32 / CHAMBER_WORKER_LIMIT as f32;
-        let size = WORKER_SIZE[stage as usize];
-        let (mut worker, phase) = shift(&station, clock, size, 11., FORAGE_TIMES);
-        worker.cargo = match phase {
-            Shift::Gathering(t) => {
-                // Grip the stem on the second dip and lift it before setting off.
-                worker.motion = Motion::Work(2. * t);
-                (t > 0.63).then(|| Cargo::Leaf {
-                    lift: smoothstep((t - 0.75) / 0.25),
-                    portion: smoothstep((t - 0.63) / 0.13),
-                })
-            }
-            Shift::Delivering => Some(Cargo::Leaf {
-                lift: 1.,
-                portion: 1.,
-            }),
-            Shift::Unloading(t) => {
-                let reach = smoothstep(t / 0.32) * smoothstep((1. - t) / 0.29);
-                let bite = smoothstep((t - 0.36) / 0.32);
-                queen.receive_food(reach, bite);
-                // Follow the moving seam with the tip of the leaf. The worker
-                // steps in as it is eaten, then backs away empty.
-                let portion = 1. - bite;
-                let contact = queen.mouth_offset(-props::feeding_reach(portion) * worker.width());
-                worker.ground = worker.ground.lerp(contact, reach);
-                worker.motion = Motion::Feed(reach);
-                (portion > 0.).then_some(Cargo::Leaf { lift: 1., portion })
-            }
-            Shift::Returning => None,
-        };
-        workers.push(worker);
+    let counts =
+        WorkerRole::FORAGERS.map(|role| (hive.assigned(role) as usize).min(CHAMBER_WORKER_LIMIT));
+    let total = counts.iter().sum::<usize>();
+    // Share feeding slots across resources so only one worker reaches the
+    // queen's jaws at a time, even when all three crews are assigned.
+    let [gather, base_travel, unload] = FORAGE_TIMES;
+    let travel =
+        base_travel + total.saturating_sub(CHAMBER_WORKER_LIMIT) as f32 * FEEDING_SLOT * 0.5;
+    let mut assigned = 0;
+    for (role, count) in WorkerRole::FORAGERS.into_iter().zip(counts) {
+        if count == 0 {
+            continue;
+        }
+        let station = layout::forage_station(stage, queen, role);
+        for index in 0..count {
+            // Fill every third slot first so small crews are spread out.
+            let slot = if assigned < CHAMBER_WORKER_LIMIT {
+                (assigned * 3) % CHAMBER_WORKER_LIMIT
+            } else {
+                assigned
+            };
+            assigned += 1;
+            let clock = time + FEEDING_SLOT * slot as f32;
+            let size = WORKER_SIZE[stage as usize];
+            let (mut worker, phase) = shift(&station, clock, size, 11., [gather, travel, unload]);
+            let cargo = |lift, portion| Cargo::Forage {
+                role,
+                lift,
+                portion,
+            };
+            worker.cargo = match phase {
+                Shift::Gathering(t) => {
+                    // Grip the offering on the second dip and lift it before setting off.
+                    worker.motion = Motion::Work(2. * t);
+                    (t > 0.63).then(|| {
+                        cargo(smoothstep((t - 0.75) / 0.25), smoothstep((t - 0.63) / 0.13))
+                    })
+                }
+                Shift::Delivering => Some(cargo(1., 1.)),
+                Shift::Unloading(t) => {
+                    let reach = smoothstep(t / 0.32) * smoothstep((1. - t) / 0.29);
+                    let bite = smoothstep((t - 0.36) / 0.32);
+                    queen.receive_food(reach, bite);
+                    // Follow the moving seam as the queen consumes the offering.
+                    let portion = 1. - bite;
+                    let contact =
+                        queen.mouth_offset(-props::feeding_reach(role, portion) * worker.width());
+                    worker.ground = worker.ground.lerp(contact, reach);
+                    worker.motion = Motion::Feed(reach);
+                    (portion > 0.).then(|| cargo(1., portion))
+                }
+                Shift::Returning => None,
+            };
+            workers.push((ResidentId::Forager(role, index), worker));
+        }
     }
 }
 
@@ -322,7 +349,7 @@ pub(super) fn departing_scavengers(
             let path = stage.floor().scavenger_departure(worker.ground);
             let travel = (time - steps_off) * 112.;
             // The departing crew slows to a walk on the way into the tunnel.
-            let distance = travel - (travel - (path.length - super::TUNNEL_SHRINK)).max(0.) * 0.5;
+            let distance = path.length - tunnel_distance(path.length + TUNNEL_EXTRA - travel);
             if distance >= path.length {
                 return None;
             }
@@ -362,13 +389,13 @@ fn nest_eggs(floor: &Floor, cycle: i32, age: f32) -> impl Iterator<Item = (Pos2,
                 return None;
             }
             let tilt = (slot as f32 * 2.37).sin() * 0.21;
-            let bounce = if slot == laying {
-                let settle = (age - LAND_AT) / (PICK_UP - LAND_AT);
-                (settle * 11.).sin() * (1. - smoothstep(settle)) * 0.15
-            } else {
-                0.
-            };
-            Some((floor.nest + offset, tilt + bounce))
+            let spot = floor.nest + offset;
+            if slot == laying {
+                let settle = ((age - LAND_AT) / (PICK_UP - LAND_AT)).clamp(0., 1.);
+                let bounce = (settle * 9.).sin() * (1. - smoothstep(settle)) * 0.28;
+                return Some((spot, tilt * smoothstep(settle) + bounce));
+            }
+            Some((spot, tilt))
         })
 }
 
@@ -482,7 +509,7 @@ pub(super) fn brood(
     }
     let ready = PICK_UP + LIFT_TIME + routes.delivery.length / DELIVERY_SPEED + SET_DOWN;
     let incubation = (schedule.interval * 0.8).clamp(8.6, 12.);
-    let exit_time = (routes.emergence.length + 55.) / 53.;
+    let exit_time = (routes.emergence.length + TUNNEL_EXTRA + 55.) / 53.;
     let visible_cycles = ((ready + incubation + exit_time) / schedule.interval).ceil() as i32;
     for since in 0..visible_cycles {
         let lifetime = age + since as f32 * schedule.interval - ready;
@@ -532,7 +559,12 @@ pub(super) fn bed_egg(
 fn newborn(path: &Path, slot: Pos2, elapsed: f32) -> Option<Worker> {
     let entrance = path.position(0.);
     let approach = slot.distance(entrance);
-    let distance = elapsed * 53. - approach;
+    let travel = elapsed * 53. - approach;
+    let distance = if travel < 0. {
+        travel
+    } else {
+        path.length - tunnel_distance(path.length + TUNNEL_EXTRA - travel)
+    };
     if distance >= path.length {
         return None;
     }
@@ -546,8 +578,9 @@ fn newborn(path: &Path, slot: Pos2, elapsed: f32) -> Option<Worker> {
     if distance < 0. {
         worker.ground = slot.lerp(entrance, 1. + distance / approach);
         worker.heading = (entrance - slot).normalized();
-        worker.motion = Motion::Walk(elapsed * 53.);
     }
+    // Keep the first steps in phase as the hatchling joins the exit path.
+    worker.motion = Motion::Walk(distance + approach);
     worker.visibility = smoothstep(elapsed / 0.38);
     worker.tunnel_distance = path.length - distance;
     Some(worker)
@@ -643,7 +676,7 @@ mod tests {
                     let mut queen = Queen::new(stage.floor(), width, Vec2::ONE, time, 0.);
                     let mut workers = Vec::new();
                     foragers(&mut workers, stage, &hive, time, &mut queen);
-                    workers.remove(0)
+                    workers.remove(0).1
                 };
                 let picking = sample(gather * 0.9);
                 let carrying = sample(gather + travel * 0.5);
@@ -679,7 +712,7 @@ mod tests {
                     let mut queen = Queen::new(stage.floor(), width, unit, time, 0.);
                     let mut workers = Vec::new();
                     foragers(&mut workers, stage, &hive, time, &mut queen);
-                    (workers.remove(0), queen)
+                    (workers.remove(0).1, queen)
                 };
                 let (approach, queen) = sample(arrival - 0.1);
                 let mouth = queen.landmark(Queen::MOUTH);
@@ -699,16 +732,137 @@ mod tests {
                 let mut previous = 1.;
                 for t in [0.35, 0.45, 0.55, 0.65] {
                     let (worker, queen) = sample(arrival + unload * t);
-                    let Some(Cargo::Leaf { portion, .. }) = worker.cargo else {
+                    let Some(Cargo::Forage {
+                        role: WorkerRole::Biomass,
+                        portion,
+                        ..
+                    }) = worker.cargo
+                    else {
                         panic!("missing leaf at {t}");
                     };
                     assert!(portion <= previous);
                     previous = portion;
                     let tip = worker.ground
-                        + props::feeding_reach(portion)
+                        + props::feeding_reach(WorkerRole::Biomass, portion)
                             * worker.width()
                             * vec2(1., unit.x / unit.y);
                     assert!(tip.distance(queen.contact(Queen::MOUTH)) < 0.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resin_and_essence_foragers_emerge_with_drops_feed_and_disappear_into_the_tunnel() {
+        let [gather, travel, unload] = FORAGE_TIMES;
+        let arrival = gather + travel;
+        let period = arrival + unload + travel;
+        for role in [WorkerRole::Resin, WorkerRole::Essence] {
+            let mut hive = Hive::default();
+            for other in WorkerRole::SPECIALISTS {
+                let workers = u32::from(other == role);
+                if hive.assigned(other) != workers {
+                    assert!(hive.apply(
+                        Order::Assign {
+                            chamber: other as usize,
+                            workers
+                        },
+                        false,
+                        0.
+                    ));
+                }
+            }
+            for stage in Stage::ALL {
+                for width in [174., 485.] {
+                    let sample = |time| {
+                        let mut queen = Queen::new(stage.floor(), width, Vec2::ONE, time, 0.);
+                        let mut workers = Vec::new();
+                        foragers(&mut workers, stage, &hive, time, &mut queen);
+                        assert_eq!(workers.len(), 1);
+                        let (id, worker) = workers.pop().unwrap();
+                        assert_eq!(id, ResidentId::Forager(role, 0));
+                        (worker, queen)
+                    };
+                    let (gathering, _) = sample(gather * 0.9);
+                    assert_eq!(
+                        gathering.ground,
+                        *stage.floor().scavenger_tunnel().last().unwrap()
+                    );
+                    assert_eq!(gathering.tunnel_distance, 0.);
+                    let (emerging, _) = sample(gather + 0.1);
+                    assert!(emerging.tunnel_distance < 34.);
+                    let (carrying, _) = sample(gather + travel * 0.5);
+                    assert!(matches!(carrying.motion, Motion::Walk(_)));
+                    assert!(carrying.tunnel_distance > 68.);
+                    assert!(
+                        matches!(carrying.cargo, Some(Cargo::Forage { role: cargo_role, lift: 1., portion: 1. }) if cargo_role == role)
+                    );
+                    let (feeding, queen) = sample(arrival + unload * 0.5);
+                    assert!(matches!(feeding.motion, Motion::Feed(_)));
+                    let Some(Cargo::Forage {
+                        role: cargo_role,
+                        portion,
+                        ..
+                    }) = feeding.cargo
+                    else {
+                        panic!("missing drop for {role:?}");
+                    };
+                    assert_eq!(cargo_role, role);
+                    let tip =
+                        feeding.ground + props::feeding_reach(role, portion) * feeding.width();
+                    assert!(tip.distance(queen.contact(Queen::MOUTH)) < 0.5);
+                    let (returning, _) = sample(arrival + unload + travel * 0.5);
+                    assert!(
+                        returning.cargo.is_none()
+                            && returning.heading.dot(carrying.heading) < -0.99
+                    );
+                    let (entering, _) = sample(period - 0.1);
+                    assert!(entering.tunnel_distance < 34. && entering.cargo.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_foragers_keep_distinct_workers_and_share_the_queen() {
+        let mut hive = Hive::default();
+        for _ in 0..8 {
+            hive.apply_cheat(false);
+        }
+        let assigned = [12, 5, 4];
+        for (role, workers) in WorkerRole::FORAGERS.into_iter().zip(assigned) {
+            assert!(hive.apply(
+                Order::Assign {
+                    chamber: role as usize,
+                    workers
+                },
+                false,
+                0.
+            ));
+        }
+        let stage = Stage::Mature;
+        for frame in 0..400 {
+            let time = frame as f32 * 0.1;
+            let mut queen = Queen::new(stage.floor(), 485., Vec2::ONE, time, 0.);
+            let mut workers = Vec::new();
+            foragers(&mut workers, stage, &hive, time, &mut queen);
+            assert_eq!(workers.len(), 19);
+            assert!(
+                workers
+                    .iter()
+                    .filter(|(_, worker)| matches!(worker.motion, Motion::Feed(_)))
+                    .count()
+                    <= 1
+            );
+            for (role, assigned) in WorkerRole::FORAGERS.into_iter().zip(assigned) {
+                let count = (assigned as usize).min(CHAMBER_WORKER_LIMIT);
+                assert_eq!(workers.iter().filter(|(id, _)| matches!(id, ResidentId::Forager(worker_role, _) if *worker_role == role)).count(), count);
+                for index in 0..count {
+                    assert!(
+                        workers
+                            .iter()
+                            .any(|(id, _)| *id == ResidentId::Forager(role, index))
+                    );
                 }
             }
         }

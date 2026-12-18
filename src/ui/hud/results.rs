@@ -1,13 +1,12 @@
 use bevy_egui::egui::{self, Align2, Color32, FontId, Id, RichText, Stroke, vec2};
 
 use super::{
-    PAD, WALL_DANGER, dismiss_overview_on_outside_click, draw_enemy_details, gun_icon, report,
-    row_surface, status,
+    PAD, WALL_DANGER, dismiss_overview_on_outside_click, draw_enemy_details, inspect_weapons,
+    report, status,
 };
 use crate::{
-    combat::{Battle, Gun, Mount, Rate, world_to_meters},
+    combat::Battle,
     hive::Side,
-    outposts::fort::FortTarget,
     ui::{
         interface::{
             ACCENT, INK, Interface, MUTED, MatchEnd, RESULTS_MAX_SIZE, RESULTS_READY, action,
@@ -27,7 +26,10 @@ pub(super) enum Action {
     MainMenu,
 }
 
-pub(super) fn draw(ctx: &egui::Context, battle: &Battle, ui: &mut Interface) -> Option<Action> {
+pub(super) fn draw(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interface) -> Option<Action> {
+    if ui.gameplay_blocked() || !ui.spectating() || ui.night_report_open {
+        ui.mount_popover = None;
+    }
     if ui.gameplay_blocked() {
         return None;
     }
@@ -41,12 +43,8 @@ pub(super) fn draw(ctx: &egui::Context, battle: &Battle, ui: &mut Interface) -> 
         MatchEnd::Spectating => {
             status::draw(ctx, ctx.content_rect(), battle, ui);
             let back = spectator_bar(ctx, ui.touch_input);
-            if !draw_enemy_details(ctx, battle, ui)
-                && (ui.touch_input || !ctx.is_pointer_over_egui())
-                && let Some(FortTarget::Mount(slot)) = ui.hovered
-            {
-                weapon_details(ctx, battle, ui, battle.mounts[slot]);
-            }
+            inspect_weapons(ctx, ctx.content_rect(), battle, ui);
+            draw_enemy_details(ctx, battle, ui);
             back.then_some(Action::Results)
         }
     }
@@ -230,136 +228,6 @@ fn spectator_bar(ctx: &egui::Context, touch: bool) -> bool {
         .inner
 }
 
-fn weapon_details(ctx: &egui::Context, battle: &Battle, ui: &Interface, mount: Mount) {
-    let Some(gun) = mount.gun else {
-        return;
-    };
-    let spec = battle.gun_spec(gun);
-    let supply_label = if gun == Gun::Flamethrower {
-        "Fuel per flame burst"
-    } else {
-        "Ammo per shot"
-    };
-    let supply = mount.shot_supply(&spec).to_string();
-    let interval = mount.shot_interval(gun, &spec);
-    let focus = if interval.is_none() {
-        Rate::Hold.name()
-    } else if gun == Gun::HeavyMachineGun {
-        mount.anti_air_mode.name()
-    } else {
-        mount.target_priority(gun).name()
-    };
-    let (firing_label, firing_value) = if gun == Gun::Flamethrower {
-        let value = if interval.is_none() {
-            Rate::Hold.name().to_owned()
-        } else {
-            format!("{:.1}× range", mount.flame_range_multiplier())
-        };
-        ("Flame power", value)
-    } else if matches!(gun, Gun::Artillery | Gun::HeavyMachineGun) {
-        let value = interval.map_or_else(
-            || Rate::Hold.name().to_owned(),
-            |interval| format!("{:.0}", interval.recip()),
-        );
-        ("Shots per second", value)
-    } else if gun.fires_salvos() {
-        let count = mount.shots_per_salvo(&spec);
-        let value = if interval.is_none() {
-            Rate::Hold.name().to_owned()
-        } else {
-            count.to_string()
-        };
-        let label = if gun == Gun::Missile {
-            "Missiles per salvo"
-        } else {
-            "Shells per salvo"
-        };
-        (label, value)
-    } else {
-        let value = interval.map_or_else(
-            || Rate::Hold.name().to_owned(),
-            |interval| format!("{interval:.2}s"),
-        );
-        ("Firing interval", value)
-    };
-    let contents = |view: &mut egui::Ui| {
-        view.style_mut().interaction.selectable_labels = false;
-        view.horizontal(|view| {
-            let (rect, _) = view.allocate_exact_size(vec2(48., 48.), egui::Sense::hover());
-            row_surface(view.painter(), rect, true, false);
-            gun_icon(
-                view.painter(),
-                rect.center(),
-                Some(gun),
-                &ui.gun_textures,
-                40.,
-            );
-            view.vertical(|view| {
-                view.label(RichText::new(spec.name).size(19.).strong());
-                view.label(
-                    RichText::new(format!("Level {} · {}", battle.gun_level(gun), focus))
-                        .color(ACCENT),
-                );
-            });
-        });
-        view.separator();
-        view.columns(2, |columns| {
-            stat(
-                &mut columns[0],
-                if gun == Gun::Flamethrower {
-                    "Flame damage"
-                } else {
-                    "Damage per shot"
-                },
-                format!(
-                    "{:.1}",
-                    mount.weapon_damage(&spec) * battle.weapon_damage_bonus(gun.damage_kind())
-                ),
-                16.,
-            );
-            stat(&mut columns[1], firing_label, firing_value, 16.);
-        });
-        view.add_space(5.);
-        view.columns(2, |columns| {
-            stat(
-                &mut columns[0],
-                "Range",
-                format!(
-                    "{:.0} m",
-                    world_to_meters(mount.weapon_range(&spec, battle.weapon_range_bonus()))
-                ),
-                16.,
-            );
-            stat(&mut columns[1], supply_label, supply, 16.);
-        });
-    };
-    if ui.touch_input {
-        super::bottom_details(ctx, "touch-spectator-weapon", 246., contents);
-    } else {
-        egui::Popup::new(
-            Id::new("spectator-weapon-details"),
-            ctx.clone(),
-            egui::PopupAnchor::Pointer,
-            egui::LayerId::background(),
-        )
-        .kind(egui::PopupKind::Tooltip)
-        .interactable(false)
-        .sense(egui::Sense::hover())
-        .gap(14.)
-        .width(246.)
-        .frame(window_frame().inner_margin(egui::Margin::same(12)))
-        .show(|view| {
-            view.set_width(246.);
-            contents(view);
-        });
-    }
-}
-
-fn stat(view: &mut egui::Ui, label: &str, value: String, size: f32) {
-    view.label(RichText::new(label).size(12.).color(MUTED));
-    view.label(RichText::new(value).size(size).color(INK).strong());
-}
-
 #[cfg(test)]
 #[test]
 fn results_offer_the_right_actions_for_each_side_in_solo_and_lan() {
@@ -398,7 +266,7 @@ fn results_offer_the_right_actions_for_each_side_in_solo_and_lan() {
                     events,
                     ..Default::default()
                 },
-                |ui| clicked = draw(ui.ctx(), &battle, &mut interface),
+                |ui| clicked = draw(ui.ctx(), &mut battle, &mut interface),
             );
             output.textures_delta.clear();
             (output, clicked)
@@ -495,7 +363,7 @@ fn check_final_report(side: Side) {
                     ..Default::default()
                 },
                 |ui| {
-                    draw(ui.ctx(), &battle, &mut interface);
+                    draw(ui.ctx(), &mut battle, &mut interface);
                 },
             );
             output.textures_delta.clear();

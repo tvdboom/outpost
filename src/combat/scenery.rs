@@ -7,6 +7,8 @@ use super::{FORT_SCALE, MOAT_INNER, MOAT_OUTER};
 pub(crate) const CLEARING_HALF: f32 = 800.;
 pub(crate) const CLEARING_CENTER: Vec2 = Vec2::new(0., -40.);
 pub(crate) const CLEARING_ART_SCALE: f32 = 1.10;
+pub(crate) const CLEARING_TEXTURE_SIZE: f32 = 1254.;
+pub(crate) const CLEARING_FIELD_WIDTH: f32 = 2. * CLEARING_HALF * CLEARING_ART_SCALE;
 pub(crate) const CLEARING_GAP: f32 = 240.;
 const CLEARING_START: f32 = 440.;
 const CLEARING_FULL: f32 = 590.;
@@ -37,7 +39,6 @@ pub(crate) const fn widen_clearing(pos: Vec2) -> Vec2 {
     Vec2::new(pos.x * scale, pos.y * scale)
 }
 
-#[cfg(test)]
 fn clearing_art_position(pos: Vec2) -> Vec2 {
     let distance = clearing_distance(pos);
     let remap = CLEARING_REMAP;
@@ -47,10 +48,85 @@ fn clearing_art_position(pos: Vec2) -> Vec2 {
     pos * (1. - push / distance.max(1.))
 }
 
+// Trace the inner edge of the sand in clearing.png, with short extensions at
+// the four open roads. The surrounding wrecks, tree line and old fence are
+// painted into the map, so individual collision footprints cannot cover them.
+const HATCH_BOUNDARY_PIXELS: &[Vec2] = &[
+    Vec2::new(145., 570.),
+    Vec2::new(148., 455.),
+    Vec2::new(158., 370.),
+    Vec2::new(182., 299.),
+    Vec2::new(225., 245.),
+    Vec2::new(275., 200.),
+    Vec2::new(408., 185.),
+    Vec2::new(460., 120.),
+    Vec2::new(580., 112.),
+    Vec2::new(596., 45.),
+    Vec2::new(650., 45.),
+    Vec2::new(670., 112.),
+    Vec2::new(790., 120.),
+    Vec2::new(814., 175.),
+    Vec2::new(925., 185.),
+    Vec2::new(990., 225.),
+    Vec2::new(1040., 280.),
+    Vec2::new(1070., 365.),
+    Vec2::new(1075., 520.),
+    Vec2::new(1112., 572.),
+    Vec2::new(1180., 588.),
+    Vec2::new(1192., 600.),
+    Vec2::new(1192., 633.),
+    Vec2::new(1125., 647.),
+    Vec2::new(1090., 680.),
+    Vec2::new(1083., 747.),
+    Vec2::new(1055., 830.),
+    Vec2::new(1005., 905.),
+    Vec2::new(955., 965.),
+    Vec2::new(895., 1010.),
+    Vec2::new(800., 1056.),
+    Vec2::new(680., 1080.),
+    Vec2::new(660., 1160.),
+    Vec2::new(600., 1160.),
+    Vec2::new(585., 1080.),
+    Vec2::new(460., 1080.),
+    Vec2::new(355., 1058.),
+    Vec2::new(268., 1010.),
+    Vec2::new(200., 952.),
+    Vec2::new(155., 880.),
+    Vec2::new(126., 790.),
+    Vec2::new(113., 680.),
+    Vec2::new(115., 651.),
+    Vec2::new(50., 639.),
+    Vec2::new(50., 594.),
+];
+
+pub(super) fn hatch_terrain_clear(pos: Vec2, clearance: f32) -> bool {
+    // Work in the same unwidened texture space as the terrain shader. Allow
+    // room for the visible opening as well as the brood's center.
+    let scale = CLEARING_TEXTURE_SIZE / CLEARING_FIELD_WIDTH;
+    let point = (clearing_art_position(pos) - CLEARING_CENTER) * Vec2::new(1., -1.) * scale
+        + Vec2::splat(CLEARING_TEXTURE_SIZE * 0.5);
+    let clearance_squared = (clearance * scale).powi(2);
+    let mut inside = false;
+    let mut start = *HATCH_BOUNDARY_PIXELS.last().unwrap();
+    for &end in HATCH_BOUNDARY_PIXELS {
+        let edge = end - start;
+        let offset = point - start;
+        let along = (offset.dot(edge) / edge.length_squared()).clamp(0., 1.);
+        if (offset - edge * along).length_squared() <= clearance_squared {
+            return false;
+        }
+        if (start.y > point.y) != (end.y > point.y)
+            && point.x < start.x + edge.x * (offset.y / edge.y)
+        {
+            inside = !inside;
+        }
+        start = end;
+    }
+    inside
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PropKind {
-    Spruce,
-    Pine,
     Boulder,
     Brush,
 }
@@ -85,54 +161,38 @@ impl Prop {
     }
 }
 
-use PropKind::{Boulder, Brush, Pine, Spruce};
+use PropKind::{Boulder, Brush};
 
-// Keep solid scenery out of the fence, the ground spawn sites, and the
-// fort's interior. Only a few objects sit on the shoulders of the access roads.
-static PROPS: [Prop; 36] = [
-    Prop::new(Spruce, -379., 243., 94., 22., -0.07),
-    Prop::new(Pine, -455., 289., 69., 18., 0.07),
-    Prop::new(Boulder, -382., 164., 45., 20., 0.27),
-    Prop::new(Pine, -234., 389., 76., 24., -0.08),
-    Prop::new(Spruce, -319., 453., 106., 26., 0.12),
-    Prop::new(Pine, 124., 583., 77., 24., 0.10),
-    Prop::new(Spruce, 368., 253., 108., 26., 0.07),
-    Prop::new(Pine, 449., 318., 72., 19., -0.15),
-    Prop::new(Boulder, 403., 171., 54., 24., -0.71),
-    Prop::new(Pine, 238., 379., 76., 20., -0.08),
-    Prop::new(Spruce, 410., -227., 96., 23., -0.12),
-    Prop::new(Pine, 482., -290., 74., 20., 0.10),
-    Prop::new(Spruce, 302., -419., 113., 27., 0.08),
-    Prop::new(Boulder, 218., -390., 52., 23., 0.21),
-    Prop::new(Pine, 608., -125., 79., 24., -0.07),
-    Prop::new(Spruce, -374., -263., 102., 25., 0.05),
-    Prop::new(Pine, -457., -325., 74., 21., -0.13),
-    Prop::new(Boulder, -396., -183., 57., 25., -0.45),
-    Prop::new(Pine, -239., -409., 78., 22., 0.10),
-    Prop::new(Boulder, -117., -551., 59., 26., 0.51),
-    Prop::new(Boulder, -614., -109., 63., 28., -0.32),
-    Prop::new(Brush, -349., 180., 51., 0., 0.45),
-    Prop::new(Brush, -394., 218., 66., 0., -0.28),
-    Prop::new(Brush, -421., 301., 69., 0., 0.93),
-    Prop::new(Brush, -261., 344., 48., 0., -0.25),
-    Prop::new(Brush, -331., 415., 65., 0., 2.75),
-    Prop::new(Brush, 114., 560., 64., 0., 0.31),
-    Prop::new(Brush, 366., 220., 78., 0., -0.32),
-    Prop::new(Brush, 432., 290., 71., 0., 0.15),
-    Prop::new(Brush, 206., 359., 56., 0., 1.15),
-    Prop::new(Brush, 401., -250., 71., 0., 0.28),
-    Prop::new(Brush, 344., -402., 74., 0., -0.67),
-    Prop::new(Brush, 211., -366., 48., 0., 0.83),
-    Prop::new(Brush, -364., -278., 71., 0., 0.23),
-    Prop::new(Brush, -422., -315., 65., 0., 2.89),
-    Prop::new(Brush, -216., -393., 57., 0., -1.32),
+// The clearing has been stripped of standing trees. Retain the original prop
+// indices so saved scenery masks still refer to the same rocks and brush.
+static PROPS: [(usize, Prop); 21] = [
+    (2, Prop::new(Boulder, -382., 164., 45., 20., 0.27)),
+    (8, Prop::new(Boulder, 403., 171., 54., 24., -0.71)),
+    (13, Prop::new(Boulder, 218., -390., 52., 23., 0.21)),
+    (17, Prop::new(Boulder, -396., -183., 57., 25., -0.45)),
+    (19, Prop::new(Boulder, -117., -551., 59., 26., 0.51)),
+    (20, Prop::new(Boulder, -614., -109., 63., 28., -0.32)),
+    (21, Prop::new(Brush, -349., 180., 51., 0., 0.45)),
+    (22, Prop::new(Brush, -394., 218., 66., 0., -0.28)),
+    (23, Prop::new(Brush, -421., 301., 69., 0., 0.93)),
+    (24, Prop::new(Brush, -261., 344., 48., 0., -0.25)),
+    (25, Prop::new(Brush, -331., 415., 65., 0., 2.75)),
+    (26, Prop::new(Brush, 114., 560., 64., 0., 0.31)),
+    (27, Prop::new(Brush, 366., 220., 78., 0., -0.32)),
+    (28, Prop::new(Brush, 432., 290., 71., 0., 0.15)),
+    (29, Prop::new(Brush, 206., 359., 56., 0., 1.15)),
+    (30, Prop::new(Brush, 401., -250., 71., 0., 0.28)),
+    (31, Prop::new(Brush, 344., -402., 74., 0., -0.67)),
+    (32, Prop::new(Brush, 211., -366., 48., 0., 0.83)),
+    (33, Prop::new(Brush, -364., -278., 71., 0., 0.23)),
+    (34, Prop::new(Brush, -422., -315., 65., 0., 2.89)),
+    (35, Prop::new(Brush, -216., -393., 57., 0., -1.32)),
 ];
 
 pub(crate) fn props(hidden: u64) -> impl Iterator<Item = (usize, &'static Prop)> {
     PROPS
         .iter()
-        .enumerate()
-        .filter(move |(index, _)| hidden & (1 << index) == 0)
+        .filter_map(move |(index, prop)| (hidden & (1 << index) == 0).then_some((*index, prop)))
 }
 
 // Ground footprints for the old fence, wrecks, and trees painted into the clearing.
@@ -291,6 +351,40 @@ mod tests {
     use crate::combat::{FIELD, Kind, WALL_SIDES};
 
     #[test]
+    fn hatches_stay_inside_the_painted_fence_or_close_on_an_open_road() {
+        let world_at_pixel = |x, y| {
+            let local = (Vec2::new(x, y) / CLEARING_TEXTURE_SIZE - 0.5)
+                * Vec2::new(CLEARING_FIELD_WIDTH, -CLEARING_FIELD_WIDTH);
+            widen_clearing(CLEARING_CENTER + local)
+        };
+        for (x, y) in [
+            (295., 280.),
+            (950., 300.),
+            (285., 915.),
+            (945., 895.),
+            (625., 58.),
+            (85., 617.),
+            (1160., 615.),
+            (628., 1143.),
+        ] {
+            assert!(hatch_terrain_clear(world_at_pixel(x, y), 12.), "{x}, {y}");
+        }
+        for (x, y) in [
+            (240., 1140.),
+            (430., 1150.),
+            (850., 1120.),
+            (1140., 1040.),
+            (625., 1220.),
+            (625., 15.),
+            (15., 617.),
+            (1235., 615.),
+        ] {
+            assert!(!hatch_terrain_clear(world_at_pixel(x, y), 12.), "{x}, {y}");
+        }
+        assert!(!hatch_terrain_clear(world_at_pixel(625., 58.), 50.));
+    }
+
+    #[test]
     fn enemies_detour_around_the_roadside_props_and_keep_advancing() {
         let mut detoured = 0;
         for side in WALL_SIDES {
@@ -321,14 +415,16 @@ mod tests {
                 }
             }
         }
-        assert!(detoured >= 12);
+        assert!(detoured > 0);
     }
 
     #[test]
     fn a_legacy_trap_keeps_its_ground_clear() {
-        let pos = widen_clearing(Vec2::new(124., 583.) * FORT_SCALE);
+        let pos = widen_clearing(Vec2::new(-117., -551.) * FORT_SCALE);
         assert!(overlaps(0, pos, 24.));
-        assert!(!overlaps(hide_at(0, pos, 24.), pos, 24.));
+        let hidden = hide_at(0, pos, 24.);
+        assert_eq!(hidden, 1 << 19);
+        assert!(!overlaps(hidden, pos, 24.));
     }
 
     #[test]
@@ -341,7 +437,7 @@ mod tests {
             }
         }
         assert_eq!(widen_clearing(Vec2::X * 400.), Vec2::X * 400.);
-        assert_eq!(PROPS[0].pos, Vec2::new(-379., 243.) * FORT_SCALE);
+        assert_eq!(PROPS[0].1.pos, Vec2::new(-382., 164.) * FORT_SCALE);
         assert_eq!(widen_clearing(Vec2::X * 600.).x, 600. + CLEARING_GAP);
         assert_eq!(widen_clearing(Vec2::X * 800.).x, 800. + CLEARING_GAP);
     }

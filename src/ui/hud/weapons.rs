@@ -41,7 +41,6 @@ pub(crate) fn overview(
             if overview_heading(view, vp, "Weapons", Glyph::Armory) {
                 ui.enemy_overview_open = false;
             }
-            let level = weapon_level(view, ui.touch_input);
             let output = egui::ScrollArea::vertical()
                 .id_salt("weapons-list")
                 .max_height(view.available_height())
@@ -49,14 +48,7 @@ pub(crate) fn overview(
                 .show(view, |view| {
                     view.style_mut().interaction.selectable_labels = false;
                     view.spacing_mut().item_spacing = egui::vec2(12., 6.);
-                    for gun in Gun::ALL {
-                        entry(
-                            view,
-                            ui,
-                            WeaponSource::Mount(gun),
-                            mounted_stats(gun, level),
-                        );
-                    }
+                    mounted_weapons(view, ui);
                     section(view, "Infantry");
                     for marine in [false, true] {
                         knife_entry(view, ui, marine);
@@ -79,14 +71,52 @@ pub(crate) fn overview(
     )
 }
 
-fn weapon_level(view: &mut egui::Ui, touch: bool) -> u8 {
+fn mounted_weapons(view: &mut egui::Ui, ui: &Interface) {
     let id = view.id().with("weapon-level");
-    let mut level = view.data_mut(|data| data.get_temp::<u8>(id).unwrap_or(1));
-    let size = if touch {
+    let level = view.data(|data| data.get_temp::<u8>(id).unwrap_or(1));
+    let size = if ui.touch_input {
         egui::vec2(32., mobile::TAP_HEIGHT)
     } else {
         egui::vec2(26., 24.)
     };
+    let header_height = 3. + size.y + 10.;
+    let clip = view.clip_rect();
+    let start = view.cursor().min;
+    let width = view.available_width();
+    let sticky_top = start.y.max(clip.top());
+
+    // Reserve the selector's space and keep mounted rows from showing underneath it.
+    view.add_space(header_height);
+    let mut rows_clip = clip;
+    rows_clip.min.y = sticky_top + header_height;
+    view.set_clip_rect(rows_clip);
+    for gun in Gun::ALL {
+        entry(
+            view,
+            ui,
+            WeaponSource::Mount(gun),
+            mounted_stats(gun, level),
+        );
+    }
+    view.set_clip_rect(clip);
+
+    // The end of the mounted section pushes the sticky selector out of the viewport.
+    let top = sticky_top.min(view.cursor().top() - header_height);
+    let rect = Rect::from_min_size(egui::pos2(start.x, top), egui::vec2(width, header_height));
+    let mut header = view.new_child(
+        egui::UiBuilder::new()
+            .id_salt("level-selector")
+            .max_rect(rect),
+    );
+    header.shrink_clip_rect(rect);
+    let selected = weapon_level(&mut header, size, level);
+    if selected != level {
+        view.data_mut(|data| data.insert_temp(id, selected));
+        view.ctx().request_repaint();
+    }
+}
+
+fn weapon_level(view: &mut egui::Ui, size: egui::Vec2, mut level: u8) -> u8 {
     view.add_space(3.);
     view.allocate_ui_with_layout(
         egui::vec2(view.available_width(), size.y),
@@ -110,8 +140,6 @@ fn weapon_level(view: &mut egui::Ui, touch: bool) -> u8 {
             view.label(RichText::new("Weapon level").size(13.).color(MUTED));
         },
     );
-    view.add_space(10.);
-    view.data_mut(|data| data.insert_temp(id, level));
     level
 }
 
@@ -575,14 +603,45 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
             }
         };
         collect(upgraded);
-        for _ in 0..20 {
-            collect(frame(vec![Event::MouseWheel {
+        let wheel = |delta| {
+            vec![Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0., -260.),
+                delta: vec2(0., delta),
                 phase: egui::TouchPhase::Move,
                 modifiers: Modifiers::NONE,
-            }]));
+            }]
+        };
+        let mut pinned_at_last_weapon = false;
+        let mut scrolled_away = false;
+        let mut reached_infantry = false;
+        let mut reached_traps = false;
+        for _ in 0..360 {
+            let output = frame(wheel(-12.));
+            let selector = visible_text(&output, "Weapon level");
+            if visible_text(&output, Gun::Missile.spec().name).is_some() {
+                assert!(selector.is_some_and(|rect| same_row(rect, label)));
+                pinned_at_last_weapon = true;
+            }
+            scrolled_away |= output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text)
+                    if text.galley.text() == "Weapon level"
+                        && text.visual_bounding_rect().center().y < label.center().y - 1.
+                        && clipped.clip_rect.intersects(text.visual_bounding_rect()))
+            });
+            if visible_text(&output, "Infantry").is_some_and(|rect| rect.top() <= label.bottom()) {
+                assert!(selector.is_none());
+                reached_infantry = true;
+            }
+            if visible_text(&output, "Traps").is_some() {
+                assert!(selector.is_none());
+                reached_traps = true;
+            }
+            collect(output);
         }
+        assert!(pinned_at_last_weapon, "selector never pinned at {size:?}");
+        assert!(scrolled_away, "selector never moved upward at {size:?}");
+        assert!(reached_infantry, "never scrolled into Infantry at {size:?}");
+        assert!(reached_traps, "never scrolled into Traps at {size:?}");
         assert_eq!(seen_infantry, infantry, "infantry order at {size:?}");
         for label in [
             "Weapons",
@@ -631,6 +690,13 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
         {
             assert!(!labels.contains(label), "unexpected {label} at {size:?}");
         }
+
+        for _ in 0..20 {
+            frame(wheel(260.));
+        }
+        let returned = frame(vec![]);
+        assert!(visible_text(&returned, "Weapon level").is_some_and(|rect| same_row(rect, label)));
+        assert!(visible_text(&returned, "40 base damage").is_some());
 
         let panel = ctx
             .memory(|memory| memory.area_rect(Id::new("weapons-overview")))

@@ -63,17 +63,15 @@ impl Menu {
         vp: Rect,
         wordmark: Option<(egui::TextureId, egui::Vec2)>,
     ) -> Option<MainMenuAction> {
-        if !mobile::compact(vp) || vp.height() >= 500. {
-            egui::Area::new(Id::new("menu-footer"))
-                .pivot(Align2::RIGHT_BOTTOM)
-                .fixed_pos(vp.right_bottom() - egui::vec2(24., 18.))
-                .order(egui::Order::Foreground)
-                .fade_in(false)
-                .interactable(false)
-                .show(ctx, |view| {
-                    view.label(RichText::new(CREATOR_CREDIT).size(17.).color(MUTED));
-                });
-        }
+        egui::Area::new(Id::new("menu-footer"))
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(vp.right_bottom() - egui::vec2(24., 18.))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .interactable(false)
+            .show(ctx, |view| {
+                view.label(RichText::new(CREATOR_CREDIT).size(20.).color(MUTED));
+            });
         let (size, text_size) = navigation_metrics(vp);
         let start_label = if cfg!(target_arch = "wasm32") {
             "New Game"
@@ -107,7 +105,8 @@ impl Menu {
             .min((vp.width() - 2. * mobile::INSET - gap * (columns - 1) as f32) / columns as f32);
         let group_width = width * columns as f32 + gap * (columns - 1) as f32;
         let height = (size.y + gap) * rows as f32 - gap;
-        let available_top = vp.bottom() - if vp.height() < 500. { 18. } else { 65. } - height;
+        let actions_bottom = vp.bottom() - 65.;
+        let available_top = actions_bottom - height;
         let top = (vp.top() + vp.height() * 0.365)
             .min(available_top)
             .max(vp.top() + mobile::INSET);
@@ -131,7 +130,7 @@ impl Menu {
             .show(ctx, |view| {
                 view.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 let output = egui::ScrollArea::vertical()
-                    .max_height(vp.bottom() - top - mobile::INSET)
+                    .max_height(actions_bottom - top)
                     .show(view, |view| {
                         let mut action = None;
                         for row in actions.chunks(columns) {
@@ -175,6 +174,17 @@ impl Menu {
             })
             .inner
     }
+}
+
+pub(crate) fn draw_startup(ctx: &egui::Context, vp: Rect) {
+    let size = (vp.width() * 0.04).clamp(24., 32.);
+    ctx.layer_painter(egui::LayerId::background()).text(
+        vp.center(),
+        Align2::CENTER_CENTER,
+        "Loading...",
+        FontId::proportional(size),
+        Color32::from_rgb(225, 228, 219),
+    );
 }
 
 pub(crate) fn paint_wordmark(
@@ -289,7 +299,7 @@ pub(crate) fn back_button_metrics(vp: Rect) -> (egui::Vec2, f32) {
     (size, text_size)
 }
 
-fn navigation_metrics(vp: Rect) -> (egui::Vec2, f32) {
+pub(crate) fn navigation_metrics(vp: Rect) -> (egui::Vec2, f32) {
     let (height, text) = if vp.height() < 660. {
         (44., 19.)
     } else {
@@ -298,7 +308,7 @@ fn navigation_metrics(vp: Rect) -> (egui::Vec2, f32) {
     (egui::vec2(ACTION_WIDTH.min(vp.width() - 38.), height), text)
 }
 
-fn navigation_gap(vp: Rect) -> f32 {
+pub(crate) fn navigation_gap(vp: Rect) -> f32 {
     if vp.height() < 660. { 8. } else { CARD_GAP }
 }
 
@@ -636,6 +646,47 @@ fn paint_autosave_icon(painter: &egui::Painter, origin: Pos2, enabled: bool) {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, RawInput};
+
+    #[test]
+    fn creator_credit_is_visible_only_in_the_main_menu() {
+        for (width, height) in [(1360., 850.), (709., 360.), (300., 280.)] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height));
+            let frame = |loading| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(vp),
+                        ..Default::default()
+                    },
+                    |view| {
+                        if loading {
+                            draw_startup(view.ctx(), vp);
+                        } else {
+                            Menu::default().draw(view.ctx(), vp, None);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            assert!(!frame(true).shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(text) if text.galley.text() == CREATOR_CREDIT
+            )));
+            frame(false);
+            let menu = frame(false);
+            let credit = menu.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == CREATOR_CREDIT => Some(text),
+                _ => None,
+            });
+            let credit = credit.expect("main menu creator credit");
+            assert_eq!(credit.galley.job.sections[0].format.font_id.size, 20.);
+            let bounds = credit.galley.rect.translate(credit.pos.to_vec2());
+            assert!(vp.contains_rect(bounds));
+            assert!((vp.right() - bounds.right() - 24.).abs() <= 2.);
+            assert!((vp.bottom() - bounds.bottom() - 18.).abs() <= 2.);
+        }
+    }
 
     #[test]
     fn settings_controls_and_back_are_clickable() {

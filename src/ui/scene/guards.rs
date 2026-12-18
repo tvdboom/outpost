@@ -6,7 +6,7 @@ use crate::{
     ui::assets::Art,
 };
 
-use super::{Painter, brood_abilities::web, lighting, north_angle, rect};
+use super::{Painter, brood_abilities::web, lighting, north_angle, rect, smoothstep};
 
 const ARMORY_INTERIOR_DEPTH: f32 = 1.05;
 const ARMORY_EXIT_DEPTH: f32 = 1.10;
@@ -139,11 +139,9 @@ fn draw_guard(p: &mut Painter, art: &Art, battle: &Battle, id: usize, guard: Gua
     let position = guard.pos;
     let tower = battle.guard_tower_height(guard);
     let web = guard.webbed_by().and_then(|source| {
-        battle
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == source)?
-            .web_attack()
+        let spider = battle.enemies.iter().find(|enemy| enemy.id == source)?;
+        let attack = spider.web_attack()?;
+        Some((attack, web::victim(spider, guard, attack)))
     });
     let layer = if guard.in_armory_doorway() {
         ARMORY_EXIT_DEPTH
@@ -166,25 +164,48 @@ fn draw_guard(p: &mut Painter, art: &Art, battle: &Battle, id: usize, guard: Gua
         (true, GuardWeapon::Bazooka) => (&art.bazooka_marine, Vec2::new(0.88, 0.97)),
     };
     let mut size = RIFLE_MARINE_SIZE * proportions * (scale / GROUND_SCALE);
-    let sway = guard.walk_phase().map_or(0., |phase| {
-        -(phase * std::f32::consts::TAU).sin() * scale * 0.025
-    });
     let right = Vec2::new(guard.facing.y, -guard.facing.x);
-    let mut body_pos = position + guard.facing * (scale * 0.075) + right * sway;
-    let frame = if let Some(attack) = web {
-        angle += web::struggle(attack, position);
-        size *= web::victim_scale(attack) * Vec2::new(0.90, 0.91);
-        body_pos = position + web::victim_lift(attack);
+    let mut body_pos = position + guard.facing * (scale * 0.075);
+    let mut shadow_pos = position;
+    let mut shadow_scale = 1.;
+    let frame = if let Some((attack, pose)) = &web {
+        if pose.scale <= 0. {
+            return;
+        }
+        angle += pose.rotation;
+        size *= pose.scale * Vec2::new(0.90, 0.91);
+        body_pos = pose.center;
+        shadow_pos = pose.center - Vec2::Y * 9. * (attack.pull() * std::f32::consts::PI).sin();
+        shadow_scale = pose.scale;
         1 + ((attack.time * 17.) as usize + id as usize) % 2
     } else {
+        if let Some(phase) = guard.walk_phase() {
+            let step = (phase * std::f32::consts::TAU).sin();
+            body_pos -= right * (step * scale * 0.025);
+            body_pos += Vec2::Y * (step * step * scale * 0.017);
+            angle += 0.042 * step;
+        } else if let Some(t) = guard.recoil_progress() {
+            // A quick kick into the shoulder, then a slower return to aim.
+            let kick = smoothstep(t / 0.19) * (1. - smoothstep((t - 0.19) / 0.81));
+            let heavy = guard.weapon == GuardWeapon::Bazooka;
+            body_pos -= guard.facing * (scale * kick * if heavy { 0.046 } else { 0.028 });
+            angle += kick * if heavy { 0.075 } else { 0.038 };
+        } else if knife && let Some(strike) = guard.melee {
+            let t = strike.time / KnifeStrike::IMPACT;
+            let load = smoothstep(t / 0.57);
+            let thrust = smoothstep((t - 0.57) / 0.43);
+            let settle = smoothstep((t - 1.) / 1.54);
+            body_pos +=
+                guard.facing * scale * (0.064 * (thrust - settle) - 0.021 * (load - thrust));
+        }
         guard.frame()
     };
     p.image(
         41,
         id,
         &art.shadow,
-        Vec2::new(28., 27.) * web.map_or(1., web::victim_scale),
-        position - Vec2::new(1.5, 2.),
+        Vec2::new(28., 27.) * shadow_scale,
+        shadow_pos - Vec2::new(1.5, 2.),
         depth - 0.15,
         angle,
         Color::srgba(0., 0., 0., 0.63),

@@ -558,7 +558,7 @@ impl Gun {
             Self::Mortar => (
                 "Mortar",
                 "mortar",
-                "Long-range shell salvos against ground hordes. Weak against armor and bosses.",
+                "Long-range shell salvos against ground hordes. Weak against armor and tougher brood.",
                 78,
                 1.58,
                 940.,
@@ -580,7 +580,7 @@ impl Gun {
             Self::Missile => (
                 "Missile launcher",
                 "missile-launcher",
-                "Long-range blasts against ground hordes. Weak against armor and bosses.",
+                "Long-range blasts against ground hordes. Weak against armor and tougher brood.",
                 110,
                 1.85,
                 1060.,

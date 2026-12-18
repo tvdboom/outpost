@@ -11,7 +11,7 @@ use crate::{
     animation::{
         COLONY_BROOD_FACINGS as FACINGS, COLONY_BROOD_FLOOR_TILT as TILT,
         COLONY_BROOD_FOOT_Y as FOOT_Y, COLONY_BROOD_HEIGHT as HEIGHT, COLONY_BROOD_WIDTH as WIDTH,
-        CROWN_STRIDE, ColonySheet, HEAVY_STRIDE, SWING_FRACTION,
+        COLONY_FOOT_SWEEP, ColonySheet, SWING_FRACTION,
     },
     brood::source_tile,
     pixels::{byte, ease},
@@ -24,7 +24,7 @@ mod armor;
 
 const AA: u32 = 3;
 // Atlas order must match COLONY_BROOD_KINDS.
-const SPECIES: [Species; 14] = [
+const SPECIES: [Species; COLONY_FOOT_SWEEP.len()] = [
     Species::WoodAnt,
     Species::SandSpider,
     Species::DustMite,
@@ -113,25 +113,25 @@ fn grub_bend(phase: f32, x: f32) -> Vec3 {
     vec3(0., 2.2 * sin, 1.1 * cos)
 }
 
-fn model(species: Species, phase: f32) -> (Vec<Part>, armor::Armor) {
+fn model(species: Species, phase: f32, stride: f32) -> (Vec<Part>, armor::Armor) {
     use Species::*;
     // The local X axis points forward. The lower surface of the stance toes is at Z=0.
     #[rustfmt::skip]
-    let (leg, stride, hips, reach, knee, spread, lift) = match species {
-        WoodAnt       => (shell(80, 57, 48), 12., 5., 35., 16., 28., 4.),
-        SandSpider    => (shell(71, 66, 65), 14., 6., 33., 21., 31., 7.),
-        DustMite      => (shell(72, 72, 57),  7., 9., 29., 11., 24., 3.),
-        NeedleThrips  => (shell(87, 67, 67),  9., 3., 25., 11., 20., 5.),
-        MossWeevil    => (shell(76, 80, 53), 10., 8., 33., 14., 23., 4.),
-        StagBeetle    => (shell(73, 67, 58), 15., 11., 33., 17., 30., 5.),
-        VenomTick     => (shell(60, 55, 52), 13., 9., 34., 16., 31., 5.),
-        SpringCricket => (shell(75, 58, 52), 17., 5., 34., 17., 23., 7.),
-        RootGrub      => (shell(94, 78, 64), 14., 9., 32., 12., 27., 4.),
-        RedScorpion   => (shell(88, 55, 50), 20., 8., 26., 17., 31., 5.),
-        BroodSpider   => (shell(87, 58, 56), 20., 10., 28., 25., 33., 8.),
-        RhinoBeetle    => (shell(79, 74, 73), HEAVY_STRIDE, 14., 32., 19., 34., 6.),
-        Bombardier     => (shell(91, 77, 59), HEAVY_STRIDE, 11., 27., 21., 34., 6.),
-        CrownTarantula => (shell(88, 59, 61), CROWN_STRIDE, 10., 27., 28., 36., 10.),
+    let (leg, hips, reach, knee, spread, lift) = match species {
+        WoodAnt        => (shell(80, 57, 48),  5., 35., 16., 28., 4.),
+        SandSpider     => (shell(71, 66, 65),  6., 33., 21., 31., 7.),
+        DustMite       => (shell(72, 72, 57),  9., 29., 11., 24., 3.),
+        NeedleThrips   => (shell(87, 67, 67),  3., 25., 11., 20., 5.),
+        MossWeevil     => (shell(76, 80, 53),  8., 33., 14., 23., 4.),
+        StagBeetle     => (shell(73, 67, 58), 11., 33., 17., 30., 5.),
+        VenomTick      => (shell(60, 55, 52),  9., 34., 16., 31., 5.),
+        SpringCricket  => (shell(75, 58, 52),  5., 34., 17., 23., 7.),
+        RootGrub       => (shell(94, 78, 64),  9., 32., 12., 27., 4.),
+        RedScorpion    => (shell(88, 55, 50),  8., 26., 17., 31., 5.),
+        BroodSpider    => (shell(87, 58, 56), 10., 28., 25., 33., 8.),
+        RhinoBeetle    => (shell(79, 74, 73), 14., 32., 19., 34., 6.),
+        Bombardier     => (shell(91, 77, 59), 11., 27., 21., 34., 6.),
+        CrownTarantula => (shell(88, 59, 61), 10., 27., 28., 36., 10.),
     };
     let legs: &[f32] = match species {
         SandSpider | DustMite | VenomTick | RedScorpion | BroodSpider | Bombardier
@@ -477,7 +477,8 @@ fn render(
         let tile = source_tile(atlas, model_kind as u32, &RIGS[model_kind as usize]);
         for frame in 0..layout.frames {
             let phase = frame as f32 / layout.frames as f32;
-            let (parts, armor) = model(model_kind, phase);
+            let (parts, armor) =
+                model(model_kind, phase, COLONY_FOOT_SWEEP[layout.first + species]);
             for facing in 0..FACINGS {
                 // Use the same trigonometry on each platform so silhouettes rasterize alike.
                 let (sin, cos) = sincosf(facing as f32 / FACINGS as f32 * TAU);

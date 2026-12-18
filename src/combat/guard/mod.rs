@@ -49,6 +49,7 @@ const RALLY_POSTS: [(f32, f32); 6] = [
 ];
 const WALK_CYCLE_LENGTH: f32 = 40.;
 const RECOIL_TIME: f32 = 0.13;
+const BAZOOKA_RECOIL_TIME: f32 = 0.24;
 const DOOR_WALK_SPEED: f32 = 135.;
 const DEPLOY_SPEED: f32 = 182.;
 
@@ -268,6 +269,14 @@ impl Guard {
 
     pub(crate) fn walk_phase(self) -> Option<f32> {
         (self.moving && self.recoil == 0.).then_some(self.stride)
+    }
+
+    pub(crate) fn recoil_progress(self) -> Option<f32> {
+        let duration = match self.weapon {
+            GuardWeapon::Rifle => RECOIL_TIME,
+            GuardWeapon::Bazooka => BAZOOKA_RECOIL_TIME,
+        };
+        (self.recoil > 0.).then(|| 1. - (self.recoil / duration).min(1.))
     }
 
     pub(crate) fn frame(self) -> usize {
@@ -1186,12 +1195,13 @@ impl Battle {
                 self.kills += 1;
                 self.night_kills += 1;
             }
-            let (kind, size) = if enemy.shell_faces(start) {
-                (FxKind::ShellImpact, 74.)
+            if enemy.shell_faces(start) {
+                let front = pos + enemy.facing * 19.;
+                let facing = enemy.facing;
+                self.effect(FxKind::ShellImpact, front, facing, 0.15, 74.);
             } else {
-                (FxKind::Hit, 20.)
-            };
-            self.effect(kind, pos, guard.facing, 0.15, size);
+                self.effect(FxKind::Hit, pos, guard.facing, 0.15, 20.);
+            }
         }
         self.effect(
             FxKind::Muzzle(Gun::MachineGun),
@@ -1209,7 +1219,7 @@ impl Battle {
 
     fn fire_bazooka(&mut self, guard: &mut Guard, reach: f32) {
         guard.cooldown = guard.weapon.shot_interval();
-        guard.recoil = 0.24;
+        guard.recoil = BAZOOKA_RECOIL_TIME;
         let hit = self.guard_hit(guard, reach);
         let distance = hit.map_or(reach, |(_, distance)| distance);
         let right = Vec2::new(guard.facing.y, -guard.facing.x);

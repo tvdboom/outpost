@@ -202,24 +202,65 @@ fn fit_outline(chamber: Chamber, bounds: Rect) -> Vec<Pos2> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct ValueAnimation {
+    from: f32,
+    target: f32,
+    start: f32,
+}
+
+fn animate_value(ctx: &egui::Context, id: Id, target: f32, duration: f32, time: f32) -> f32 {
+    // Keep scene transitions on the same clock as the resident poses.
+    ctx.data_mut(|data| {
+        let reset = ValueAnimation {
+            from: target,
+            target,
+            start: f32::NEG_INFINITY,
+        };
+        let animation = data.get_temp_mut_or_insert_with(id, || reset);
+        if duration == 0. || time < animation.start {
+            *animation = reset;
+            return target;
+        }
+        let value = egui::remap_clamp(
+            time - animation.start,
+            0. ..=duration,
+            animation.from..=animation.target,
+        );
+        if animation.target != target {
+            *animation = ValueAnimation {
+                from: value,
+                target,
+                start: time,
+            };
+        }
+        value
+    })
+}
+
 pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hive, night: u32) {
+    let time = ui.hive_animation_time;
     let stage = Stage::for_colony(night, hive);
     // At dawn the whole colony is fading in with its new layout already in place.
     let growth_time = if ui.hive_dawn_active() { 0. } else { 1.2 };
-    let phase = ctx.animate_value_with_time(
+    let phase = animate_value(
+        ctx,
         Id::new("hive-cavern-growth"),
         stage as u8 as f32,
         growth_time,
+        time,
     );
     let map = Map::new(vp, phase);
     let unlocked = hive.researched(Evolution::FermentationChamber);
     if !unlocked && ui.hive_chamber == Some(Chamber::Fermentation) {
         ui.hive_chamber = None;
     }
-    let opened = ctx.animate_value_with_time(
+    let opened = animate_value(
+        ctx,
         Id::new("hive-fermentation-entrance"),
         if unlocked { 1. } else { 0. },
         if unlocked { 0.85 } else { 0. },
+        time,
     );
     let hovered = if ui.gameplay_blocked() || ui.overview_open() {
         None
@@ -230,7 +271,6 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         .layer_painter(egui::LayerId::background())
         .with_clip_rect(vp);
     painter.rect_filled(vp, 0, Color32::from_rgb(15, 13, 12));
-    let time = ctx.input(|input| input.time) as f32;
     let first = ui.chamber_art[map.from as usize];
     let next = ui.chamber_art[map.to as usize];
     if let Some(texture) = first.or(next) {
@@ -578,6 +618,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         let mut frame = |time, events, hive: &Hive| {
+            ui.hive_animation_time = time as f32;
             let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(vp),
@@ -657,6 +698,7 @@ mod tests {
         let mut ui = Interface::default();
         ui.chamber_art = textures.map(Some);
         let mut frame = |time, night, events| {
+            ui.hive_animation_time = time as f32;
             let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(vp),

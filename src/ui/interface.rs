@@ -3,7 +3,6 @@ use std::{cmp::Ordering, collections::VecDeque, io, time::Duration};
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::app::AppExit;
 use bevy::{
-    asset::LoadState,
     ecs::system::NonSendMarker,
     prelude::*,
     state::state::StateTransitionSystems,
@@ -58,7 +57,7 @@ pub(crate) const RESULTS_MAX_SIZE: egui::Vec2 = egui::vec2(1080., 800.);
 pub(crate) const PHASE_TRANSITION: Duration = Duration::from_millis(2800);
 const HIVE_DAWN_FADE: f32 = 0.5;
 const EXPEDITION_TOAST_DURATION: Duration = Duration::from_secs(10);
-const LOADING_COVER_INTERVAL: f32 = 2.5;
+const LOADING_COVER_INTERVAL: f32 = 2.;
 const LOADING_COVER_FADE: f32 = 0.45;
 const LOADING_REVEAL: f32 = 0.35;
 const MIN_SPEED_STEP: i8 = -2;
@@ -165,11 +164,11 @@ pub struct Interface {
     pub barrier_preview: Option<BarrierLine>,
     pub placement_preview: Option<Vec2>,
     pub placement_hint: &'static str,
-    loading_time: Duration,
     pub(super) loading_progress: f32,
     pub error: Option<String>,
     daylight: Daylight,
     hive_dawn: Option<f32>,
+    pub(crate) hive_animation_time: f32,
     menu_texture: Option<egui::TextureId>,
     menu_wordmark_texture: Option<egui::TextureId>,
     loading_slideshow: Option<LoadingSlideshow>,
@@ -184,12 +183,16 @@ pub struct Interface {
 }
 
 #[derive(Resource)]
-struct LoadingOpeners([LoadingCover; Side::ALL.len()]);
+struct LoadingOpeners([[LoadingCover; 2]; Side::ALL.len()]);
 
 impl FromWorld for LoadingOpeners {
     fn from_world(world: &mut World) -> Self {
         let server = world.resource::<AssetServer>();
-        Self(Side::ALL.map(|side| LoadingCover::pick(server, side, &[])))
+        Self(Side::ALL.map(|side| {
+            let first = LoadingCover::pick(server, side, &[]);
+            let second = LoadingCover::pick(server, side, &[first.index]);
+            [first, second]
+        }))
     }
 }
 
@@ -236,10 +239,12 @@ impl LoadingCover {
 
 struct LoadingSlideshow {
     side: Side,
-    current: LoadingCover,
-    next: LoadingCover,
+    covers: Vec<LoadingCover>,
+    current: usize,
+    started_at: Duration,
+    elapsed: f32,
     rotate_at: f32,
-    fade_started: Option<f32>,
+    fade: Option<(f32, usize)>,
     displayed_progress: f32,
     reveal_elapsed: f32,
 }
@@ -256,23 +261,22 @@ impl LoadingSlideshow {
         }
     }
 
-    fn advance(&mut self, elapsed: f32, server: &AssetServer, images: &Assets<Image>) {
-        if let Some(start) = self.fade_started {
-            if elapsed >= start + LOADING_COVER_FADE {
-                let next = LoadingCover::pick(server, self.side, &[self.next.index]);
-                self.current = std::mem::replace(&mut self.next, next);
-                self.rotate_at = elapsed + LOADING_COVER_INTERVAL;
-                self.fade_started = None;
+    fn advance(&mut self, elapsed: f32, images: &Assets<Image>) {
+        if let Some((start, next)) = self.fade {
+            if elapsed < start + LOADING_COVER_FADE {
+                return;
             }
-        } else if elapsed >= self.rotate_at {
-            if images.get(&self.next.image).is_some() {
-                self.fade_started = Some(elapsed);
-            } else if matches!(
-                server.get_load_state(self.next.image.id()),
-                Some(LoadState::Failed(_))
-            ) {
-                self.next =
-                    LoadingCover::pick(server, self.side, &[self.current.index, self.next.index]);
+            self.current = next;
+            self.fade = None;
+        }
+        if elapsed >= self.rotate_at {
+            // A battlefield download can delay an illustration. Cycle through the
+            // ready covers while the rest load instead of stopping the slideshow.
+            let next = (1..self.covers.len())
+                .map(|offset| (self.current + offset) % self.covers.len())
+                .find(|&index| images.get(&self.covers[index].image).is_some());
+            if let Some(next) = next {
+                self.fade = Some((elapsed, next));
                 self.rotate_at = elapsed + LOADING_COVER_INTERVAL;
             }
         }
@@ -381,11 +385,11 @@ impl Default for Interface {
             barrier_preview: None,
             placement_preview: None,
             placement_hint: "",
-            loading_time: Duration::ZERO,
             loading_progress: 0.,
             error: None,
             daylight: Daylight::default(),
             hive_dawn: None,
+            hive_animation_time: 0.,
             menu_texture: None,
             menu_wordmark_texture: None,
             loading_slideshow: None,
@@ -429,10 +433,18 @@ impl Interface {
         self.hive_chamber = None;
         self.autosave_pending = false;
         self.night_checkpoint = None;
-        self.files.reset();
-        let mut battle = Battle::siege(side);
+        let saved = self.lobby.take_saved();
+        if saved.is_none() {
+            self.files.reset();
+        }
+        let mut battle = saved.unwrap_or_else(|| Battle::siege(side));
+        battle.enable_siege(side);
         battle.lan = true;
         battle.lan_guest = guest;
+        battle.lan_offline = false;
+        if let Some(hive) = &mut battle.hive {
+            hive.ready = [false; 2];
+        }
         commands.insert_resource(battle);
         next.set(Screen::Loading);
     }
@@ -450,6 +462,25 @@ impl Interface {
         next.set(Screen::Menu);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn resync_lan(&mut self, phase: Phase) {
+        if phase != Phase::Lost {
+            self.match_end = None;
+        }
+        self.daylight = Daylight::default();
+        self.hive_dawn = None;
+        self.hive_chamber = None;
+        self.selected = None;
+        self.shelter_draft = None;
+        self.enemy_overview_open = false;
+        self.night_report_open = false;
+        self.clear_map_inspection();
+        self.cancel_placement();
+        self.expedition_animations.clear();
+        self.expedition_arrivals.clear();
+        self.expedition_toasts.clear();
+    }
+
     pub(crate) fn faction_game_menu(
         &mut self,
         ctx: &egui::Context,
@@ -458,8 +489,8 @@ impl Interface {
         next: &mut NextState<Screen>,
     ) {
         use crate::ui::menu::{self, GameMenuAction};
-        let phase = if battle.lan {
-            Phase::Night
+        let phase = if battle.lan && battle.phase != Phase::Lost {
+            Phase::Day
         } else {
             battle.phase
         };
@@ -536,6 +567,25 @@ impl Interface {
         commands: &mut Commands,
         next: &mut NextState<Screen>,
     ) {
+        if battle.lan {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut lobby = crate::platform::lan::Lobby::menu();
+                match lobby.host_saved(battle) {
+                    Ok(()) => {
+                        self.lobby = lobby;
+                        self.front = crate::ui::hive::Front::Lobby;
+                    }
+                    Err(error) => self.files.report("Could not host saved game", error),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            self.files.report(
+                "Could not load game",
+                io::Error::other("Multiplayer saves require the desktop version."),
+            );
+            return;
+        }
         self.autosave_pending = battle.phase == Phase::Night;
         self.hive_chamber = None;
         self.night_checkpoint = None;
@@ -575,6 +625,9 @@ impl Interface {
     }
 
     fn advance_phase(&mut self, battle: &mut Battle, dt: f32) {
+        if battle.local_side == Side::Hive && (battle.lan || !self.game_paused(battle.phase)) {
+            self.hive_animation_time += dt;
+        }
         let previous = self.daylight.phase;
         if previous == Some(Phase::Day) && battle.phase == Phase::Night {
             self.hive_chamber = None;
@@ -734,7 +787,8 @@ impl Interface {
         if matches!(
             self.selected,
             Some(
-                FortTarget::Searchlight(_)
+                FortTarget::Antenna
+                    | FortTarget::Searchlight(_)
                     | FortTarget::WallBuild(_)
                     | FortTarget::Watchtower(_)
                     | FortTarget::Trap(_)
@@ -869,6 +923,9 @@ impl Interface {
 
     pub fn begin_night(&mut self, battle: &mut Battle) {
         if battle.phase == Phase::Day && !self.game_paused(battle.phase) {
+            if !battle.lan && battle.hive_needs_brood() {
+                return;
+            }
             if self.selected == Some(FortTarget::Site(Site::Shelter)) {
                 self.selected = None;
             }
@@ -916,7 +973,6 @@ impl Interface {
                 }
             }
             battle.start_night_with_rng(&mut fastrand::Rng::with_seed(wave_seed));
-            // An empty Hive can reach dawn before the first night frame is drawn.
             self.autosave_pending = true;
             self.night_report_open = false;
             self.selected = None;
@@ -958,30 +1014,41 @@ pub fn loading(app: &mut App) {
 }
 
 fn start_loading_slideshow(
+    time: Res<Time<Real>>,
     server: Res<AssetServer>,
     mut openers: ResMut<LoadingOpeners>,
     mut ui: ResMut<Interface>,
     battle: Res<Battle>,
 ) {
     let side = battle.local_side;
-    let opener = &mut openers.0[side.index()];
-    let next = LoadingCover::pick(&server, side, &[opener.index]);
-    let current = std::mem::replace(opener, next.clone());
+    let openers = &mut openers.0[side.index()];
+    let mut covers = openers.to_vec();
+    let mut chosen: Vec<_> = covers.iter().map(|cover| cover.index).collect();
+    while covers.len() < LOADING_COVERS[side.index()].len() {
+        let cover = LoadingCover::pick(&server, side, &chosen);
+        chosen.push(cover.index);
+        covers.push(cover);
+    }
+    // Keep the next two openers warm for another match as well.
+    *openers = [covers[1].clone(), covers[2].clone()];
     ui.loading_slideshow = Some(LoadingSlideshow {
         side,
-        current,
-        next,
+        covers,
+        current: 0,
+        started_at: time.elapsed(),
+        elapsed: 0.,
         rotate_at: LOADING_COVER_INTERVAL,
-        fade_started: None,
+        fade: None,
         displayed_progress: 0.,
         reveal_elapsed: 0.,
     });
-    ui.loading_time = Duration::ZERO;
 }
 
-fn animate_loading(time: Res<Time<Real>>, mut ui: ResMut<Interface>) {
+fn animate_loading(time: Res<Time<Real>>, images: Res<Assets<Image>>, mut ui: ResMut<Interface>) {
     let target = ui.loading_progress;
     if let Some(slides) = &mut ui.loading_slideshow {
+        slides.elapsed = (time.elapsed() - slides.started_at).as_secs_f32();
+        slides.advance(slides.elapsed, &images);
         slides.animate(target, time.delta_secs());
         if slides.reveal_elapsed >= LOADING_REVEAL {
             ui.loading_slideshow = None;
@@ -1083,11 +1150,9 @@ pub(super) fn load_field(
 }
 
 pub(super) fn update_loading(
-    time: Res<Time<Real>>,
     mut ui: ResMut<Interface>,
     art: Res<Art>,
     server: Res<AssetServer>,
-    images: Res<Assets<Image>>,
     battle: Res<Battle>,
     mut next: ResMut<NextState<Screen>>,
 ) {
@@ -1111,13 +1176,6 @@ pub(super) fn update_loading(
     ui.error = error;
     if loaded == total && ui.error.is_none() {
         next.set(Screen::Playing);
-        return;
-    }
-
-    ui.loading_time += time.delta();
-    let elapsed = ui.loading_time.as_secs_f32();
-    if let Some(slideshow) = &mut ui.loading_slideshow {
-        slideshow.advance(elapsed, &server, &images);
     }
 }
 
@@ -1208,7 +1266,7 @@ pub fn advance_presentation(
             ui.cancel_placement();
             ui.game_menu_open = false;
             *drag = Drag::default();
-            effects.defeat(&ui.menu.audio, &art, &audio);
+            effects.match_result(&ui.menu.audio, &art, &audio, battle.local_side);
         }
         Some(MatchEnd::Results { elapsed }) => {
             *elapsed = (*elapsed + dt).min(RESULTS_READY);
@@ -1230,7 +1288,8 @@ pub fn paint(
     battle: Option<ResMut<Battle>>,
     art: Option<Res<Art>>,
     #[cfg(not(target_arch = "wasm32"))] mut exit: MessageWriter<AppExit>,
-    #[cfg(target_arch = "wasm32")] (server, mut startup_dismissed): (Res<AssetServer>, Local<bool>),
+    server: Res<AssetServer>,
+    #[cfg(target_arch = "wasm32")] mut startup_dismissed: Local<bool>,
     (audio, mut audio_instances, mut effects): (
         Res<Audio>,
         ResMut<Assets<AudioInstance>>,
@@ -1366,10 +1425,11 @@ pub fn paint(
         .loading_slideshow
         .as_mut()
         .map_or([None; 2], |slideshow| {
-            [
-                slideshow.current.texture(&mut contexts, &images),
-                slideshow.next.texture(&mut contexts, &images),
-            ]
+            let current = slideshow.covers[slideshow.current].texture(&mut contexts, &images);
+            let next = slideshow
+                .fade
+                .and_then(|(_, index)| slideshow.covers[index].texture(&mut contexts, &images));
+            [current, next]
         });
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -1410,11 +1470,18 @@ pub fn paint(
     let settings_open = ui.menu.settings_open;
     match screen.get() {
         Screen::Menu => {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            painter.rect_filled(vp, 0, Color32::from_rgb(15, 20, 17));
+            cover(&painter, vp, menu, 1.);
+            shade(&painter, vp, 0.31, 0.60);
+            let menu_ready = (menu.is_some() || server.load_state(covers.menu.id()).is_failed())
+                && (wordmark.is_some() || server.load_state(covers.menu_wordmark.id()).is_failed());
+            if !menu_ready {
+                crate::ui::menu::draw_startup(ctx, vp);
+                return;
+            }
             #[cfg(target_arch = "wasm32")]
-            if !*startup_dismissed
-                && (menu.is_some() || server.load_state(covers.menu.id()).is_failed())
-                && (wordmark.is_some() || server.load_state(covers.menu_wordmark.id()).is_failed())
-            {
+            if !*startup_dismissed {
                 if let Some(startup) = web_sys::window()
                     .and_then(|window| window.document())
                     .and_then(|document| document.get_element_by_id("startup"))
@@ -1423,10 +1490,6 @@ pub fn paint(
                 }
                 *startup_dismissed = true;
             }
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            painter.rect_filled(vp, 0, Color32::from_rgb(15, 20, 17));
-            cover(&painter, vp, menu, 1.);
-            shade(&painter, vp, 0.31, 0.60);
             if !settings_open && ui.front == crate::ui::hive::Front::Sides {
                 let (selected, entered) = crate::ui::hive::side_picker(ctx, vp, &mut ui);
                 if let Some(side) = selected {
@@ -1441,6 +1504,13 @@ pub fn paint(
                 if let Some(side) = crate::ui::hive::lobby(ctx, vp, &mut ui) {
                     ui.start_lan(side, false, &mut commands, &mut next);
                 }
+                if let Some((notice, first, remaining)) = ui.lobby.connection_notice() {
+                    ctx.request_repaint_after(remaining);
+                    draw_connection_notice(ctx, vp, None, notice);
+                    if first {
+                        effects.connection_notice(&ui.menu.audio, &covers, &audio, false);
+                    }
+                }
                 return;
             }
             if !settings_open
@@ -1453,7 +1523,9 @@ pub fn paint(
                         ui.front = crate::ui::hive::Front::Sides;
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    MainMenuAction::Multiplayer => ui.front = crate::ui::hive::Front::Lobby,
+                    MainMenuAction::Multiplayer => {
+                        crate::ui::hive::open_lobby(&mut ui);
+                    }
                     MainMenuAction::Load => {
                         if let Some(battle) = ui.files.load(*window) {
                             ui.resume_campaign(battle, &mut commands, &mut next);
@@ -1514,25 +1586,23 @@ pub fn paint(
                     set_ui_click(ctx, false);
                     effects.mission_dispatch(&ui.menu.audio, art, &audio, side);
                 }
-                if std::mem::take(&mut ui.save_requested) && !battle.lan {
+                if std::mem::take(&mut ui.save_requested) {
                     ui.files.save(*window, &battle);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if battle.lan && !ui.lobby.connected && battle.winner().is_none() {
-                    egui::Area::new(Id::new("lan-disconnected"))
-                        .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                        .order(egui::Order::Tooltip)
-                        .show(ctx, |view| {
-                            window_frame().show(view, |view| {
-                                view.heading("Connection lost");
-                                if let Some(error) = &ui.lobby.error {
-                                    view.label(error);
-                                }
-                                if action(view, "Main Menu", true, true, 185., 38., 17.) {
-                                    ui.leave_match(&mut next);
-                                }
-                            });
-                        });
+                if battle.lan
+                    && let Some((notice, first, remaining)) = ui.lobby.connection_notice()
+                {
+                    ctx.request_repaint_after(remaining);
+                    draw_connection_notice(ctx, vp, Some(battle.local_side.other()), notice);
+                    if first {
+                        effects.connection_notice(
+                            &ui.menu.audio,
+                            &covers,
+                            &audio,
+                            notice == crate::platform::lan::ConnectionNotice::Reconnected,
+                        );
+                    }
                 }
                 if ui.editing_traps() && !ui.game_paused(battle.phase) && !ui.overview_open() {
                     day::placement_hint(ctx, &mut battle, &mut ui);
@@ -1580,9 +1650,44 @@ pub fn paint(
         if ui.loading_slideshow.is_some() {
             let layer = egui::LayerId::new(egui::Order::TOP, Id::new("loading-reveal"));
             draw_loading(ctx, vp, loading, wordmark, &ui, layer);
-            ctx.request_repaint();
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_connection_notice(
+    ctx: &egui::Context,
+    vp: Rect,
+    opponent: Option<Side>,
+    notice: crate::platform::lan::ConnectionNotice,
+) {
+    use crate::platform::lan::ConnectionNotice;
+
+    let (area, width) = hud::expedition::toast_area(Id::new("lan-connection-notice"), vp);
+    let name = opponent.map_or("Opponent", Side::name);
+    let (message, color) = match notice {
+        ConnectionNotice::Reconnected => (
+            format!("{name} reconnected"),
+            Color32::from_rgb(150, 203, 140),
+        ),
+        ConnectionNotice::Disconnected => (format!("{name} disconnected"), ACCENT),
+        ConnectionNotice::JoinFailed => {
+            ("No connection could be made".to_owned(), Color32::LIGHT_RED)
+        }
+    };
+    area.interactable(false).show(ctx, |view| {
+        view.set_max_width(width);
+        let frame = if notice == ConnectionNotice::JoinFailed {
+            window_frame().stroke(Stroke::new(1., color.gamma_multiply(0.7)))
+        } else {
+            window_frame()
+        };
+        frame
+            .inner_margin(egui::Margin::symmetric(16, 10))
+            .show(view, |view| {
+                view.label(egui::RichText::new(message).size(18.).strong().color(color));
+            });
+    });
 }
 
 fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
@@ -1597,17 +1702,18 @@ fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
         (Some(trap), Some(point)) => battle.can_place_trap(trap, point),
         (Some(_), None) => false,
         (None, _) => match ui.hovered.filter(|target| target.accessible(battle)) {
-            Some(
-                FortTarget::Site(_)
-                | FortTarget::Antenna
-                | FortTarget::Repair(_)
-                | FortTarget::Searchlight(_),
-            ) => true,
+            Some(FortTarget::Site(_) | FortTarget::Repair(_)) => true,
             Some(FortTarget::Trap(id)) => {
                 battle.phase == Phase::Day
                     && battle.trap(id).is_some_and(|trap| trap.kind.is_barrier())
             }
-            Some(FortTarget::Mount(_) | FortTarget::WallBuild(_) | FortTarget::Watchtower(_))
+            Some(
+                FortTarget::Mount(_)
+                | FortTarget::Antenna
+                | FortTarget::WallBuild(_)
+                | FortTarget::Watchtower(_)
+                | FortTarget::Searchlight(_),
+            )
             | None => false,
         },
     }
@@ -1700,6 +1806,7 @@ fn draw_loading(
     let Some(slides) = &ui.loading_slideshow else {
         return;
     };
+    ctx.request_repaint();
     let mut painter = ctx.layer_painter(layer);
     painter.set_opacity(1. - smoothstep(slides.reveal_elapsed / LOADING_REVEAL));
     let painter = &painter;
@@ -1709,13 +1816,12 @@ fn draw_loading(
     } else {
         painter.rect_filled(vp, 0, Color32::from_rgb(14, 17, 15));
     }
-    if let Some(start) = slides.fade_started {
-        let elapsed = ui.loading_time.as_secs_f32();
+    if let Some((start, _)) = slides.fade {
         cover(
             painter,
             vp,
             next,
-            smoothstep((elapsed - start) / LOADING_COVER_FADE),
+            smoothstep((slides.elapsed - start) / LOADING_COVER_FADE),
         );
     }
     shade(painter, vp, 0.13, 0.87);
@@ -2018,48 +2124,74 @@ mod tests {
             .init_resource::<Interface>();
 
         let world = app.world_mut();
+        let frame = |world: &mut World, millis| {
+            world
+                .resource_mut::<Time<Real>>()
+                .advance_by(Duration::from_millis(millis));
+            world.run_system_once(animate_loading).unwrap();
+            let slides = world
+                .resource::<Interface>()
+                .loading_slideshow
+                .as_ref()
+                .unwrap();
+            (slides.current, slides.fade)
+        };
         for side in Side::ALL {
             world.insert_resource(Battle::siege(side));
             let mut last_opener = None;
             for _ in 0..2 {
                 let preloaded = world.resource::<LoadingOpeners>().0[side.index()]
-                    .image
-                    .id();
+                    .each_ref()
+                    .map(|cover| cover.image.id());
                 world.run_system_once(start_loading_slideshow).unwrap();
-                let mut slides = world
-                    .resource_mut::<Interface>()
+                let slides = world
+                    .resource::<Interface>()
                     .loading_slideshow
-                    .take()
+                    .as_ref()
                     .unwrap();
                 assert_eq!(slides.side, side);
-                assert_eq!(slides.current.image.id(), preloaded);
-                assert_ne!(Some(slides.current.index), last_opener);
-                last_opener = Some(slides.current.index);
+                assert_eq!(slides.current, 0);
+                assert_eq!(slides.covers[0].image.id(), preloaded[0]);
+                assert_eq!(slides.covers[1].image.id(), preloaded[1]);
+                assert_ne!(Some(slides.covers[0].index), last_opener);
+                last_opener = Some(slides.covers[0].index);
                 let paths = LOADING_COVERS[side.index()];
-                for cover in [&slides.current, &slides.next] {
+                let mut indexes: Vec<_> = slides.covers.iter().map(|cover| cover.index).collect();
+                indexes.sort_unstable();
+                assert_eq!(indexes, (0..paths.len()).collect::<Vec<_>>());
+                for cover in &slides.covers {
                     assert_eq!(
                         cover.image.path().unwrap().path(),
                         image_path(paths[cover.index])
                     );
                 }
+                let ids: Vec<_> = slides.covers.iter().map(|cover| cover.image.id()).collect();
 
+                // Only the two preloaded covers have arrived. Keep rotating while
+                // the remaining illustrations are waiting for the asset server.
+                let mut images = world.resource_mut::<Assets<Image>>();
+                for id in &ids {
+                    images.remove(*id);
+                }
+                for id in &preloaded {
+                    images.insert(*id, Image::default()).unwrap();
+                }
+                assert_eq!(frame(world, 1999), (0, None));
+                assert_eq!(frame(world, 1), (0, Some((2., 1))));
+                assert_eq!(frame(world, 450), (1, None));
+                assert_eq!(frame(world, 1549), (1, None));
+                assert_eq!(frame(world, 1), (1, Some((4., 0))));
+                assert_eq!(frame(world, 450), (0, None));
+
+                // When another cover arrives, it joins the rotation.
                 world
                     .resource_mut::<Assets<Image>>()
-                    .insert(slides.next.image.id(), Image::default())
+                    .insert(ids[3], Image::default())
                     .unwrap();
-                let server = world.resource::<AssetServer>();
-                let images = world.resource::<Assets<Image>>();
-                let incoming = slides.next.index;
-                assert_ne!(slides.current.index, incoming);
-                slides.advance(LOADING_COVER_INTERVAL - 0.01, server, images);
-                assert!(slides.fade_started.is_none());
-                slides.advance(LOADING_COVER_INTERVAL, server, images);
-                assert_eq!(slides.fade_started, Some(LOADING_COVER_INTERVAL));
-                assert_ne!(slides.current.index, incoming);
-                slides.advance(LOADING_COVER_INTERVAL + LOADING_COVER_FADE, server, images);
-                assert!(slides.fade_started.is_none());
-                assert_eq!(slides.current.index, incoming);
-                assert_ne!(slides.next.index, incoming);
+                assert_eq!(frame(world, 1550), (0, Some((6., 1))));
+                assert_eq!(frame(world, 450), (1, None));
+                assert_eq!(frame(world, 1550), (1, Some((8., 3))));
+                assert_eq!(frame(world, 450), (3, None));
             }
         }
     }
@@ -2200,6 +2332,8 @@ mod tests {
         let mut ui = Interface::default();
         let mut battle = Battle::siege(Side::Hive);
         ui.begin_night(&mut battle);
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
         battle.time = battle.duration;
         battle.tick(crate::combat::MAX_STEP);
         assert_eq!((battle.phase, battle.night), (Phase::Day, 2));
@@ -2235,6 +2369,7 @@ mod tests {
             (fresh.local_side, fresh.phase, fresh.night),
             (Side::Hive, Phase::Day, 1)
         );
+        assert_eq!(fresh.hive.as_ref().unwrap().army_kind(Kind::WoodAnt), 5);
         assert!(fresh.night_reports().is_empty());
         assert!(!ui.can_retry_night(&battle));
     }
@@ -2317,14 +2452,17 @@ mod tests {
     }
 
     #[test]
-    fn weapon_mounts_do_not_use_the_map_pointer_cursor() {
+    fn hover_only_equipment_does_not_use_the_map_pointer_cursor() {
+        use crate::combat::WallEquipment;
+        use crate::outposts::{fort::ANTENNA_POS, research::Research};
+
         let mut battle = Battle::new(false);
         let slot = battle
             .mounts
             .iter()
             .position(|mount| mount.gun.is_some())
             .unwrap();
-        let ui = Interface {
+        let mut ui = Interface {
             hovered: Some(FortTarget::Mount(slot)),
             ..Default::default()
         };
@@ -2333,6 +2471,31 @@ mod tests {
 
         battle.mounts[slot].gun = None;
         assert!(!map_target_available(&battle, &ui));
+
+        battle.scrap = 200;
+        battle.mark_researched(Research::BroadcastAntenna);
+        battle.mark_researched(Research::GuardTowers);
+        battle.mark_researched(Research::SearchlightDesign);
+        let mut tiles = WallEquipment::tiles();
+        let tower_tile = tiles.next().unwrap();
+        let light_tile = tiles.next().unwrap();
+        assert!(battle.place_wall_equipment(WallEquipment::Watchtower, tower_tile));
+        assert!(battle.place_wall_equipment(WallEquipment::Searchlight, light_tile));
+        for (target, position) in [
+            (FortTarget::Antenna, ANTENNA_POS),
+            (
+                FortTarget::Watchtower(tower_tile),
+                WallEquipment::Watchtower.position(tower_tile),
+            ),
+            (
+                FortTarget::Searchlight(light_tile),
+                WallEquipment::Searchlight.position(light_tile),
+            ),
+        ] {
+            ui.hovered = FortTarget::at(&battle, position, false);
+            assert_eq!(ui.hovered, Some(target));
+            assert!(!map_target_available(&battle, &ui));
+        }
     }
 
     #[test]
@@ -2364,18 +2527,166 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_hive_army_skips_straight_to_dawn_and_autosaves_once() {
+    fn an_empty_hive_army_must_recruit_before_beginning_the_night() {
+        use crate::hive::Order;
+
         let mut ui = Interface::default();
         ui.menu.autosave = true;
         let mut battle = Battle::siege(Side::Hive);
+        battle.hive = Some(Default::default());
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(390., 740.));
+        let frame = |battle: &Battle, events| {
+            let mut clicked = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |view| clicked |= crate::ui::hud::night_button(view.ctx(), battle),
+            );
+            output.textures_delta.clear();
+            (output, clicked)
+        };
+        let click_night = |battle: &Battle| {
+            frame(battle, vec![]);
+            let (output, _) = frame(battle, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Begin Night" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(battle, vec![egui::Event::PointerMoved(pos), event(true)]);
+            frame(battle, vec![event(false)]).1
+        };
+        frame(&battle, vec![]);
+        let (output, _) = frame(&battle, vec![]);
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Recruit at least one brood")
+        }));
+        assert!(!click_night(&battle));
         ui.advance_phase(&mut battle, 0.);
         ui.begin_night(&mut battle);
-        battle.tick(crate::combat::MAX_STEP);
+        assert_eq!((battle.phase, battle.night), (Phase::Day, 1));
+        assert!(!ui.can_retry_night(&battle));
+        assert!(!ui.take_dawn_autosave(&battle));
 
+        let hatch = battle
+            .hive
+            .as_ref()
+            .unwrap()
+            .hatch_for_purchase(Kind::WoodAnt);
+        assert!(battle.issue(PlayerOrder::Hive(Order::AddBrood(hatch, 1))));
+        assert!(click_night(&battle));
+        ui.begin_night(&mut battle);
+        assert_eq!((battle.phase, battle.night), (Phase::Night, 1));
+        let hive = battle.hive.as_mut().unwrap();
+        assert_eq!(hive.wave.len(), 1);
+        hive.spawned = hive.wave.len();
+        battle.tick(crate::combat::MAX_STEP);
         assert_eq!((battle.phase, battle.night), (Phase::Day, 2));
         assert_eq!(battle.time, battle.duration);
         assert!(ui.take_dawn_autosave(&battle));
         assert!(!ui.take_dawn_autosave(&battle));
+    }
+
+    #[test]
+    fn pausing_the_hive_freezes_colony_creatures_until_resume() {
+        use crate::hive::animation::ColonySheet;
+        use egui::{Shape, TextureId, load::SizedTexture};
+
+        let ctx = egui::Context::default();
+        let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(1360., 850.));
+        let mut battle = Battle::siege(Side::Hive);
+        battle.hive.as_mut().unwrap().grant_brood(1);
+        let [worker, queen, egg, brood, heavy, pool] = [1, 2, 3, 4, 5, 6].map(TextureId::User);
+        let mut ui = Interface {
+            hive_worker: Some(SizedTexture::new(worker, [2304., 768.])),
+            hive_queen: Some(SizedTexture::new(queen, [900., 450.])),
+            hive_egg: Some(SizedTexture::new(egg, [96., 114.])),
+            hive_fermentation: Some(pool),
+            ..Default::default()
+        };
+        for (texture, sheet) in [(brood, ColonySheet::REGULAR), (heavy, ColonySheet::HEAVY)] {
+            let count = if sheet.first == 0 {
+                ColonySheet::HEAVY.first
+            } else {
+                crate::ui::assets::COLONY_BROOD_KINDS.len() - sheet.first
+            };
+            let (width, height) = sheet.dimensions(count);
+            let sprite = Some(SizedTexture::new(texture, [width as f32, height as f32]));
+            if sheet.first == 0 {
+                ui.hive_brood = sprite;
+            } else {
+                ui.hive_heavy = sprite;
+            }
+        }
+
+        let mut wall_time = 0.;
+        let mut frame = |ui: &mut Interface, battle: &mut Battle, dt: f32| {
+            wall_time += f64::from(dt);
+            ui.advance_phase(battle, dt);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    time: Some(wall_time),
+                    ..default()
+                },
+                |view| crate::ui::hive::play(view.ctx(), vp, battle, ui),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    Shape::Mesh(mesh)
+                        if [worker, queen, egg, brood, heavy, pool].contains(&mesh.texture_id) =>
+                    {
+                        Some(mesh)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        frame(&mut ui, &mut battle, 0.);
+        // Pause while the queen and the colony are growing and the pool is opening.
+        let hive = battle.hive.as_mut().unwrap();
+        hive.nests = 3;
+        hive.apply_cheat(true);
+        frame(&mut ui, &mut battle, 0.05);
+        let moving = frame(&mut ui, &mut battle, 0.05);
+        let before = frame(&mut ui, &mut battle, 0.05);
+        assert!(moving != before);
+        for texture in [worker, queen, egg, brood, heavy, pool] {
+            assert!(before.iter().any(|mesh| mesh.texture_id == texture));
+        }
+
+        ui.escape(Phase::Day);
+        assert!(ui.game_paused(Phase::Day));
+        for dt in [0.05, 2., 10.] {
+            assert!(
+                frame(&mut ui, &mut battle, dt) == before,
+                "paused creatures moved"
+            );
+        }
+        ui.escape(Phase::Day);
+        assert!(!ui.game_paused(Phase::Day));
+        assert!(frame(&mut ui, &mut battle, 0.) == before);
+        assert!(frame(&mut ui, &mut battle, 0.05) != before);
+        assert!((ui.hive_animation_time - 0.20).abs() < 0.0001);
     }
 
     #[test]

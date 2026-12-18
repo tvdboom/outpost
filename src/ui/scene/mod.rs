@@ -307,11 +307,7 @@ pub fn camera_input(
     }
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let lost = battle.phase == Phase::Lost;
-    if !battle.lan
-        && !lost
-        && control
-        && !ui.game_paused(battle.phase)
-        && keyboard.just_pressed(KeyCode::ArrowUp)
+    if !lost && control && !ui.game_paused(battle.phase) && keyboard.just_pressed(KeyCode::ArrowUp)
     {
         let shift = keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         battle.apply_cheat(shift);
@@ -670,11 +666,12 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 FortTarget::at(battle, world, ui.show_parked_jeep(battle))
             };
             let selected = target.filter(|target| match target {
-                FortTarget::Site(_)
-                | FortTarget::Antenna
-                | FortTarget::Repair(_)
-                | FortTarget::Searchlight(_) => true,
-                FortTarget::WallBuild(_) | FortTarget::Watchtower(_) | FortTarget::Trap(_) => touch,
+                FortTarget::Site(_) | FortTarget::Repair(_) => true,
+                FortTarget::Antenna
+                | FortTarget::WallBuild(_)
+                | FortTarget::Watchtower(_)
+                | FortTarget::Searchlight(_)
+                | FortTarget::Trap(_) => touch,
                 FortTarget::Mount(_) => false,
             });
             ui.selected = selected;
@@ -810,18 +807,11 @@ impl Painter<'_, '_, '_> {
     }
 
     fn enemy_health(&mut self, enemy: &Enemy, position: Vec2, scale: f32, hovered: bool) {
-        if !enemy.available()
-            || enemy.life <= 0.
-            || (enemy.life >= enemy.max_life && !hovered && !enemy.boss)
-        {
+        if !enemy.available() || enemy.life <= 0. || (enemy.life >= enemy.max_life && !hovered) {
             return;
         }
 
-        let width = if enemy.boss {
-            62_f32.max(34. * scale)
-        } else {
-            (enemy.size() * 0.49).clamp(35., 54.).max(24. * scale)
-        };
+        let width = (enemy.size() * 0.49).clamp(35., 54.).max(24. * scale);
         let height = 4. * scale;
         let fill = width * (enemy.life / enemy.max_life).clamp(0., 1.);
         let z = fog::FOG_Z + 1. + enemy_depth(position.y) + if hovered { 0.2 } else { 0. };
@@ -947,7 +937,7 @@ fn leap_pose(enemy: &Enemy, leap: EnemyLeap) -> (Vec2, Vec2) {
         1. + 0.08 * crouch + 0.04 * height,
         1. - 0.12 * crouch + 0.06 * height,
     );
-    (Vec2::Y * (height * enemy.size() * 0.17), scale)
+    (Vec2::Y * (height * enemy.size() * 0.42), scale)
 }
 
 fn draw_projectile_trail(
@@ -1358,7 +1348,7 @@ pub fn draw_world(
             enemy,
             &brood_details[enemy.kind.brood_index()],
             ui.map_scale,
-            ui.hovered_enemy == Some(enemy.id) || ui.selected_enemy == Some(enemy.id),
+            ui.hovered_enemy == Some(enemy.id),
         );
     }
 
@@ -1474,8 +1464,10 @@ pub fn draw_world(
                 0.96,
                 0.,
             ),
-            FxKind::Spit | FxKind::AcidLob => (&art.glow, None, 0.86, fx.facing.to_angle()),
-            FxKind::NeedleVolley
+            FxKind::Spit
+            | FxKind::AcidLob
+            | FxKind::ShellImpact
+            | FxKind::NeedleVolley
             | FxKind::NeedleSuppression
             | FxKind::EtchingSpit
             | FxKind::Corrosion
@@ -1486,7 +1478,6 @@ pub fn draw_world(
                 brood_abilities::draw(&mut p, &art, fx, t);
                 continue;
             }
-            FxKind::ShellImpact => (&art.glow, None, (1. - t) * 0.92, fx.facing.to_angle()),
         };
         if matches!(
             fx.kind,
@@ -1503,23 +1494,10 @@ pub fn draw_world(
                 Color::srgba(1., 0.55, 0.18, (1. - t) * 0.4),
             );
         }
-        let (pos, size) = if matches!(fx.kind, FxKind::Spit | FxKind::AcidLob) {
-            let lob = matches!(fx.kind, FxKind::AcidLob);
-            let rise = if lob {
-                t * (1. - t) * fx.size.min(170.)
-            } else {
-                0.
-            };
-            (
-                fx.pos - fx.facing * fx.size * (1. - t) + Vec2::Y * rise,
-                Vec2::splat(if lob { 30. - t * 5. } else { 22. - t * 7. }),
-            )
-        } else if matches!(fx.kind, FxKind::Dirt) {
-            (fx.pos, Vec2::splat(fx.size * (0.8 + t * 1.1)))
-        } else if matches!(fx.kind, FxKind::ShellImpact) {
-            (fx.pos, Vec2::new(15. + t * 22., fx.size * (0.8 + t * 0.4)))
+        let size = if matches!(fx.kind, FxKind::Dirt) {
+            Vec2::splat(fx.size * (0.8 + t * 1.1))
         } else {
-            (fx.pos, Vec2::splat(fx.size))
+            Vec2::splat(fx.size)
         };
         p.sprite(
             16,
@@ -1528,15 +1506,10 @@ pub fn draw_world(
                 image: image.clone(),
                 rect: frame,
                 custom_size: Some(size),
-                color: match fx.kind {
-                    FxKind::Spit => Color::srgba(0.62, 0.78, 0.29, opacity),
-                    FxKind::AcidLob => Color::srgba(0.78, 0.68, 0.29, opacity),
-                    FxKind::ShellImpact => Color::srgba(1., 0.76, 0.36, opacity),
-                    _ => Color::srgba(1., 1., 1., opacity),
-                },
+                color: Color::WHITE.with_alpha(opacity),
                 ..default()
             },
-            pos,
+            fx.pos,
             if matches!(fx.kind, FxKind::Dirt) {
                 2.2
             } else {
@@ -1889,6 +1862,78 @@ mod tests {
     }
 
     #[test]
+    fn enemy_health_bars_follow_hover_and_damage() {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy_kira_audio::AudioSource;
+
+        let mut battle = Battle::siege(Side::Outpost);
+        battle.start_night();
+        battle.tick(crate::hive::Hive::FIRST_HATCH);
+        battle.light = 1.;
+        let enemy = &mut battle.enemies[0];
+        enemy.pos = Vec2::Y * (FORT + 65.);
+        enemy.state = EnemyState::Advance;
+        let id = enemy.id;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .init_resource::<DrawCache>()
+            .init_resource::<fog::Fog>()
+            .init_resource::<Interface>()
+            .insert_resource(battle)
+            .add_systems(Update, draw_world);
+        let art = Art::load(app.world().resource::<AssetServer>(), false);
+        app.insert_resource(art);
+        app.world_mut().spawn(Window::default());
+
+        let check_bar = |app: &mut App, visible| {
+            app.update();
+            let cache = &app.world().resource::<DrawCache>().entities;
+            assert!(cache.contains_key(&(9, id)));
+            for group in [10, 11, 12] {
+                assert_eq!(cache.contains_key(&(group, id)), visible);
+            }
+        };
+        for (kind, boss) in [(Kind::WoodAnt, false), (Kind::CrownTarantula, true)] {
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                let enemy = &mut battle.enemies[0];
+                enemy.kind = kind;
+                enemy.boss = boss;
+                enemy.max_life = kind.stats(boss).health;
+                enemy.life = enemy.max_life;
+            }
+            app.world_mut().resource_mut::<Interface>().selected_enemy = None;
+            check_bar(&mut app, false);
+
+            app.world_mut().resource_mut::<Interface>().hovered_enemy = Some(id);
+            check_bar(&mut app, true);
+
+            let mut ui = app.world_mut().resource_mut::<Interface>();
+            ui.hovered_enemy = None;
+            ui.selected_enemy = Some(id);
+            check_bar(&mut app, false);
+
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                let enemy = &mut battle.enemies[0];
+                enemy.life -= 1.;
+            }
+            app.world_mut().resource_mut::<Interface>().selected_enemy = None;
+            check_bar(&mut app, true);
+
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                let enemy = &mut battle.enemies[0];
+                enemy.life = enemy.max_life;
+            }
+            check_bar(&mut app, false);
+        }
+    }
+
+    #[test]
     fn enemy_health_is_readable_above_fog_at_wide_zoom() {
         use bevy::ecs::world::CommandQueue;
 
@@ -2055,19 +2100,22 @@ mod tests {
     }
 
     #[test]
-    fn a_searchlight_stays_selected_when_the_mouse_moves_away() {
+    fn equipment_details_follow_hover_and_only_select_on_touch() {
         use crate::combat::WallEquipment;
         use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
 
         let mut app = camera_app();
-        let equipment = WallEquipment::Searchlight;
-        let tile = WallEquipment::tiles().next().unwrap();
+        let mut tiles = WallEquipment::tiles();
+        let light_tile = tiles.next().unwrap();
+        let tower_tile = tiles.next().unwrap();
         {
             let mut battle = app.world_mut().resource_mut::<Battle>();
-            battle.scrap = 100;
-            battle.research_points = 100;
+            battle.scrap = 200;
             battle.mark_researched(Research::SearchlightDesign);
-            assert!(battle.place_wall_equipment(equipment, tile));
+            battle.mark_researched(Research::GuardTowers);
+            battle.mark_researched(Research::BroadcastAntenna);
+            assert!(battle.place_wall_equipment(WallEquipment::Searchlight, light_tile));
+            assert!(battle.place_wall_equipment(WallEquipment::Watchtower, tower_tile));
         }
         app.update();
         let point_at = |app: &mut App, pos: Vec2, click: bool| {
@@ -2095,16 +2143,35 @@ mod tests {
             }
             app.update();
         };
-        let target = Some(FortTarget::Searchlight(tile));
-        point_at(&mut app, equipment.position(tile), false);
-        assert_eq!(app.world().resource::<Interface>().hovered, target);
-        point_at(&mut app, equipment.position(tile), true);
-        point_at(&mut app, Vec2::ZERO, false);
-        let ui = app.world().resource::<Interface>();
-        assert_ne!(ui.hovered, target);
-        assert_eq!(ui.selected, target);
-        point_at(&mut app, Vec2::ZERO, true);
-        assert_eq!(app.world().resource::<Interface>().selected, None);
+        for (target, position) in [
+            (FortTarget::Antenna, ANTENNA_POS),
+            (
+                FortTarget::Searchlight(light_tile),
+                WallEquipment::Searchlight.position(light_tile),
+            ),
+            (
+                FortTarget::Watchtower(tower_tile),
+                WallEquipment::Watchtower.position(tower_tile),
+            ),
+        ] {
+            point_at(&mut app, position, false);
+            assert_eq!(app.world().resource::<Interface>().hovered, Some(target));
+            point_at(&mut app, position, true);
+            assert!(app.world().resource::<Interface>().selected.is_none());
+            point_at(&mut app, Vec2::ZERO, false);
+            let ui = app.world().resource::<Interface>();
+            assert_ne!(ui.hovered, Some(target));
+            assert!(ui.selected.is_none());
+
+            app.world_mut()
+                .resource_scope(|world, mut battle: Mut<Battle>| {
+                    let mut ui = world.resource_mut::<Interface>();
+                    activate_map(&mut battle, &mut ui, position, true);
+                    assert_eq!(ui.selected, Some(target));
+                    ui.clear_map_inspection();
+                    assert!(ui.selected.is_none());
+                });
+        }
     }
 
     #[test]
@@ -2960,7 +3027,7 @@ mod tests {
             (11, 4)
         );
         assert_eq!(battle.night, 1);
-        assert_eq!(hive.army_size(), 0);
+        assert_eq!(hive.army_size(), 5);
         assert!(
             Evolution::ALL
                 .into_iter()
@@ -2982,7 +3049,11 @@ mod tests {
                 .all(|project| hive.researched(project))
         );
         for kind in Kind::HIVE {
-            assert_eq!(hive.army_kind(kind), 10, "{kind:?}");
+            assert_eq!(
+                hive.army_kind(kind),
+                10 + usize::from(kind == Kind::WoodAnt) * 5,
+                "{kind:?}"
+            );
             assert_eq!(hive.refundable_brood(kind), 0, "{kind:?}");
         }
         assert_eq!(hive.breeding_used(), 0);
@@ -3000,9 +3071,13 @@ mod tests {
             (20, 13)
         );
         for kind in Kind::HIVE {
-            assert_eq!(hive.army_kind(kind), 20, "{kind:?}");
+            assert_eq!(
+                hive.army_kind(kind),
+                20 + usize::from(kind == Kind::WoodAnt) * 5,
+                "{kind:?}"
+            );
         }
-        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 10);
+        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 10 + 5);
         hive.spawned = hive.wave.len();
         battle.time = battle.duration;
         battle.tick(1. / 60.);
@@ -3011,6 +3086,6 @@ mod tests {
 
         battle.start_night();
         let hive = battle.hive.as_ref().unwrap();
-        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 20);
+        assert_eq!(hive.wave.len(), Kind::HIVE.len() * 20 + 5);
     }
 }

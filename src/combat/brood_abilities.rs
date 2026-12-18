@@ -30,6 +30,8 @@ pub(crate) struct BroodAbilityState {
     launch: Option<PassengerLaunch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) web: Option<WebAttack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hatch: Option<(Vec2, f32)>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -42,9 +44,17 @@ struct PassengerLaunch {
 
 impl PassengerLaunch {
     const DURATION: f32 = 0.42;
+    const LATERAL_SPEED: f32 = 108.;
 }
 
 impl BroodAbilityState {
+    pub(super) const HATCH_TIME: f32 = 0.21;
+
+    pub(crate) fn hatch_progress(&self) -> Option<(Vec2, f32)> {
+        self.hatch
+            .map(|(origin, age)| (origin, age / Self::HATCH_TIME))
+    }
+
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -149,18 +159,20 @@ impl Enemy {
         (time * 6.4).sin().powi(3)
     }
 
-    pub(crate) fn passenger_launch_pose(&self) -> (f32, f32) {
-        self.ability_state
-            .launch
-            .as_ref()
-            .map_or((0., 0.), |launch| {
-                let t = (launch.time / PassengerLaunch::DURATION).clamp(0., 1.);
-                let glide = (1. - t) * (1. - t);
-                (
-                    launch.height * glide + 9. * (t * std::f32::consts::PI).sin(),
-                    launch.side * glide,
-                )
-            })
+    pub(crate) fn passenger_launch_pose(&self) -> Option<(f32, f32, f32)> {
+        let launch = self.ability_state.launch.as_ref()?;
+        let t = (launch.time / PassengerLaunch::DURATION).clamp(0., 1.);
+        // Recover the turn from the carrier heading to the launch vector.
+        // A crash throws the riders sideways at a steeper angle.
+        let turn = if launch.side == 0. {
+            0.
+        } else {
+            launch.side.signum()
+                * (PassengerLaunch::LATERAL_SPEED / launch.velocity.length())
+                    .min(1.)
+                    .asin()
+        };
+        Some((t, turn, launch.height))
     }
 
     pub(super) fn deploy_passenger(&mut self, dt: f32) -> bool {
@@ -406,11 +418,12 @@ impl Battle {
                 self.spawn_enemy(Kind::FireWasp, false, start, EnemyState::Advance);
                 let passenger = self.enemies.last_mut().unwrap();
                 passenger.ability_state.group = group;
-                let velocity = facing * if crashed { 56. } else { 82. } + across * side * 108.;
+                let velocity = facing * if crashed { 56. } else { 82. }
+                    + across * side * PassengerLaunch::LATERAL_SPEED;
                 passenger.facing = velocity.normalize_or(facing);
                 passenger.ability_state.launch = Some(PassengerLaunch {
                     velocity,
-                    side: side * 0.55,
+                    side,
                     height: height - passenger.size() * 0.30,
                     time: 0.,
                 });
@@ -585,7 +598,11 @@ mod tests {
             for passenger in &battle.enemies[1..] {
                 assert_eq!(passenger.kind, Kind::FireWasp);
                 assert_eq!(passenger.life < passenger.max_life, crash);
-                assert!(passenger.ability_state.launch.is_some());
+                let (progress, turn, lift) = passenger.passenger_launch_pose().unwrap();
+                let carrier_heading = passenger.facing.rotate(Vec2::from_angle(-turn));
+                assert!(carrier_heading.distance(Vec2::NEG_Y) < 0.001);
+                assert_eq!(progress, 0.);
+                assert!(lift > 0.);
             }
             assert!(
                 battle.enemies[1]

@@ -14,7 +14,7 @@ use crate::combat::{
     WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 38;
+const VERSION: u32 = 39;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -108,18 +108,23 @@ pub(crate) fn set_autosave(enabled: bool) -> io::Result<()> {
 }
 
 pub(crate) fn suggested_name(battle: &Battle) -> String {
-    format!("Outpost Day {}.{EXTENSION}", battle.night)
+    if battle.lan {
+        format!("Outpost Multiplayer Day {}.{EXTENSION}", battle.night)
+    } else {
+        format!("Outpost Day {}.{EXTENSION}", battle.night)
+    }
 }
 
 pub(crate) fn is_default_title(title: &str) -> bool {
     title.eq_ignore_ascii_case("Autosave")
         || title
             .strip_prefix("Outpost Day ")
+            .or_else(|| title.strip_prefix("Outpost Multiplayer Day "))
             .is_some_and(|day| day.parse::<u32>().is_ok())
 }
 
 pub(crate) fn encode_binary(title: &str, battle: &Battle) -> io::Result<Vec<u8>> {
-    if battle.phase != Phase::Day {
+    if battle.phase != Phase::Day && !(battle.lan && battle.phase == Phase::Night) {
         return Err(io::Error::other("Games can only be saved during the day"));
     }
     let mut bytes = FILE_MAGIC.to_vec();
@@ -149,6 +154,11 @@ pub(crate) fn load_bytes(bytes: &[u8]) -> io::Result<Battle> {
         decode(std::str::from_utf8(bytes).map_err(io::Error::other)?)?
     };
     let mut battle = snapshot.battle;
+    if battle.lan
+        && let Some(hive) = &mut battle.hive
+    {
+        hive.ready = [false; 2];
+    }
     battle.keep_saved_traps_clear();
     Ok(battle)
 }
@@ -242,7 +252,9 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
             }
         }
     }
-    snapshot.battle.restore_single_use_mines();
+    if !snapshot.battle.lan || snapshot.battle.phase == Phase::Day {
+        snapshot.battle.restore_single_use_mines();
+    }
     if snapshot.version < 20
         && let Some(hive) = &mut snapshot.battle.hive
     {
@@ -425,6 +437,42 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn multiplayer_saves_preserve_faction_and_combat_state() {
+        use crate::hive::Side;
+
+        for side in Side::ALL {
+            let mut battle = Battle::siege(side);
+            battle.lan = true;
+            battle.lan_guest = true;
+            battle.lan_offline = true;
+            battle.ammo = 4321;
+            battle.hive.as_mut().unwrap().resources[0] = 1234;
+            battle.hive.as_mut().unwrap().ready = [true; 2];
+            for phase in [Phase::Day, Phase::Night] {
+                if phase == Phase::Night {
+                    battle.start_night();
+                    battle.tick(0.25);
+                }
+                let bytes = encode_binary("LAN match", &battle).unwrap();
+                let restored = load_bytes(&bytes).unwrap();
+                assert!(restored.lan);
+                assert!(!restored.lan_guest && !restored.lan_offline);
+                assert_eq!(restored.local_side, side);
+                assert_eq!(
+                    (restored.night, restored.phase, restored.time),
+                    (battle.night, phase, battle.time)
+                );
+                assert_eq!(restored.ammo, battle.ammo);
+                assert_eq!(
+                    restored.hive.as_ref().unwrap().resources,
+                    battle.hive.as_ref().unwrap().resources
+                );
+                assert_eq!(restored.hive.as_ref().unwrap().ready, [false; 2]);
+            }
+        }
+    }
+
+    #[test]
     fn existing_traps_gain_uses_without_resetting_uses_already_spent() {
         let mut battle = Battle::new(true);
         battle.scrap = 1_000;
@@ -599,6 +647,8 @@ mod tests {
         let mut battle = Battle::siege(Side::Hive);
         battle.night = 7;
         battle.start_night();
+        let hive = battle.hive.as_mut().unwrap();
+        hive.spawned = hive.wave.len();
         battle.time = battle.duration;
         let legacy = encode("Night 7", &battle).unwrap().replacen(
             "soldier_kills:",
@@ -1045,6 +1095,7 @@ mod tests {
         };
 
         let mut battle = Battle::siege(Side::Hive);
+        battle.hive = Some(Default::default());
         let hive = battle.hive.as_mut().unwrap();
         let hatch = Hatch {
             kind: Kind::DustMite,
@@ -1150,7 +1201,7 @@ mod tests {
                     partial[2]
                 ]
             );
-            assert_eq!(hive.army_size(), 0);
+            assert_eq!(hive.army_size(), 5);
             assert_eq!(hive.breeding_used(), 0);
         }
     }
@@ -1163,6 +1214,7 @@ mod tests {
         };
 
         let mut battle = Battle::siege(Side::Hive);
+        battle.hive = Some(Default::default());
         let hive = battle.hive.as_mut().unwrap();
         hive.apply_cheat(false);
         let kind = Kind::Flintwing;
