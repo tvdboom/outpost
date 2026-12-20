@@ -302,7 +302,11 @@ pub fn camera_input(
         && keyboard.just_pressed(KeyCode::Space)
     {
         ui.paused = !ui.paused;
-    } else if keyboard.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+    } else if keyboard.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
+        && !egui_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.text_edit_focused())
+    {
         ui.begin_night(&mut battle);
     }
     let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -1983,6 +1987,79 @@ mod tests {
         app.world_mut().spawn(Window::default());
         app.world_mut().spawn((Camera2d, FieldCamera));
         app
+    }
+
+    #[test]
+    fn enter_confirms_numeric_edit_before_starting_the_night() {
+        use bevy_egui::{EguiContext, PrimaryEguiContext};
+
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter] {
+            let mut app = camera_app();
+            let context = app.world_mut().spawn(PrimaryEguiContext).id();
+            let ctx = app
+                .world_mut()
+                .get_mut::<EguiContext>(context)
+                .unwrap()
+                .get_mut()
+                .clone();
+            let frame = |value: &mut u32, events| {
+                let mut rect = egui::Rect::NOTHING;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..default()
+                    },
+                    |view| {
+                        rect = view
+                            .add(egui::DragValue::new(value).update_while_editing(false))
+                            .rect;
+                    },
+                );
+                output.textures_delta.clear();
+                rect
+            };
+            let mut value = 2;
+            let point = frame(&mut value, vec![]).center();
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(
+                &mut value,
+                vec![egui::Event::PointerMoved(point), pointer(true)],
+            );
+            frame(&mut value, vec![pointer(false)]);
+            frame(&mut value, vec![egui::Event::Text("7".to_owned())]);
+            assert!(ctx.text_edit_focused());
+            assert_eq!(value, 2);
+
+            // Camera input runs before the egui pass that commits the edit.
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            app.update();
+            assert_eq!(app.world().resource::<Battle>().phase, Phase::Day);
+            frame(
+                &mut value,
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(value, 7);
+            assert!(!ctx.text_edit_focused());
+
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            app.update();
+            assert_eq!(app.world().resource::<Battle>().phase, Phase::Night);
+        }
     }
 
     #[test]

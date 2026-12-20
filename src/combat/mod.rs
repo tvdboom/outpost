@@ -2897,8 +2897,12 @@ impl Battle {
             self.dawn_corpse_age = Some(0.);
             self.begin_day_patrol();
             self.shots.clear();
-            self.effects
-                .retain(|fx| !matches!(fx.kind, FxKind::SporeCloud | FxKind::CulturePulse(_)));
+            self.effects.retain(|fx| {
+                !matches!(
+                    fx.kind,
+                    FxKind::DisturbedGround | FxKind::SporeCloud | FxKind::CulturePulse(_)
+                )
+            });
             self.extinguish_searchlights();
             self.night = next_day;
             self.queued_night_skips = 0;
@@ -3009,6 +3013,7 @@ impl Battle {
             };
             let bonus = hive.planned_hatch_bonus(hatch, planned);
             let echo = std::mem::take(&mut hive.cultures.echo);
+            let count = hive.hatch_size(hatch.kind);
             hive.spawned += 1;
             if let Some(next) = hive.assault_schedule.get(hive.spawned) {
                 hive.next_hatch = next.time;
@@ -3020,6 +3025,10 @@ impl Battle {
             let side = hatch.approach.bearing();
             for copy in 0..=u8::from(echo) {
                 let angle = planned.angle + (self.rand() - 0.5) * 0.08 + f32::from(copy) * 0.07;
+                if count > 1 {
+                    self.spawn_hatch_pack(kind, count, side, angle, planned.depth);
+                    continue;
+                }
                 let bearing = side.rotate(Vec2::from_angle(angle));
                 if self.try_spawn_in_clearing(kind, boss, side, angle, planned.depth) {
                     continue;
@@ -3326,7 +3335,69 @@ impl Battle {
         angle: f32,
         rank_depth: f32,
     ) -> bool {
+        if let Some(pos) =
+            self.clearing_hatch_site(kind, boss, side, angle, rank_depth, &[Vec2::ZERO])
+        {
+            self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn spawn_hatch_pack(
+        &mut self,
+        kind: Kind,
+        count: usize,
+        side: Vec2,
+        angle: f32,
+        rank_depth: f32,
+    ) {
+        let size = kind.size(false);
+        let rotation = self.spawn_angle();
+        let mut offsets = vec![Vec2::ZERO];
+        for member in 0..count - 1 {
+            let direction = rotation
+                + (member as f32 + (self.rand() - 0.5) * 0.2) * std::f32::consts::TAU
+                    / (count - 1) as f32;
+            offsets.push(Vec2::from_angle(direction) * size * (1.45 + self.rand() * 0.3));
+        }
+        // Find room for the entire hatch before placing any of its members.
+        let center = self
+            .clearing_hatch_site(kind, false, side, angle, rank_depth, &offsets)
+            .or_else(|| {
+                let bearing = side.rotate(Vec2::from_angle(angle));
+                let radius = self.hatch_radius(kind) - rank_depth - size * 2.;
+                self.outer_hatch_sites(bearing, radius, size)
+                    .find(|&center| {
+                        offsets.iter().all(|&offset| {
+                            let pos = center + offset;
+                            WallTile::at_position(pos).outward() == side
+                                && self.hatch_is_clear(pos, size)
+                        })
+                    })
+            });
+        if let Some(center) = center {
+            for offset in offsets {
+                self.spawn_enemy(kind, false, center + offset, EnemyState::Emerging(0.));
+            }
+        }
+    }
+
+    fn clearing_hatch_site(
+        &mut self,
+        kind: Kind,
+        boss: bool,
+        side: Vec2,
+        angle: f32,
+        rank_depth: f32,
+        offsets: &[Vec2],
+    ) -> Option<Vec2> {
         let size = kind.size(boss);
+        let pack_radius = offsets
+            .iter()
+            .map(|offset| offset.length())
+            .fold(0., f32::max);
         let inner = *self.inner_hatch_edges().start() + size * 0.21;
         let mut best = None;
         let mut best_gap = f32::NEG_INFINITY;
@@ -3341,12 +3412,17 @@ impl Battle {
                 continue;
             }
             let pos = side * depth + side.perp() * across;
-            if !self.clearing_hatch_is_clear(pos, size)
-                || (!kind.flies()
-                    && !self
-                        .navigation
-                        .can_approach_fort(pos, size * 0.21, self.hidden_scenery))
-            {
+            if !offsets.iter().all(|&offset| {
+                let member = pos + offset;
+                WallTile::at_position(member).outward() == side
+                    && self.clearing_hatch_is_clear(member, size)
+                    && (kind.flies()
+                        || self.navigation.can_approach_fort(
+                            member,
+                            size * 0.21,
+                            self.hidden_scenery,
+                        ))
+            }) {
                 continue;
             }
 
@@ -3370,16 +3446,11 @@ impl Battle {
                 best = Some(pos);
                 best_gap = gap;
             }
-            if gap >= 86. {
+            if gap >= 86. + pack_radius {
                 break;
             }
         }
-        if let Some(pos) = best {
-            self.spawn_enemy(kind, boss, pos, EnemyState::Emerging(0.));
-            true
-        } else {
-            false
-        }
+        best
     }
 
     fn clearing_hatch_is_clear(&self, pos: Vec2, size: f32) -> bool {
@@ -5009,7 +5080,7 @@ impl Battle {
     }
 
     fn effect(&mut self, kind: FxKind, pos: Vec2, facing: Vec2, life: f32, size: f32) {
-        // Keep terrain marks across day/night and in snapshots while bounding
+        // Keep terrain marks until dawn and in snapshots while bounding
         // the work and snapshot size in long battles.
         if matches!(kind, FxKind::DisturbedGround) {
             let mut marks = self.effects.iter().enumerate().filter_map(|(index, fx)| {

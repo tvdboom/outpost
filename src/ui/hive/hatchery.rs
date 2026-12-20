@@ -339,20 +339,27 @@ fn brood_statistics(
 }
 
 fn brood_costs(view: &mut egui::Ui, hive: &Hive, kind: Kind, font_size: f32) {
-    section_title(view, "Costs");
+    let pack = kind.purchase_hatch_count();
+    let title = if pack > 1 {
+        format!("Costs · {pack} per hatch")
+    } else {
+        "Costs".to_owned()
+    };
+    section_title(view, &title);
     let [biomass, resin] = hive.hatch_price(kind);
+    let unit = if pack > 1 { "hatch" } else { "creature" };
     view.horizontal_wrapped(|view| {
         for (glyph, amount, hint) in [
-            (Glyph::Biomass, biomass, "Biomass per creature"),
-            (Glyph::Resin, resin, "Resin per creature"),
+            (Glyph::Biomass, biomass, format!("Biomass per {unit}")),
+            (Glyph::Resin, resin, format!("Resin per {unit}")),
             (
                 Glyph::BreedingCapacity,
                 kind.brood().breeding,
-                "Breeding capacity per creature",
+                format!("Breeding capacity per {unit}"),
             ),
         ] {
             if amount > 0 {
-                brood_stat(view, glyph, &amount.to_string(), hint, font_size);
+                brood_stat(view, glyph, &amount.to_string(), &hint, font_size);
             }
         }
     });
@@ -368,18 +375,36 @@ fn quantity_controls(
 ) -> Option<Order> {
     let count = u32::try_from(count).unwrap_or(u32::MAX);
     let refundable = hive.refundable_brood(kind);
+    let pack = kind.purchase_hatch_count();
     let decrease_hint = if refundable > 0 {
-        "Refund one"
+        if pack > 1 {
+            "Refund one hatch"
+        } else {
+            "Refund one"
+        }
     } else {
         "Refunds are available for creatures bought today"
     };
-    let value_hint = format!("{} in army", kind.brood().name);
+    let value_hint = if pack > 1 {
+        format!(
+            "{} hatches of {pack} · {} creatures in army",
+            count,
+            count as usize * pack
+        )
+    } else {
+        format!("{} in army", kind.brood().name)
+    };
+    let increase_hint = if pack > 1 {
+        format!("Hatch {pack} together")
+    } else {
+        "Hatch one".to_owned()
+    };
     let next = quantity_control(
         view,
         size,
         count,
         count.saturating_sub(refundable)..=count.saturating_add(affordable),
-        [&value_hint, "Hatch one", decrease_hint],
+        [&value_hint, &increase_hint, decrease_hint],
     )?;
     if next > count {
         Some(Order::AddBrood(hive.hatch_for_purchase(kind), next - count))

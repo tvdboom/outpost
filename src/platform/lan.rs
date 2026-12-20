@@ -17,7 +17,7 @@ use crate::{
 };
 
 const PORT: u16 = 27471;
-const VERSION: u16 = 39;
+const VERSION: u16 = 40;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(33);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);

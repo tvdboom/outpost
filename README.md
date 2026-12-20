@@ -210,8 +210,9 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 - **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Essence Foraging**,
   then **Fermentation Chamber** to unlock six night cultures south of the queen.
   The chamber starts with **Corpse bloom** and **Molt**
-  prepared. Unlock another culture of your choice for 6 Essence, then replace either
-  slot for free. Both choices carry over until you change them. All brood are infected
+  prepared. Unlock another culture of your choice for 6 Essence. Select up to two cultures
+  for the night. Selecting a third clears your oldest selection, and selecting a prepared
+  culture again clears it. Your choices carry over until you change them. All brood are infected
   automatically. Each ability can be used once per night and costs Resin and Essence
   only when activated. Keep enough supplies after buying brood and research.
 - **Hatchery.** Browse all brood and filter by Swarm, Air, or Armor. Use + to buy one
@@ -275,19 +276,19 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   speed up the swarm for five seconds. Redirect toward an opening or rally when several
   hatches are already on the field.
 - **Trigger a culture.** Open the battle panel with **B** or the ant button on touch
-  screens. The two culture buttons preview their effects and costs. Using them leaves
+  screens. Your selected cultures preview their effects and costs. Using them leaves
   your night orders available. Each fallen creature leaves spores for 12 seconds.
   Consuming remains spends them for both abilities. Newly fallen brood can still feed
   your other culture.
 
 | Night culture | Resin | Essence | Effect |
 |---|---:|---:|---|
-| Corpse bloom | 4 | 2 | Trigger every remaining spore at once. Blue spores cut damage taken by brood within 12 m by 28% for 5 seconds. At 3 seconds, amber spores hatch a grit gnawer, or two from Armor. From 7 seconds, spores within 10 m of a wall or fence turn green and strike it for 45 base damage instead. |
-| Molt | 2 | 1 | Active brood recover 25% of maximum health and shed burns and slows. |
-| Acid burst | 3 | 2 | Each casualty within 10 m of a wall or fence deals 45 base damage to it, even when fresh. More distant spores remain available. |
-| Rebirth | 5 | 3 | The fallen creature with the highest breeding cost returns at half health where it died. |
-| Blood pact | 3 | 1 | Active brood trade 15% of current health for 50% more damage per strike for 5 seconds. |
-| Echo hatch | 6 | 3 | Duplicate the next scheduled creature for this night. Redirect moves both to the same approach. |
+| Corpse bloom | 8 | 4 | Trigger every remaining spore at once. Blue spores cut damage taken by brood within 12 m by 28% for 5 seconds. At 3 seconds, amber spores hatch a grit gnawer, or two from Armor. From 7 seconds, spores within 10 m of a wall or fence turn green and strike it for 45 base damage instead. |
+| Molt | 4 | 2 | Active brood recover 25% of maximum health and shed burns and slows. |
+| Acid burst | 6 | 4 | Each casualty within 10 m of a wall or fence deals 45 base damage to it, even when fresh. More distant spores remain available. |
+| Rebirth | 10 | 6 | The fallen creature with the highest breeding cost returns at half health where it died. |
+| Blood pact | 6 | 2 | Active brood trade 15% of current health for 50% more damage per strike for 5 seconds. |
+| Echo hatch | 12 | 6 | Duplicate the next scheduled creature for this night. Redirect moves both to the same approach. |
 
 Try sending a swarm into the fence during Opening. Wait for the first losses to turn
 green, then trigger Bloom as the Main attack arrives. The oldest remains break down

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeTuple};
 
 use super::{Evolution, Hive};
 
@@ -48,7 +48,7 @@ impl Culture {
             }
             Self::Pact => "Active brood give up 15% of current health to hit 50% harder for 5s.",
             Self::Echo => {
-                "Double the next hatch. The extra creature follows its wave orders and only fights tonight."
+                "Double the next hatch. The extra brood follow the same wave orders and only fight tonight."
             }
         }
     }
@@ -56,12 +56,12 @@ impl Culture {
     /// Resin and Essence, paid on activation.
     pub(crate) const fn cost(self) -> [u32; 2] {
         match self {
-            Self::Bloom => [4, 2],
-            Self::Molt => [2, 1],
-            Self::Acid => [3, 2],
-            Self::Rebirth => [5, 3],
-            Self::Pact => [3, 1],
-            Self::Echo => [6, 3],
+            Self::Bloom => [8, 4],
+            Self::Molt => [4, 2],
+            Self::Acid => [6, 4],
+            Self::Rebirth => [10, 6],
+            Self::Pact => [6, 2],
+            Self::Echo => [12, 6],
         }
     }
 
@@ -73,16 +73,20 @@ impl Culture {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Cultures {
     known: Vec<Culture>,
-    pub(crate) prepared: [Culture; 2],
+    #[serde(
+        serialize_with = "serialize_prepared",
+        deserialize_with = "deserialize_prepared"
+    )]
+    pub(crate) prepared: Vec<Culture>,
     spent: Vec<Culture>,
     pub(crate) echo: bool,
 }
 
 impl Default for Cultures {
     fn default() -> Self {
-        let prepared = [Culture::Bloom, Culture::Molt];
+        let prepared = vec![Culture::Bloom, Culture::Molt];
         Self {
-            known: prepared.to_vec(),
+            known: prepared.clone(),
             prepared,
             spent: Vec::new(),
             echo: false,
@@ -91,6 +95,8 @@ impl Default for Cultures {
 }
 
 impl Cultures {
+    pub(crate) const MAX_PREPARED: usize = 2;
+
     pub(crate) fn knows(&self, culture: Culture) -> bool {
         self.known.contains(&culture)
     }
@@ -109,6 +115,45 @@ impl Cultures {
     }
 }
 
+// Old saves wrote a fixed two-culture tuple. Keep that format while allowing fewer choices.
+fn serialize_prepared<S: Serializer>(
+    prepared: &[Culture],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut tuple = serializer.serialize_tuple(prepared.len())?;
+    for culture in prepared {
+        tuple.serialize_element(culture)?;
+    }
+    tuple.end()
+}
+
+fn deserialize_prepared<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Culture>, D::Error> {
+    struct Prepared;
+
+    impl<'de> de::Visitor<'de> for Prepared {
+        type Value = Vec<Culture>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("up to two distinct prepared cultures")
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut prepared = Vec::new();
+            while let Some(culture) = entries.next_element()? {
+                if prepared.len() == Cultures::MAX_PREPARED || prepared.contains(&culture) {
+                    return Err(de::Error::custom("Invalid prepared cultures"));
+                }
+                prepared.push(culture);
+            }
+            Ok(prepared)
+        }
+    }
+
+    deserializer.deserialize_tuple(Cultures::MAX_PREPARED, Prepared)
+}
+
 impl Hive {
     pub(super) fn unlock_culture(&mut self, culture: Culture) -> bool {
         if !self.researched(Evolution::FermentationChamber)
@@ -122,17 +167,24 @@ impl Hive {
         true
     }
 
-    pub(super) fn prepare_culture(&mut self, slot: usize, culture: Culture) -> bool {
-        if !self.researched(Evolution::FermentationChamber)
-            || !self.cultures.knows(culture)
-            || self.cultures.prepared.contains(&culture)
-        {
+    pub(super) fn set_culture_selection(&mut self, culture: Culture, selected: bool) -> bool {
+        if !self.researched(Evolution::FermentationChamber) || !self.cultures.knows(culture) {
             return false;
         }
-        let Some(current) = self.cultures.prepared.get_mut(slot) else {
-            return false;
-        };
-        *current = culture;
+        let prepared = &mut self.cultures.prepared;
+        let index = prepared.iter().position(|&entry| entry == culture);
+        match (selected, index) {
+            (false, Some(index)) => {
+                prepared.remove(index);
+            }
+            (true, None) => {
+                if prepared.len() == Cultures::MAX_PREPARED {
+                    prepared.remove(0);
+                }
+                prepared.push(culture);
+            }
+            _ => return false,
+        }
         true
     }
 
@@ -155,5 +207,24 @@ impl Hive {
         self.resources[2] -= essence;
         self.cultures.spent.push(culture);
         true
+    }
+}
+
+#[test]
+fn culture_selections_round_trip_in_old_and_current_save_formats() {
+    let mut cultures: Cultures =
+        ron::from_str("(known:[Bloom,Molt],prepared:(Molt,Bloom),spent:[],echo:false)").unwrap();
+    assert_eq!(cultures.prepared, [Culture::Molt, Culture::Bloom]);
+
+    while !cultures.prepared.is_empty() {
+        cultures.prepared.pop();
+        let ron = ron::to_string(&cultures).unwrap();
+        let restored: Cultures = ron::from_str(&ron).unwrap();
+        assert_eq!(restored.prepared, cultures.prepared);
+
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&cultures, &mut bytes).unwrap();
+        let restored: Cultures = ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert_eq!(restored.prepared, cultures.prepared);
     }
 }

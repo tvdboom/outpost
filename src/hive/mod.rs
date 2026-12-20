@@ -472,11 +472,20 @@ impl Kind {
         stats
     }
 
+    // Automated waves and the original pack-based save format use these sizes.
     pub(crate) const fn hatch_count(self) -> usize {
         match self {
             Self::DustMite => 12,
             Self::NeedleThrips => 8,
             Self::MossWeevil => 3,
+            _ => 1,
+        }
+    }
+
+    pub(crate) const fn purchase_hatch_count(self) -> usize {
+        match self {
+            Self::DustMite => 5,
+            Self::NeedleThrips => 6,
             _ => 1,
         }
     }
@@ -588,7 +597,10 @@ pub(crate) enum Order {
     },
     RestorePreviousAssault,
     UnlockCulture(Culture),
-    PrepareCulture(usize, Culture),
+    SetCultureSelection {
+        culture: Culture,
+        selected: bool,
+    },
     ActivateCulture(Culture),
 }
 
@@ -689,6 +701,9 @@ pub(crate) struct Hive {
     pub(crate) assault_schedule: Vec<AssaultHatch>,
     #[serde(default)]
     individual_hatches: bool,
+    // Keep the remaining hatches of older, already-started nights intact.
+    #[serde(default)]
+    player_pack_hatches: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) solo_wave_tier: Option<u32>,
     pub spawned: usize,
@@ -860,6 +875,7 @@ impl Default for Hive {
             wave: Vec::new(),
             assault_schedule: Vec::new(),
             individual_hatches: false,
+            player_pack_hatches: false,
             solo_wave_tier: None,
             spawned: 0,
             next_hatch: 0.,
@@ -1087,7 +1103,9 @@ impl Hive {
     }
 
     pub(crate) fn hatch_size(&self, kind: Kind) -> usize {
-        if self.individual_hatches {
+        if self.player_pack_hatches {
+            kind.purchase_hatch_count()
+        } else if self.individual_hatches {
             1
         } else {
             kind.hatch_count()
@@ -1208,7 +1226,9 @@ impl Hive {
             }
             Order::Discover(category) if !night => self.discover(category),
             Order::UnlockCulture(culture) if !night => self.unlock_culture(culture),
-            Order::PrepareCulture(slot, culture) if !night => self.prepare_culture(slot, culture),
+            Order::SetCultureSelection { culture, selected } if !night => {
+                self.set_culture_selection(culture, selected)
+            }
             _ => false,
         };
         if changed && !night {
@@ -1228,11 +1248,12 @@ impl Hive {
         self.assault_schedule = schedule;
     }
 
-    fn start_wave(&mut self, wave: Vec<Hatch>, charges: u8, individual_hatches: bool) {
+    fn start_wave(&mut self, wave: Vec<Hatch>, charges: u8, player_wave: bool) {
         self.cultures.reset_night();
         self.wave = wave;
         self.assault_schedule.clear();
-        self.individual_hatches = individual_hatches;
+        self.individual_hatches = player_wave;
+        self.player_pack_hatches = player_wave;
         self.solo_wave_tier = None;
         self.ready = [false; 2];
         self.charges = charges;

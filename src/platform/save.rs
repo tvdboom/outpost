@@ -10,11 +10,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::combat::{
-    Battle, CAMP_MOUNT_COUNT, Gun, MOUNT_COUNT, Material, NIGHT_DURATION, Phase, TrapKind,
+    Battle, CAMP_MOUNT_COUNT, FxKind, Gun, MOUNT_COUNT, Material, NIGHT_DURATION, Phase, TrapKind,
     WALL_MOUNT_COUNT,
 };
 
-const VERSION: u32 = 39;
+const VERSION: u32 = 40;
 const FILE_MAGIC: &[u8] = b"OUTPOST\0";
 const LEGACY_FIELD_MOUNT_COUNT: usize = CAMP_MOUNT_COUNT + 4;
 pub(crate) const EXTENSION: &str = "outpost";
@@ -320,6 +320,12 @@ fn restore(mut snapshot: Snapshot<Battle>) -> io::Result<Snapshot<Battle>> {
         snapshot.battle.time = snapshot.battle.time.clamp(0., NIGHT_DURATION);
         snapshot.battle.sync_guard_roster();
         snapshot.battle.restore_hatch_sites();
+    } else if snapshot.battle.phase == Phase::Day {
+        // Older daytime saves can still contain openings from previous nights.
+        snapshot
+            .battle
+            .effects
+            .retain(|fx| !matches!(fx.kind, FxKind::DisturbedGround));
     }
     Ok(snapshot)
 }
@@ -591,6 +597,46 @@ mod tests {
         .battle;
         assert!(matches!(restored.enemies[0].state, EnemyState::Advance));
         assert_eq!(restored.effects[0].size, 174.);
+    }
+
+    #[test]
+    fn saved_daytime_emergence_holes_are_discarded() {
+        use crate::combat::Fx;
+
+        for phase in [Phase::Day, Phase::Night] {
+            let mut battle = Battle::new(true);
+            if phase == Phase::Night {
+                battle.start_night();
+            }
+            for (id, kind, age) in [(100, FxKind::DisturbedGround, 2.), (101, FxKind::Dirt, 0.)] {
+                battle.effects.push(Fx {
+                    id,
+                    kind,
+                    pos: Vec2::Y * (FORT + 100.),
+                    facing: Vec2::NEG_Y,
+                    age,
+                    life: 1.4,
+                    size: 50.,
+                });
+            }
+
+            let saved = encode("Emergence holes", &battle).unwrap();
+            let restored = load_bytes(saved.as_bytes()).unwrap();
+            assert_eq!(restored.phase, phase);
+            assert_eq!(
+                restored
+                    .effects
+                    .iter()
+                    .any(|fx| matches!(fx.kind, FxKind::DisturbedGround)),
+                phase == Phase::Night
+            );
+            assert!(
+                restored
+                    .effects
+                    .iter()
+                    .any(|fx| matches!(fx.kind, FxKind::Dirt))
+            );
+        }
     }
 
     #[test]

@@ -2650,6 +2650,47 @@ fn near_and_far_hatches_walk_toward_the_wall_after_emerging() {
 }
 
 #[test]
+fn emergence_holes_disappear_at_dawn() {
+    let mut battle = Battle::new(true);
+    battle.start_night();
+    battle.spawn_near(Kind::WoodAnt, Vec2::Y);
+    battle.move_enemies(EMERGE_TIME);
+    assert!(
+        battle
+            .effects
+            .iter()
+            .any(|fx| matches!(fx.kind, FxKind::DisturbedGround))
+    );
+
+    battle.enemies.clear();
+    battle.time = battle.duration;
+    battle.effect(FxKind::Dirt, Vec2::Y * FORT, Vec2::Y, 1., 50.);
+    battle.tick(0.01);
+    assert_eq!(battle.phase, Phase::Day);
+    assert!(
+        battle
+            .effects
+            .iter()
+            .all(|fx| !matches!(fx.kind, FxKind::DisturbedGround))
+    );
+    assert!(
+        battle
+            .effects
+            .iter()
+            .any(|fx| matches!(fx.kind, FxKind::Dirt))
+    );
+
+    battle.start_night();
+    assert_eq!(battle.phase, Phase::Night);
+    assert!(
+        battle
+            .effects
+            .iter()
+            .all(|fx| !matches!(fx.kind, FxKind::DisturbedGround))
+    );
+}
+
+#[test]
 fn mortar_has_an_arc() {
     let mut shot = Shot {
         id: 1,
@@ -6465,10 +6506,14 @@ fn an_empty_player_hive_cannot_ready_up_or_start_a_night() {
 }
 
 #[test]
-fn player_swarm_purchases_hatch_individual_creatures() {
+fn player_swarm_purchases_hatch_compact_independent_packs() {
     use crate::hive::{Approach, Hatch, Order, Side};
 
-    for kind in [Kind::DustMite, Kind::NeedleThrips, Kind::MossWeevil] {
+    for (kind, count) in [
+        (Kind::DustMite, 5),
+        (Kind::NeedleThrips, 6),
+        (Kind::MossWeevil, 1),
+    ] {
         let mut battle = Battle::siege(Side::Hive);
         battle.hive = Some(Default::default());
         let hive = battle.hive.as_mut().unwrap();
@@ -6499,14 +6544,37 @@ fn player_swarm_purchases_hatch_individual_creatures() {
         );
         assert_eq!(hive.breeding_used(), kind.brood().breeding);
 
+        let encoded = crate::platform::save::encode_binary("Pack hatch", &battle).unwrap();
+        let mut battle = crate::platform::save::load_bytes(&encoded).unwrap();
         battle.start_night();
+        let mut snapshot = Vec::new();
+        ciborium::into_writer(&battle, &mut snapshot).unwrap();
+        battle = ciborium::from_reader(snapshot.as_slice()).unwrap();
         let hive = battle.hive.as_ref().unwrap();
         assert_eq!(hive.wave, [hatch]);
+        assert_eq!(hive.hatch_size(kind), count);
+        let phase = hive.assault_schedule[0].phase;
         battle.time = hive.next_hatch;
         battle.spawn_hive_wave();
-        assert_eq!(battle.enemies.len(), 1);
-        assert_eq!(battle.enemies[0].kind, kind);
-        assert_eq!(battle.enemies[0].approach, Vec2::NEG_X);
+        assert_eq!(battle.enemies.len(), count);
+        for (index, enemy) in battle.enemies.iter().enumerate() {
+            assert_eq!(enemy.kind, kind);
+            assert_eq!(enemy.approach, Vec2::NEG_X);
+            assert_eq!(enemy.ability_state.group, Some((phase, hatch.approach)));
+            assert!(matches!(enemy.state, EnemyState::Emerging(0.)));
+            for other in &battle.enemies[..index] {
+                let gap = enemy.pos.distance(other.pos);
+                assert!(gap >= enemy.size() && gap <= enemy.size() * 4.);
+                assert_ne!(enemy.id, other.id);
+            }
+        }
+        if count > 1 {
+            assert!(battle.enemies[1..].iter().any(
+                |enemy| enemy.movement_speed(false) != battle.enemies[0].movement_speed(false)
+            ));
+        }
+        battle.spawn_hive_wave();
+        assert_eq!(battle.enemies.len(), count);
     }
 }
 
@@ -6615,26 +6683,46 @@ fn player_hatches_cover_the_sandy_clearing_and_survive_loading() {
         battle.start_night();
         battle.time = battle.duration;
         battle.spawn_hive_wave();
-        let wave = &battle.hive.as_ref().unwrap().wave;
-        assert_eq!(battle.enemies.len(), wave.len());
+        let hive = battle.hive.as_ref().unwrap();
+        let wave = &hive.wave;
+        assert_eq!(
+            battle.enemies.len(),
+            wave.iter()
+                .map(|hatch| hive.hatch_size(hatch.kind))
+                .sum::<usize>()
+        );
 
         let mut corners = [[false; 2]; 2];
         let mut near = 0;
         let mut far = 0;
-        let mut separated = 0;
-        for (enemy, hatch) in battle.enemies.iter().zip(wave) {
-            let opening = enemy.emergence_pos();
-            assert_eq!(enemy.approach, hatch.approach.bearing());
-            assert!(battle.clearing_hatch_is_clear(enemy.pos, enemy.size()));
+        let mut centers = Vec::new();
+        let mut remaining = battle.enemies.as_slice();
+        for hatch in wave {
+            let (members, rest) = remaining.split_at(hive.hatch_size(hatch.kind));
+            remaining = rest;
+            for enemy in members {
+                assert_eq!(enemy.kind, hatch.kind);
+                assert_eq!(enemy.approach, hatch.approach.bearing());
+                assert!(battle.clearing_hatch_is_clear(enemy.pos, enemy.size()));
+            }
+            let opening = members[0].emergence_pos();
+            centers.push(opening);
             if opening.abs().min_element() > 530. {
                 corners[usize::from(opening.x > 0.)][usize::from(opening.y > 0.)] = true;
             }
             near += usize::from(opening.abs().max_element() < 660.);
             far += usize::from(scenery::clearing_distance(opening) > BASE_SIGHT_RADIUS + 50.);
-            separated += usize::from(battle.enemies.iter().all(|other| {
-                enemy.id == other.id || opening.distance(other.emergence_pos()) >= 55.
-            }));
         }
+        let separated = centers
+            .iter()
+            .enumerate()
+            .filter(|(index, opening)| {
+                centers
+                    .iter()
+                    .enumerate()
+                    .all(|(other, center)| *index == other || opening.distance(*center) >= 55.)
+            })
+            .count();
         assert_eq!(corners, [[true; 2]; 2]);
         assert!(near > 10 && far > 10, "moat={moat}, near={near}, far={far}");
         assert!(separated > wave.len() * 3 / 4);

@@ -149,7 +149,7 @@ impl Hive {
         } else {
             Culture::Pact
         };
-        self.cultures.prepared = [corpse, support];
+        self.cultures.prepared = vec![corpse, support];
 
         // Budget the two casts, including their regular activation costs.
         let [resin, essence] = corpse.cost();

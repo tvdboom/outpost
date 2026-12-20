@@ -234,7 +234,8 @@ impl Battle {
         let candidate = hive
             .cultures
             .prepared
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&culture| {
                 culture != Culture::Echo
                     && !hive.cultures.spent(culture)
@@ -540,7 +541,7 @@ mod tests {
         battle.start_night_with_rng(&mut fastrand::Rng::with_seed(1));
         let hive = battle.hive.as_mut().unwrap();
         hive.apply_cheat(true);
-        hive.cultures.prepared = [culture, if culture == Molt { Pact } else { Molt }];
+        hive.cultures.prepared = vec![culture, if culture == Molt { Pact } else { Molt }];
         hive.next_hatch = 1000.;
         battle.time = 1.;
         battle
@@ -561,7 +562,9 @@ mod tests {
                     }
                     assert_eq!(hive.cultures.knows(Acid), night >= 6);
                     assert_eq!(hive.cultures.knows(Rebirth), night >= 8);
-                    let [first, second] = hive.cultures.prepared;
+                    let &[first, second] = hive.cultures.prepared.as_slice() else {
+                        panic!("Automated Hive must prepare two cultures");
+                    };
                     assert_ne!(first, second);
                     for culture in [first, second] {
                         assert!(hive.cultures.knows(culture));
@@ -691,11 +694,13 @@ mod tests {
     }
 
     #[test]
-    fn culture_slots_and_unlocks_persist_without_precharging_or_spending_orders() {
+    fn culture_selections_and_unlocks_persist_without_precharging_or_spending_orders() {
         let mut battle = Battle::siege(Side::Hive);
         let unlock = PlayerOrder::Hive(Order::UnlockCulture(Acid));
-        let prepare = |slot| PlayerOrder::Hive(Order::PrepareCulture(slot, Acid));
+        let selection =
+            |culture, selected| PlayerOrder::Hive(Order::SetCultureSelection { culture, selected });
         assert!(!battle.issue(unlock));
+        assert!(!battle.issue(selection(Bloom, false)));
         let hive = battle.hive.as_mut().unwrap();
         hive.apply_cheat(false);
         for project in [
@@ -705,25 +710,34 @@ mod tests {
         ] {
             assert!(hive.apply(Order::Research(project), false, 0.));
         }
-        hive.resources = [0, 3, Culture::UNLOCK_COST - 1];
+        let [resin, essence] = Acid.cost();
+        hive.resources = [0, resin, Culture::UNLOCK_COST - 1];
         assert!(!battle.issue(unlock));
-        battle.hive.as_mut().unwrap().resources[2] += 3;
-        assert!(!battle.issue(prepare(0)));
+        battle.hive.as_mut().unwrap().resources[2] = Culture::UNLOCK_COST + essence;
+        assert!(!battle.issue(selection(Acid, true)));
         assert!(!battle.apply_order(Side::Outpost, unlock));
         assert!(battle.issue(unlock));
         assert!(!battle.issue(unlock));
-        assert!(!battle.issue(prepare(2)));
-        assert!(battle.issue(prepare(0)));
-        assert!(!battle.issue(prepare(1)));
+        assert!(battle.issue(selection(Acid, true)));
+        assert!(!battle.issue(selection(Acid, true)));
+        assert_eq!(
+            battle.hive.as_ref().unwrap().cultures.prepared,
+            [Molt, Acid]
+        );
+        assert!(battle.issue(selection(Bloom, true)));
+        assert_eq!(
+            battle.hive.as_ref().unwrap().cultures.prepared,
+            [Acid, Bloom]
+        );
+        assert!(battle.issue(selection(Bloom, false)));
+        assert_eq!(battle.hive.as_ref().unwrap().cultures.prepared, [Acid]);
         assert!(!cast(&mut battle, Acid));
         let bytes = save::encode_binary("Cultures", &battle).unwrap();
         let mut battle = save::load_bytes(&bytes).unwrap();
-        assert_eq!(
-            battle.hive.as_ref().unwrap().cultures.prepared,
-            [Acid, Molt]
-        );
+        assert_eq!(battle.hive.as_ref().unwrap().cultures.prepared, [Acid]);
         battle.start_night();
-        assert!(!battle.issue(PlayerOrder::Hive(Order::PrepareCulture(0, Bloom))));
+        assert!(!battle.issue(selection(Bloom, true)));
+        assert!(!battle.issue(selection(Acid, false)));
         assert!(!cast(&mut battle, Acid));
         remains(&mut battle, Kind::WoodAnt, Vec2::Y * (FORT + 20.), 0.5);
         assert!(!cast(&mut battle, Bloom));
@@ -731,7 +745,7 @@ mod tests {
             Side::Outpost,
             PlayerOrder::Hive(Order::ActivateCulture(Acid))
         ));
-        assert_eq!(battle.hive.as_ref().unwrap().resources, [0, 3, 2]);
+        assert_eq!(battle.hive.as_ref().unwrap().resources, [0, resin, essence]);
         assert!(cast(&mut battle, Acid));
         let hive = battle.hive.as_ref().unwrap();
         assert_eq!(hive.resources, [0; 3]);
@@ -742,7 +756,7 @@ mod tests {
         assert_eq!(battle.phase, Phase::Day);
         let hive = battle.hive.as_ref().unwrap();
         assert!(!hive.cultures.spent(Acid));
-        assert_eq!(hive.cultures.prepared, [Acid, Molt]);
+        assert_eq!(hive.cultures.prepared, [Acid]);
     }
 
     #[test]
@@ -766,9 +780,10 @@ mod tests {
                 acid: 1,
             })
         );
-        battle.hive.as_mut().unwrap().resources = [0, 3, 2];
+        let [resin, essence] = Bloom.cost();
+        battle.hive.as_mut().unwrap().resources = [0, resin - 1, essence];
         assert!(!cast(&mut battle, Bloom));
-        battle.hive.as_mut().unwrap().resources = [0, 4, 1];
+        battle.hive.as_mut().unwrap().resources = [0, resin, essence - 1];
         assert!(!cast(&mut battle, Bloom));
         battle.hive.as_mut().unwrap().resources = [0, 12, 9];
         let before = battle.wall;
@@ -783,7 +798,10 @@ mod tests {
         let mut battle: Battle = ciborium::from_reader(bytes.as_slice()).unwrap();
         remains(&mut battle, Kind::WoodAnt, north, 4.);
         assert!(!cast(&mut battle, Bloom));
-        assert_eq!(battle.hive.as_ref().unwrap().resources, [0, 8, 7]);
+        assert_eq!(
+            battle.hive.as_ref().unwrap().resources,
+            [0, 12 - resin, 9 - essence]
+        );
         battle.tick(0.05);
         let living: Vec<_> = battle.enemies.iter().filter(|e| e.life > 0.).collect();
         assert!(living[0].shielded);
@@ -801,7 +819,7 @@ mod tests {
     fn acid_leaves_distant_casualties_for_rebirth() {
         let mut battle = setup();
         battle.build_fence();
-        battle.hive.as_mut().unwrap().cultures.prepared = [Acid, Rebirth];
+        battle.hive.as_mut().unwrap().cultures.prepared = vec![Acid, Rebirth];
         battle.start_night();
         let pos = Vec2::X * (FENCE + 24.);
         let inside = Vec2::new(54., 70.);
@@ -827,7 +845,7 @@ mod tests {
     #[test]
     fn pact_and_molt_affect_only_active_brood_and_pact_expires() {
         let mut battle = setup();
-        battle.hive.as_mut().unwrap().cultures.prepared = [Pact, Molt];
+        battle.hive.as_mut().unwrap().cultures.prepared = vec![Pact, Molt];
         battle.start_night();
         let pos = Vec2::Y * 900.;
         battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
@@ -852,26 +870,28 @@ mod tests {
 
     #[test]
     fn echo_follows_redirect_and_does_not_change_the_standing_army() {
-        let mut battle = setup();
-        battle.hive = Some(Default::default());
-        let hive = battle.hive.as_mut().unwrap();
-        hive.apply_cheat(true);
-        hive.cultures.prepared = [Echo, Molt];
-        let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
-        assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
-        battle.start_night();
-        assert!(cast(&mut battle, Echo));
-        let side = crate::hive::Approach::West;
-        assert!(battle.issue(PlayerOrder::Hive(Order::Redirect(side))));
-        battle.time = 40.;
-        battle.spawn_hive_wave();
-        assert_eq!(battle.enemies.len(), 2);
-        assert!(battle.enemies.iter().all(|e| e.pos.x < 0.));
-        let hive = battle.hive.as_ref().unwrap();
-        assert_eq!(hive.spawned, 1);
-        assert_eq!(hive.army_at(hatch), 1);
-        assert!(!hive.cultures.echo);
-        assert_eq!(battle.culture_preview(Echo), None);
+        for kind in [Kind::WoodAnt, Kind::DustMite, Kind::NeedleThrips] {
+            let mut battle = setup();
+            battle.hive = Some(Default::default());
+            let hive = battle.hive.as_mut().unwrap();
+            hive.apply_cheat(true);
+            hive.cultures.prepared = vec![Echo, Molt];
+            let hatch = hive.hatch_for_purchase(kind);
+            assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
+            battle.start_night();
+            assert!(cast(&mut battle, Echo));
+            let side = crate::hive::Approach::West;
+            assert!(battle.issue(PlayerOrder::Hive(Order::Redirect(side))));
+            battle.time = 40.;
+            battle.spawn_hive_wave();
+            assert_eq!(battle.enemies.len(), 2 * kind.purchase_hatch_count());
+            assert!(battle.enemies.iter().all(|e| e.pos.x < 0.));
+            let hive = battle.hive.as_ref().unwrap();
+            assert_eq!(hive.spawned, 1);
+            assert_eq!(hive.army_at(hatch), 1);
+            assert!(!hive.cultures.echo);
+            assert_eq!(battle.culture_preview(Echo), None);
+        }
     }
 
     #[test]

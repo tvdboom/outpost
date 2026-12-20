@@ -104,7 +104,10 @@ fn toolbar(view: &mut egui::Ui, hive: &Hive) -> (usize, Option<Order>) {
         balance(
             view,
             Glyph::Ant,
-            army.brood,
+            Kind::HIVE
+                .into_iter()
+                .map(|kind| hive.army_kind(kind) * kind.purchase_hatch_count())
+                .sum::<usize>(),
             "Total individual units across all waves",
             compact,
         );
@@ -374,11 +377,11 @@ fn wave_help(view: &mut egui::Ui, phase: AssaultPhase, brood: usize) {
     );
     view.add_space(4.);
     view.label(if brood == 1 {
-        "Your only creature can hatch in any wave."
+        "Your only hatch can be assigned to any wave."
     } else if phase == AssaultPhase::Opening {
         "Opening can use half the total breeding capacity, rounded up."
     } else {
-        "Keep at least one creature in another wave."
+        "Keep at least one hatch in another wave."
     });
     view.add_space(4.);
     view.label(match phase {
@@ -591,13 +594,21 @@ fn wave_controls(
             settings = settings.with_tactic(tactic);
         }
         let description = settings.tactic.spec().description;
-        let affected = wave.iter().filter(|hatch| settings.tactic.applies_to(hatch.kind)).count();
+        let affected: usize = wave
+            .iter()
+            .filter(|hatch| settings.tactic.applies_to(hatch.kind))
+            .map(|hatch| hatch.kind.purchase_hatch_count())
+            .sum();
+        let creatures: usize = wave
+            .iter()
+            .map(|hatch| hatch.kind.purchase_hatch_count())
+            .sum();
         let (detail, tint) = if wave.is_empty() {
             (description.to_owned(), MUTED)
         } else if affected == 0 {
             (format!("{description} No matching brood in this wave."), ACCENT)
         } else {
-            (format!("{description}  ·  {affected} of {} brood affected", wave.len()), TACTIC_GREEN)
+            (format!("{description}  ·  {affected} of {creatures} brood affected"), TACTIC_GREEN)
         };
         order_description(view, detail, tint);
     });
@@ -1069,6 +1080,13 @@ fn army_panel(
                         continue;
                     }
                     let cost = kind.breeding_cost();
+                    let pack = kind.purchase_hatch_count();
+                    let name = if pack > 1 {
+                        format!("{} ×{pack}", kind.brood().name)
+                    } else {
+                        kind.brood().name.to_owned()
+                    };
+                    let cost_unit = if pack > 1 { "per hatch" } else { "each" };
                     view.push_id(kind.brood_index(), |view| {
                         view.allocate_ui_with_layout(
                             vec2(rows_width, row_height),
@@ -1098,7 +1116,7 @@ fn army_panel(
                                             Layout::top_down(if name_width < 136. { Align::Center } else { Align::Min }),
                                             |view| {
                                                 view.spacing_mut().item_spacing.y = 5.;
-                                                view.add(egui::Label::new(RichText::new(kind.brood().name).size(15.).strong()).wrap());
+                                                view.add(egui::Label::new(RichText::new(&name).size(15.).strong()).wrap());
                                                 balance(
                                                     view, Glyph::BreedingCapacity, cost,
                                                     &format!("{total} × {cost} = {} breeding capacity across all waves", total * cost),
@@ -1129,11 +1147,11 @@ fn army_panel(
                                     )
                                     .labelled_by(headers[phase as usize])
                                     .on_hover_text(format!(
-                                        "{} · {cost} breeding capacity each\n{count} assigned · {} capacity\nDrag to adjust or click to type a count.",
-                                        kind.brood().name, count * cost
+                                        "{} · {cost} breeding capacity {cost_unit}\n{count} assigned · {} capacity\nDrag to adjust or click to type a count.",
+                                        name, count * cost
                                     ))
                                     .on_disabled_hover_ui(|view| {
-                                        view.label(format!("{} · {cost} breeding capacity each", kind.brood().name));
+                                        view.label(format!("{name} · {cost} breeding capacity {cost_unit}"));
                                         let name = phase.name();
                                         let limit = army.limit(phase);
                                         if cost > limit {
@@ -1141,7 +1159,7 @@ fn army_panel(
                                         } else if count == 0 {
                                             view.label(format!("{name} has {} capacity free. Move other brood first.", free[phase as usize]));
                                         } else if phase == AssaultPhase::Main {
-                                            view.label("Neither Opening nor Reserve has room for this creature.");
+                                            view.label("Neither Opening nor Reserve has room for this hatch.");
                                         } else {
                                             view.label("Reducing this count sends brood to Main attack, which has too little space.");
                                         }
