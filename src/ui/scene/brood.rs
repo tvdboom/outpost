@@ -170,6 +170,7 @@ pub(super) fn draw(
                 BroodMotion::Swim
             } else if enemy.slow <= 0.
                 && (enemy.haste
+                    || enemy.ability_state.rush_left > 0.
                     || enemy.kind.spec().speed * enemy.adaptations.speed(enemy.kind) >= 92.)
             {
                 BroodMotion::Run

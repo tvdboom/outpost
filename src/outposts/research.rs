@@ -64,10 +64,11 @@ pub enum Research {
     GuardTowers,
     ExpandedTrapCapacity,
     StoneBarriers,
+    SonicSpeakerDesign,
 }
 
 impl Research {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::Rangefinders,
         Self::FuelRecovery,
         Self::SalvageSorting,
@@ -121,6 +122,7 @@ impl Research {
         Self::GuardTowers,
         Self::ExpandedTrapCapacity,
         Self::StoneBarriers,
+        Self::SonicSpeakerDesign,
     ];
 
     pub(crate) const fn available_in_workshop(self) -> bool {
@@ -199,10 +201,10 @@ impl Research {
             Self::Barracks => Some(Self::ExtraBunks),
             Self::ShelterAnnex => Some(Self::Barracks),
             Self::CampExpansion => Some(Self::ShelterAnnex),
-            Self::SearchlightDesign | Self::TrapCapacity | Self::MetalBarriers => {
+            Self::SonicSpeakerDesign | Self::TrapCapacity | Self::MetalBarriers => {
                 Some(Self::SalvageSorting)
             }
-            Self::GuardTowers => Some(Self::SearchlightDesign),
+            Self::SearchlightDesign | Self::GuardTowers => Some(Self::SonicSpeakerDesign),
             Self::ExpandedTrapCapacity => Some(Self::TrapCapacity),
             Self::StoneBarriers => Some(Self::MetalBarriers),
         }
@@ -250,21 +252,21 @@ impl Research {
             Self::ClosedLoopStills => ("Closed-loop stills", "+12 fuel per scout.", 7, 59, ""),
             Self::ReclamationBench => ("Reclamation bench", "+14 scrap per engineer.", 8, 68, ""),
             Self::CommunityOutreach => (
-                "Community outreach",
+                "Outreach",
                 "+2 survivors per day.",
                 12,
                 72,
                 "art/research/community-outreach.jpg",
             ),
             Self::RadioNetwork => (
-                "Radio network",
+                "Radio net",
                 "+2 survivors per day.",
                 22,
                 115,
                 "art/research/radio-network.jpg",
             ),
             Self::BroadcastAntenna => (
-                "Broadcast antenna",
+                "Radio mast",
                 "Builds a fuel-powered recruitment mast.",
                 36,
                 170,
@@ -285,28 +287,28 @@ impl Research {
                 "art/research/marines.jpg",
             ),
             Self::PrecisionBallistics => (
-                "Precision ballistics",
+                "Ballistics",
                 "Bullets and armor-piercing rounds deal +15% damage.",
                 9,
                 64,
                 "art/research/precision-ballistics.jpg",
             ),
             Self::HardenedCores => (
-                "Hardened cores",
+                "Harder cores",
                 "Raises bullet and armor-piercing damage bonus to 30%.",
                 15,
                 112,
                 "art/research/hardened-cores.jpg",
             ),
             Self::ExplosiveOrdnance => (
-                "Explosive ordnance",
+                "Ordnance",
                 "Explosive weapons and mines deal +15% damage.",
                 10,
                 70,
                 "art/research/explosive-ordnance.jpg",
             ),
             Self::BlastEngineering => (
-                "Blast engineering",
+                "Blast radius",
                 "Explosive shell blast radius +20%.",
                 17,
                 122,
@@ -320,7 +322,7 @@ impl Research {
                 "art/research/area-denial.jpg",
             ),
             Self::AmmunitionWorks => (
-                "Ammunition works",
+                "Ammo works",
                 "Adds 6 ammo per armorer.",
                 5,
                 45,
@@ -338,18 +340,25 @@ impl Research {
                 "art/research/field-logistics.jpg",
             ),
             Self::RouteMapping => (
-                "Route mapping",
+                "Route maps",
                 "Expeditions use 25% less fuel.",
                 14,
                 95,
                 "art/research/route-mapping.jpg",
             ),
             Self::SearchlightDesign => (
-                "Searchlight design",
+                "Searchlight",
                 "Unlocks wall-mounted searchlights.",
                 6,
                 40,
                 "art/research/searchlight-design.jpg",
+            ),
+            Self::SonicSpeakerDesign => (
+                "Sonic speaker",
+                "Unlocks sonic speakers that confuse approaching brood.",
+                4,
+                28,
+                "art/research/sonic-speaker-design.jpg",
             ),
             Self::RetiredSustainedBarrage | Self::RetiredSearchlightUpgrade => {
                 ("Retired research", "", 0, 0, "")
@@ -397,7 +406,7 @@ impl Research {
                 "art/research/artillery.jpg",
             ),
             Self::MissileBlueprints => (
-                "Missile launcher",
+                "Missiles",
                 "Unlocks missile launcher construction.",
                 16,
                 80,
@@ -425,7 +434,7 @@ impl Research {
                 "",
             ),
             Self::WorkshopMethods => (
-                "Workshop methods",
+                "Lab methods",
                 "Each researcher earns 3 research points.",
                 5,
                 39,
@@ -488,7 +497,7 @@ impl Research {
                 "",
             ),
             Self::FieldEmplacements => (
-                "Field emplacements",
+                "Field mounts",
                 "Unlocks construction at field mounts.",
                 5,
                 40,
@@ -516,7 +525,7 @@ impl Research {
                 "art/tower.png",
             ),
             Self::ExpandedTrapCapacity => (
-                "Expanded trap capacity",
+                "Extra traps",
                 "Raises the trap limit from 50 to 70.",
                 12,
                 70,

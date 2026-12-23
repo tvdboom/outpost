@@ -38,6 +38,14 @@ const LARGE_PATHS: [(Passage, Passage); 6] = [
     (Hatchery, LowerAssault),
     (Queen, UpperAssault),
 ];
+const SWARM_PATHS: [(Passage, Passage); 6] = [
+    (Scavenger, Hatchery),
+    (Hatchery, LowerAssault),
+    (Rear, LowerAssault),
+    (Queen, LowerAssault),
+    (Scavenger, Rear),
+    (Queen, Hatchery),
+];
 
 const EARLY_BROOD_CIRCUIT: &[Passage] =
     &[Scavenger, Rear, Queen, Hatchery, LowerAssault, Scavenger];
@@ -110,10 +118,7 @@ impl PassageTrip {
     }
 }
 
-fn commute(stage: Stage, time: f32, index: usize, speed: f32, lane: f32) -> PassageTrip {
-    let paths = passages(stage);
-    let (a, b) = paths[index % paths.len()];
-    let path = stage.routes().between(a, b);
+fn commute(path: &Path, time: f32, index: usize, speed: f32, lane: f32) -> PassageTrip {
     let leg_time = PassageTrip::duration(path, speed);
     let t = (time + index as f32 * 17.73).rem_euclid(2. * leg_time);
     let stride = PassageTrip::stride_at(path, speed, t % leg_time);
@@ -125,10 +130,12 @@ fn worker_count(stage: Stage) -> usize {
 }
 
 pub(super) fn workers(workers: &mut Vec<Worker>, stage: Stage, time: f32) {
+    let paths = passages(stage);
     for index in 0..worker_count(stage) {
         let speed = 49. + (index % 5) as f32 * 4.7;
         let lane = 3. + (index % 4) as f32 * 2.7;
-        let trip = commute(stage, time + 3., index, speed, lane);
+        let (a, b) = paths[index % paths.len()];
+        let trip = commute(stage.routes().between(a, b), time + 3., index, speed, lane);
         workers.push(Worker {
             ground: trip.ground,
             heading: trip.heading,
@@ -325,7 +332,6 @@ impl Brood {
 
 fn occasional(kind: Kind) -> bool {
     kind.size_class(false) >= EnemySize::Medium
-        || matches!(kind, Kind::VenomTick | Kind::SpringCricket)
 }
 
 struct Roster {
@@ -377,12 +383,12 @@ impl Roster {
     }
 }
 
-// A continuous walk around both pools. Look across the seam when turning so
+// A continuous walk around a chamber. Look across the seam when turning so
 // a circuit never resets the heading, moves a foot or fades the traveler.
 fn wander(floor: &Floor, path: &Path, time: f32, slot: usize) -> PassageTrip {
     let mut rng = fastrand::Rng::with_seed(85 + slot as u64);
     let speed = 34. + rng.f32() * 14.;
-    let direction = if slot.is_multiple_of(2) { 1. } else { -1. };
+    let direction = if rng.bool() { 1. } else { -1. };
     let phase = slot as f32 * 0.618_034 + 0.23;
     let stride = path.length * phase + time * speed * direction;
     let point = |lead: f32| path.position((stride + lead).rem_euclid(path.length));
@@ -405,7 +411,7 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
     let tiny = Roster::new(
         &counts.map(|count| count.saturating_sub(1)),
         |kind| kind.size_class(false) == EnemySize::Tiny,
-        [12, 18, 24, 30][stage as usize],
+        [18, 28, 40, 52][stage as usize],
     );
     for &row in &tiny.rows[..tiny.slots] {
         counts[row] -= 1;
@@ -432,39 +438,44 @@ pub(super) fn brood(stage: Stage, hive: &Hive, time: f32) -> Vec<Brood> {
         |kind| occasional(kind) && kind.size_class(false) < EnemySize::Large,
         budget.min(room - heavy.slots),
     );
+    // Let common smaller brood occupy more of the hive as the army grows.
+    // Keep the existing medium and siege budgets for the narrow passages.
     let small = Roster::new(
         &counts,
         |kind| !occasional(kind),
-        capacity - medium.slots - heavy.slots,
+        capacity - medium.slots - heavy.slots + [6, 10, 14, 18][stage as usize],
     );
     let routes = stage.routes();
     let regular = small.slots + medium.slots;
-    let lower_limit = [8, 10, 12, 14][stage as usize];
+    let roaming_limit = [18, 26, 36, 44][stage as usize];
     (0..regular + heavy.slots + tiny.slots)
         .filter_map(|slot| {
             if slot >= regular + heavy.slots {
                 let index = slot - regular - heavy.slots;
-                // Fill the lower loop first. Larger swarms also use the
-                // tunnel routes so they don't bunch up at the narrow gap.
-                let trip = if index < lower_limit {
-                    wander(stage.floor(), &routes.lower_walk, time, index)
+                // Spread tiny brood between the open floors. Larger swarms
+                // also use the tunnel routes so they don't bunch up.
+                let trip = if index < roaming_limit {
+                    wander(stage.floor(), routes.roaming(index), time, index)
                 } else {
                     let mut rng = fastrand::Rng::with_seed(710 + index as u64);
                     let speed = 42. + rng.f32() * 17.;
                     let lane = 3. + rng.f32() * 7.;
-                    commute(stage, time + 11., index - lower_limit, speed, lane)
+                    let index = index - roaming_limit;
+                    let (a, b) = SWARM_PATHS[index % SWARM_PATHS.len()];
+                    commute(routes.between(a, b), time + 11., index, speed, lane)
                 };
                 return Some(Brood {
                     row: tiny.rows[index],
                     trip,
                 });
             }
-            if slot < small.fixed && slot % 5 == 1 && tiny.slots < 3 {
+            if slot < small.fixed && slot % 5 == 1 {
+                let index = slot / 5;
                 let trip = wander(
                     stage.floor(),
-                    &routes.lower_walk,
+                    routes.roaming(index),
                     time,
-                    lower_limit + slot / 5,
+                    roaming_limit + index,
                 );
                 return Some(Brood {
                     row: small.rows[slot],
@@ -846,17 +857,31 @@ mod tests {
     #[test]
     fn busy_armies_fill_the_paths_with_mostly_small_travelers() {
         let mut hive = Hive::default();
-        hive.grant_brood(20);
-        for (stage, limit) in Stage::ALL.into_iter().zip([20, 30, 40, 50]) {
+        hive.grant_brood(30);
+        for (stage, limit) in Stage::ALL.into_iter().zip([32, 50, 70, 90]) {
             for time in 0..120 {
                 let travelers = brood(stage, &hive, time as f32);
                 assert_eq!(travelers.len(), limit);
                 let tiny = travelers
                     .iter()
                     .filter(|b| b.kind().size_class(false) == EnemySize::Tiny);
-                assert!(tiny.count() >= limit * 3 / 5);
+                assert!(tiny.count() >= limit / 2);
                 let larger = travelers.iter().filter(|b| occasional(b.kind())).count();
-                assert!((1..=limit / 4).contains(&larger));
+                assert!((1..=limit / 8).contains(&larger));
+                let roaming = travelers
+                    .iter()
+                    .filter(|b| b.tunnel_distance().is_infinite());
+                let east = roaming.clone().filter(|b| b.ground().x > 800.).count();
+                let beside_queen = roaming
+                    .filter(|b| {
+                        b.ground().x > stage.floor().queen_anchor.x + 70.
+                            && b.ground().y < stage.floor().queen_anchor.y
+                    })
+                    .count();
+                assert!(
+                    east >= limit / 8 && beside_queen >= limit / 18,
+                    "{stage:?} at {time}"
+                );
                 for kind in COLONY_BROOD_KINDS {
                     let count = travelers.iter().filter(|b| b.kind() == kind).count();
                     assert!(count <= hive.army_kind(kind));
@@ -874,12 +899,15 @@ mod tests {
         let order = hive.hatch_for_purchase(Kind::WoodAnt);
         assert!(hive.apply(Order::AddBrood(order, 10), false, 0.));
         let before = brood(Stage::Mature, &hive, 27.);
+        assert_eq!(before.len(), 10);
         assert!(hive.apply(Order::AddBrood(order, 20), false, 0.));
         let after = brood(Stage::Mature, &hive, 27.);
-        assert!(after.len() > before.len());
+        assert_eq!(after.len(), 30);
         for (a, b) in before.iter().zip(after) {
             assert_eq!(a.ground(), b.ground());
         }
+        assert!(hive.apply(Order::RemoveBrood(Kind::WoodAnt, 20), false, 0.));
+        assert_eq!(brood(Stage::Mature, &hive, 27.).len(), 10);
     }
 
     #[test]
@@ -976,35 +1004,41 @@ mod tests {
     }
 
     #[test]
-    fn lower_walk_reaches_both_ledges_with_only_owned_insects() {
+    fn owned_insects_roam_the_lower_walk_and_both_eastern_floors() {
         let mut hive = Hive::default();
         let kind = Kind::DustMite;
-        assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 3), false, 0.));
+        assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 5), false, 0.));
         for stage in Stage::ALL {
             let mut left = false;
             let mut below = false;
-            let mut last = None;
+            let mut east = false;
+            let mut beside_queen = false;
+            let mut last = [None; 4];
             for step in 0..1200 {
                 let travelers = brood(stage, &hive, step as f32 * 0.05);
-                assert_eq!(travelers.len(), 3);
+                assert_eq!(travelers.len(), 5);
                 assert!(travelers.iter().all(|b| b.kind() == kind));
-                let traveler = &travelers[1];
-                assert!(traveler.tunnel_distance().is_infinite());
-                let feet = traveler.ground();
-                assert!(
-                    stage.floor().rock_clearance(feet) > 6.,
-                    "{stage:?} at {feet:?}"
-                );
-                if let Some(previous) = last {
-                    assert!(feet.distance(previous) < 4., "{stage:?} {feet:?}");
+                for (traveler, last) in travelers[1..].iter().zip(&mut last) {
+                    assert!(traveler.tunnel_distance().is_infinite());
+                    let feet = traveler.ground();
+                    assert!(
+                        stage.floor().rock_clearance(feet) > 6.,
+                        "{stage:?} at {feet:?}"
+                    );
+                    if let Some(previous) = *last {
+                        assert!(feet.distance(previous) < 4., "{stage:?} {feet:?}");
+                    }
+                    *last = Some(feet);
+                    left |= feet.x < 160. && feet.y > 550.;
+                    below |= (540. ..650.).contains(&feet.x) && feet.y > 700.;
+                    east |= feet.x > 900. && feet.y > 600.;
+                    beside_queen |= feet.x > stage.floor().queen_anchor.x + 95.
+                        && feet.y < stage.floor().queen_anchor.y;
                 }
-                last = Some(feet);
-                left |= feet.x < 160. && feet.y > 550.;
-                below |= (540. ..650.).contains(&feet.x) && feet.y > 700.;
             }
-            assert!(left && below, "{stage:?}");
+            assert!(left && below && east && beside_queen, "{stage:?}");
         }
-        assert!(hive.apply(Order::RemoveBrood(kind, 3), false, 0.));
+        assert!(hive.apply(Order::RemoveBrood(kind, 5), false, 0.));
         assert!(brood(Stage::Mature, &hive, 0.).is_empty());
     }
 

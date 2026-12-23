@@ -32,6 +32,7 @@ pub(crate) mod orders;
 mod report;
 pub(crate) mod scenery;
 mod searchlight;
+mod speaker;
 mod wall;
 mod weapons;
 mod workforce;
@@ -45,6 +46,7 @@ use report::NightHistory;
 pub(crate) use report::{NightReport, WeaponSource};
 use searchlight::strongest_beam;
 pub(crate) use searchlight::{Searchlight, SearchlightPower};
+pub(crate) use speaker::{Confusion, SonicSpeaker};
 pub(crate) use wall::WALL_DEPTH;
 pub use wall::{
     WALL_COLLAPSE_TIME, WALL_RECOIL_TIME, WALL_SIDES, WALL_TILE_WIDTH, WallSection, WallTile,
@@ -257,19 +259,61 @@ impl FenceTier {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DefensePower {
+    Off,
+    Low,
+    #[default]
+    Standard,
+    High,
+}
+
+impl DefensePower {
+    pub(crate) const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Standard, Self::High];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::Standard => "Standard",
+            Self::High => "High",
+        }
+    }
+
+    pub(crate) fn range_multiplier(self) -> f32 {
+        match self {
+            Self::Off => 0.,
+            Self::Low => 0.75,
+            Self::Standard => 1.,
+            Self::High => 1.25,
+        }
+    }
+
+    pub(crate) fn fuel_multiplier(self) -> f32 {
+        match self {
+            Self::Off => 0.,
+            Self::Low => 0.5,
+            Self::Standard => 1.,
+            Self::High => 2.,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WallEquipment {
     Watchtower,
     Searchlight,
+    SonicSpeaker,
 }
 
 impl WallEquipment {
-    pub(crate) const ALL: [Self; 2] = [Self::Watchtower, Self::Searchlight];
+    pub(crate) const ALL: [Self; 3] = [Self::SonicSpeaker, Self::Searchlight, Self::Watchtower];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Watchtower => "Guard tower",
             Self::Searchlight => "Searchlight",
+            Self::SonicSpeaker => "Sonic speaker",
         }
     }
 
@@ -277,13 +321,14 @@ impl WallEquipment {
         match self {
             Self::Watchtower => 55,
             Self::Searchlight => 44,
+            Self::SonicSpeaker => 32,
         }
     }
 
     fn legacy_tile(self) -> WallTile {
         let offset = match self {
             Self::Watchtower => -WALL_TILE_WIDTH,
-            Self::Searchlight => WALL_TILE_WIDTH,
+            Self::Searchlight | Self::SonicSpeaker => WALL_TILE_WIDTH,
         };
         WallTile::at(Vec2::Y, Vec2::new(offset, FORT))
     }
@@ -302,6 +347,7 @@ impl WallEquipment {
         let offset = match self {
             Self::Watchtower => 17.,
             Self::Searchlight => 9.,
+            Self::SonicSpeaker => 18.,
         };
         tile.center() + tile.outward() * offset
     }
@@ -827,6 +873,8 @@ pub struct Enemy {
     pub burn: f32,
     #[serde(default)]
     pub(crate) fence_contact_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) confusion: Option<Confusion>,
     pub state: EnemyState,
     #[serde(default)]
     pub(crate) death_origin: DeathOrigin,
@@ -1013,6 +1061,11 @@ impl Enemy {
             * water
             * pace
             * if self.haste { 1.28 } else { 1. }
+            * if self.ability_state.rush_left > 0. {
+                1.4
+            } else {
+                1.
+            }
     }
 
     fn advance_target(&self, contact: f32, radial: f32, time: f32) -> Vec2 {
@@ -1145,6 +1198,10 @@ impl Enemy {
             };
             return;
         }
+        self.move_step(step, dt);
+    }
+
+    fn move_step(&mut self, step: Vec2, dt: f32) {
         let distance = step.length();
         if distance > 0. {
             let direction = step / distance;
@@ -1474,6 +1531,8 @@ pub struct Battle {
     legacy_searchlights: [Option<Searchlight>; WALL_SIDES.len()],
     #[serde(default, rename = "wall_searchlights")]
     searchlights: [Option<Searchlight>; WallTile::COUNT],
+    #[serde(default)]
+    speakers: [Option<SonicSpeaker>; WallTile::COUNT],
     pub population: u32,
     pub arrivals: u32,
     #[serde(default, skip_serializing)]
@@ -1713,6 +1772,7 @@ impl Battle {
             beam_fuel: 0.,
             legacy_searchlights: [None; WALL_SIDES.len()],
             searchlights: [None; WallTile::COUNT],
+            speakers: [None; WallTile::COUNT],
             population: 16,
             arrivals: 0,
             work: Work::Balanced,
@@ -2319,6 +2379,7 @@ impl Battle {
         let project = match equipment {
             WallEquipment::Watchtower => Research::GuardTowers,
             WallEquipment::Searchlight => Research::SearchlightDesign,
+            WallEquipment::SonicSpeaker => Research::SonicSpeakerDesign,
         };
         if !self.researched(project) {
             return Some(EngineeringBlocker::Research(project));
@@ -2341,6 +2402,7 @@ impl Battle {
             && self.wall_section(tile).integrity > 0.
             && self.watchtower(tile).is_none()
             && self.searchlight(tile).is_none()
+            && self.speaker(tile).is_none()
     }
 
     pub fn can_place_wall_equipment(&self, equipment: WallEquipment, tile: WallTile) -> bool {
@@ -2358,6 +2420,9 @@ impl Battle {
             }
             WallEquipment::Searchlight => {
                 self.searchlights[tile.index()] = Some(Searchlight::new(tile));
+            }
+            WallEquipment::SonicSpeaker => {
+                self.speakers[tile.index()] = Some(SonicSpeaker::new(tile));
             }
         }
         self.sounds
@@ -2831,6 +2896,7 @@ impl Battle {
                 self.spawn_wave();
             }
             self.tick_searchlights(dt);
+            self.tick_speakers(dt);
             self.tick_guards(dt);
         } else {
             if !self.enemies.is_empty() {
@@ -2846,6 +2912,7 @@ impl Battle {
         }
         if self.phase != Phase::Night {
             self.extinguish_searchlights();
+            self.stop_speakers();
             return;
         }
         self.defenses(dt);
@@ -2904,6 +2971,7 @@ impl Battle {
                 )
             });
             self.extinguish_searchlights();
+            self.stop_speakers();
             self.night = next_day;
             self.queued_night_skips = 0;
             self.population = self.population.saturating_add(self.arrivals);
@@ -3646,6 +3714,7 @@ impl Battle {
             slow: 0.,
             burn: 0.,
             fence_contact_time: 0.,
+            confusion: None,
             death_origin: DeathOrigin::default(),
             state,
         };
@@ -3717,6 +3786,7 @@ impl Battle {
             .filter(|fx| matches!(fx.kind, FxKind::SporeCloud))
             .map(|fx| (fx.pos, fx.size))
             .collect();
+        let speakers: Vec<_> = self.speakers().filter(|speaker| speaker.active).collect();
         let escorts = self.escorts();
         let mut guarding = vec![false; self.enemies.len()];
         for escort in escorts.iter().flatten() {
@@ -3756,6 +3826,7 @@ impl Battle {
             }
             enemy.haste = rally;
             enemy.ability_state.pact_left = (enemy.ability_state.pact_left - dt).max(0.);
+            enemy.ability_state.rush_left = (enemy.ability_state.rush_left - dt).max(0.);
             enemy.shielded = clouds
                 .iter()
                 .any(|&(center, radius)| enemy.pos.distance_squared(center) <= radius * radius);
@@ -3785,6 +3856,16 @@ impl Battle {
                 }
             }
             let previous_stride = enemy.stride;
+            if enemy.update_confusion(&speakers, self.total_time, dt) {
+                let speed = enemy.movement_speed(self.moat)
+                    * strongest_beam(&self.searchlights, enemy.pos)
+                        .map_or(1., |clarity| clarity.speed_multiplier());
+                enemy.wander(speed, dt, self.hidden_scenery, &self.fence, &self.traps);
+                if enemy.stride < previous_stride {
+                    self.sounds.push(enemy.movement_sound(self.moat));
+                }
+                continue;
+            }
             if enemy.kind.flies() && enemy.available() {
                 if enemy.kind.has_special_ability(Trait::Dust) {
                     enemy.dim_searchlight(&mut self.searchlights, dt, &mut effects);

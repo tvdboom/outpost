@@ -38,6 +38,7 @@ fn culture_card(
         Culture::Rebirth => Evolution::RoyalBrood,
         Culture::Pact => Evolution::AdrenalGlands,
         Culture::Echo => Evolution::DeepNurseries,
+        Culture::Rush => Evolution::SpringTendons,
     };
     let mut order = None;
     let edge = if prepared { ACCENT } else { BORDER };
@@ -72,10 +73,10 @@ fn culture_card(
         let mut selection = |view: &mut egui::Ui, width: f32| {
             if hive.cultures.knows(culture) {
                 let label = if prepared { "Selected" } else { "Select" };
-                if action(view, label, true, prepared, width, height, 14.) {
+                if action(view, label, !prepared, prepared, width, height, 14.) {
                     order = Some(Order::SetCultureSelection {
                         culture,
-                        selected: !prepared,
+                        selected: true,
                     });
                 }
             } else {
@@ -198,10 +199,6 @@ pub(super) fn night(
         }
     });
     view.add_space(4.);
-    if hive.cultures.prepared.is_empty() {
-        view.colored_label(MUTED, "No cultures selected for tonight");
-        return None;
-    }
     for &culture in &hive.cultures.prepared {
         let spent = hive.cultures.spent(culture);
         let enough = hive.can_pay_culture(culture);
@@ -254,10 +251,10 @@ pub(super) fn night(
         }
         let status = if spent {
             if let Some(left) = remaining {
-                let effect = if culture == Culture::Pact {
-                    "Stronger strikes"
-                } else {
-                    "Shielding mist"
+                let effect = match culture {
+                    Culture::Pact => "Stronger strikes",
+                    Culture::Rush => "Faster movement",
+                    _ => "Shielding mist",
                 };
                 format!("Active · {effect} · {left:.1}s")
             } else if culture == Culture::Echo && hive.cultures.echo {
@@ -281,6 +278,9 @@ pub(super) fn night(
                 Some(CulturePreview::Count(n)) if culture == Culture::Molt => {
                     format!("Heal {n} brood")
                 }
+                Some(CulturePreview::Count(n)) if culture == Culture::Rush => {
+                    format!("Hasten {n} brood")
+                }
                 Some(CulturePreview::Count(n)) => format!("Empower {n} brood"),
                 Some(CulturePreview::Brood(kind)) if culture == Culture::Rebirth => {
                     format!("Revive {}", kind.spec().name)
@@ -290,7 +290,7 @@ pub(super) fn night(
                 }
                 None => match culture {
                     Culture::Molt => "No wounded brood",
-                    Culture::Pact => "No active brood",
+                    Culture::Pact | Culture::Rush => "No active brood",
                     Culture::Echo => "No more hatches",
                     Culture::Acid => "No remains near defenses",
                     Culture::Bloom if last_chance.is_some() => "Waiting for spores to ripen",
@@ -322,7 +322,7 @@ pub(super) fn night(
 fn night_culture_prices_align_and_hover_shows_only_the_description() {
     let mut battle = Battle::siege(crate::hive::Side::Hive);
     let hive = battle.hive.as_mut().unwrap();
-    hive.cultures.prepared = vec![Culture::Molt, Culture::Rebirth];
+    hive.cultures.prepared = [Culture::Molt, Culture::Rebirth];
     let ctx = egui::Context::default();
     ctx.global_style_mut(|style| {
         style.interaction.tooltip_delay = 0.;

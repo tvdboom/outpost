@@ -7,7 +7,8 @@ use super::{
 use crate::{
     combat::{
         BarrierLineStatus, BarrierSegment, Battle, BroadcastPower, FENCE_PANEL_WIDTH, FencePanel,
-        FenceTier, Material, Searchlight, TrapKind, WALL_SIDES, WallEquipment, Watchtower,
+        FenceTier, Material, Searchlight, SonicSpeaker, TrapKind, WALL_SIDES, WallEquipment,
+        Watchtower,
     },
     outposts::fort::{ANTENNA_POS, FENCE_GATE_CLOSE, FENCE_GATE_HALF_GAP, FortTarget, GATE_POS},
     ui::{assets::Art, interface::Interface},
@@ -16,6 +17,7 @@ use crate::{
 const FENCE_GROUP: u8 = 22;
 const FENCE_SPRITES_PER_PANEL: u64 = 11;
 const EQUIPMENT_GROUP: u8 = 23;
+const SPEAKER_GROUP: u8 = 76;
 const TRAP_GROUP: u8 = 24;
 const PREVIEW_GROUP: u8 = 25;
 const TRAP_SPRITES_PER_ITEM: u64 = 8;
@@ -393,6 +395,71 @@ fn draw_equipment(p: &mut Painter, art: &Art, battle: &Battle, ui: &Interface, t
             );
         }
     }
+    for speaker in battle.speakers() {
+        if battle.wall_section(speaker.tile).integrity == 0. {
+            continue;
+        }
+        let id = (speaker.tile.index() as u64) << 4;
+        let pos = speaker.position();
+        let angle = north_angle(speaker.tile.outward());
+        if highlighted(FortTarget::Speaker(speaker.tile)) {
+            p.slot_glow(SPEAKER_GROUP, id + 1, art, pos);
+        }
+        p.image(
+            SPEAKER_GROUP,
+            id,
+            &art.sonic_speaker_overhead,
+            SonicSpeaker::SIZE,
+            pos,
+            5.2,
+            angle,
+            tint,
+        );
+        if speaker.active {
+            draw_sound_waves(p, art, speaker, id, angle);
+        }
+    }
+}
+
+fn draw_sound_waves(p: &mut Painter, art: &Art, speaker: SonicSpeaker, id: u64, angle: f32) {
+    const WAVE_SPEED: f32 = 240.;
+    const PULSE_INTERVAL: f32 = 0.5;
+    let range = speaker.range();
+    let phase = speaker.wave_age % PULSE_INTERVAL;
+    let pos = speaker.position();
+    for pulse in 0..6 {
+        let age = phase + pulse as f32 * PULSE_INTERVAL;
+        let radius = age * WAVE_SPEED;
+        if age > speaker.wave_age || radius < 20. || radius >= range {
+            continue;
+        }
+        let progress = radius / range;
+        let fade_in = ((radius - 20.) / 45.).min(1.);
+        let fade_out = ((1. - progress) * 4.).min(1.);
+        let alpha = fade_in * fade_out * (0.65 - 0.3 * progress);
+        p.image(
+            SPEAKER_GROUP,
+            id + 2 + pulse,
+            &art.sonic_wave,
+            Vec2::splat(2. * radius),
+            pos,
+            4.8,
+            angle,
+            Color::srgba(0.65, 0.88, 0.96, alpha),
+        );
+    }
+    // A soft glow at the horn makes its running state visible even between wavefronts.
+    let throb = 0.25 + 0.18 * (phase / PULSE_INTERVAL * std::f32::consts::TAU).cos();
+    p.image(
+        SPEAKER_GROUP,
+        id + 8,
+        &art.glow,
+        Vec2::new(30., 18.),
+        pos + speaker.tile.outward() * (SonicSpeaker::SIZE.y * 0.5 - 2.),
+        5.3,
+        angle,
+        Color::srgba(0.60, 0.88, 1., throb),
+    );
 }
 
 fn draw_trap(

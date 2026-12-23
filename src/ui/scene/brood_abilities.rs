@@ -150,6 +150,7 @@ fn culture(painter: &mut Painter, art: &Art, fx: &Fx, t: f32) {
         FxKind::SporeCloud => Color::srgb(0.48, 0.82, 1.),
         FxKind::CulturePulse(Culture::Pact) => Color::srgb(1., 0.26, 0.16),
         FxKind::CulturePulse(Culture::Molt) => Color::srgb(0.42, 1., 0.64),
+        FxKind::CulturePulse(Culture::Rush) => Color::srgb(0.85, 0.62, 1.),
         _ => Color::srgb(1., 0.75, 0.32),
     };
     let fade = smoothstep((1. - t) * if cloud { 6. } else { 1.2 });

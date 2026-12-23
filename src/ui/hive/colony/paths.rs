@@ -75,6 +75,8 @@ pub(super) struct Floor {
     // Both directions go around the low end of the rock divider, then
     // through the gap between the divider and the foreground wall.
     lower_walk: &'static [Pos2],
+    queen_walk: &'static [Pos2],
+    east_walk: &'static [Pos2],
     pub hatchery_approach: &'static [Pos2],
     // Trace the floor into each entrance, ending where the painted ground
     // disappears into shadow.
@@ -165,6 +167,16 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
             pos2(458., 473.), pos2(490., 465.), pos2(513., 469.), pos2(537., 493.),
             pos2(558., 535.),
         ],
+        queen_walk: &[
+            pos2(645., 350.), pos2(669., 345.), pos2(690., 354.), pos2(694., 371.),
+            pos2(677., 386.), pos2(656., 377.), pos2(645., 350.),
+        ],
+        east_walk: &[
+            pos2(828., 627.), pos2(855., 630.), pos2(884., 625.), pos2(914., 609.),
+            pos2(948., 584.), pos2(984., 564.), pos2(1007., 569.), pos2(997., 592.),
+            pos2(966., 618.), pos2(932., 645.), pos2(895., 665.), pos2(857., 661.),
+            pos2(828., 650.), pos2(828., 627.),
+        ],
         west_approach: &[
             pos2(563., 531.), pos2(535., 482.), pos2(509., 467.), pos2(481., 465.),
             pos2(428., 480.), pos2(382., 489.), pos2(349., 473.),
@@ -220,6 +232,16 @@ const FLOORS: [Floor; Stage::ALL.len()] = [
             pos2(136., 621.), pos2(151., 615.), pos2(201., 610.), pos2(253., 590.),
             pos2(299., 566.), pos2(337., 540.), pos2(375., 506.), pos2(412., 491.),
             pos2(471., 488.), pos2(530., 527.),
+        ],
+        queen_walk: &[
+            pos2(682., 335.), pos2(725., 330.), pos2(745., 347.), pos2(746., 371.),
+            pos2(720., 397.), pos2(682., 393.), pos2(676., 368.), pos2(682., 335.),
+        ],
+        east_walk: &[
+            pos2(853., 550.), pos2(883., 540.), pos2(945., 528.), pos2(1008., 504.),
+            pos2(1063., 492.), pos2(1092., 501.), pos2(1068., 535.), pos2(1047., 566.),
+            pos2(1010., 590.), pos2(968., 620.), pos2(928., 648.), pos2(890., 620.),
+            pos2(867., 585.), pos2(853., 550.),
         ],
         west_approach: &[
             pos2(543., 505.), pos2(489., 489.), pos2(427., 478.), pos2(373., 463.),
@@ -279,6 +301,17 @@ const MATURE_FLOOR: Floor = Floor {
         pos2(287., 607.), pos2(346., 584.), pos2(390., 543.), pos2(426., 521.),
         pos2(467., 524.), pos2(510., 533.),
     ],
+    queen_walk: &[
+        pos2(710., 326.), pos2(765., 322.), pos2(801., 338.), pos2(806., 365.),
+        pos2(784., 397.), pos2(748., 414.), pos2(709., 397.), pos2(708., 364.),
+        pos2(710., 326.),
+    ],
+    east_walk: &[
+        pos2(823., 554.), pos2(871., 546.), pos2(925., 543.), pos2(978., 533.),
+        pos2(1030., 515.), pos2(1070., 513.), pos2(1080., 535.), pos2(1045., 561.),
+        pos2(1036., 588.), pos2(1007., 619.), pos2(966., 650.), pos2(923., 661.),
+        pos2(887., 632.), pos2(851., 619.), pos2(834., 585.), pos2(823., 554.),
+    ],
     west_approach: &[
         pos2(543., 537.), pos2(486., 525.), pos2(421., 508.), pos2(353., 478.),
         pos2(288., 447.), pos2(239., 406.), pos2(192., 366.), pos2(151., 326.),
@@ -310,7 +343,9 @@ pub(super) struct Routes {
     traffic: [[Path; PASSAGES]; PASSAGES],
     siege_out: Path,
     siege_in: Path,
-    pub lower_walk: Path,
+    lower_walk: Path,
+    queen_walk: Path,
+    east_walk: Path,
 }
 
 impl Routes {
@@ -354,9 +389,21 @@ impl Routes {
             siege_out: join(&west, &arms[Passage::LowerAssault as usize]),
             siege_in: join(&arms[Passage::Hatchery as usize], &west),
             lower_walk: Path::new(floor.lower_walk.to_vec()),
+            queen_walk: Path::new(floor.queen_walk.to_vec()),
+            east_walk: Path::new(floor.east_walk.to_vec()),
             traffic: std::array::from_fn(|from| {
                 std::array::from_fn(|to| join(&arms[from], &arms[to]))
             }),
+        }
+    }
+
+    pub(super) fn roaming(&self, slot: usize) -> &Path {
+        // The longer western loop can accommodate more travelers than the
+        // east chamber, while the queen's flank needs only a handful.
+        match slot % 6 {
+            1 | 5 => &self.east_walk,
+            3 => &self.queen_walk,
+            _ => &self.lower_walk,
         }
     }
 

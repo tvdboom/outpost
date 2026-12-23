@@ -789,6 +789,7 @@ impl Interface {
             Some(
                 FortTarget::Antenna
                     | FortTarget::Searchlight(_)
+                    | FortTarget::Speaker(_)
                     | FortTarget::WallBuild(_)
                     | FortTarget::Watchtower(_)
                     | FortTarget::Trap(_)
@@ -1712,7 +1713,8 @@ fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
                 | FortTarget::Antenna
                 | FortTarget::WallBuild(_)
                 | FortTarget::Watchtower(_)
-                | FortTarget::Searchlight(_),
+                | FortTarget::Searchlight(_)
+                | FortTarget::Speaker(_),
             )
             | None => false,
         },

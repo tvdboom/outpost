@@ -114,6 +114,7 @@ impl Hive {
             (Culture::Pact, 6),
             (Culture::Rebirth, 8),
             (Culture::Echo, 8),
+            (Culture::Rush, 8),
         ] {
             if night >= unlock_night && !self.cultures.knows(culture) {
                 self.resources[2] = self.resources[2].max(Culture::UNLOCK_COST);
@@ -144,12 +145,14 @@ impl Hive {
         };
         let support = if self.cultures.knows(Culture::Echo) && elite && corpse != Culture::Rebirth {
             Culture::Echo
+        } else if self.cultures.knows(Culture::Rush) && !fence && armor * 3 < self.wave.len() {
+            Culture::Rush
         } else if electric || armor * 3 >= self.wave.len() || !self.cultures.knows(Culture::Pact) {
             Culture::Molt
         } else {
             Culture::Pact
         };
-        self.cultures.prepared = vec![corpse, support];
+        self.cultures.prepared = [corpse, support];
 
         // Budget the two casts, including their regular activation costs.
         let [resin, essence] = corpse.cost();

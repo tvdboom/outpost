@@ -7,15 +7,15 @@ use bevy_egui::egui::{
 use super::{
     DETAIL_POPOVER_WIDTH, DETAIL_SEPARATOR_SPACING, Glyph, PurchaseBlocker, TOUCH_POPOVER_WIDTH,
     WALL_DANGER, currency_amount, day_panel_transform, detail_stats, glyph, icon_button,
-    map_build_popover, row_surface, scaled_panel, searchlight, sell_button, trap_trigger,
+    map_build_popover, row_surface, scaled_panel, searchlight, sell_button, speaker, trap_trigger,
     within_build_popover, within_popover, within_popover_path,
 };
 use crate::{
     combat::{
         Battle, DamageKind, EngineeringBlocker, FIRE_TRAP_DAMAGE_PER_SECOND, FIRE_TRAP_DURATION,
         FIRE_TRAP_RADIUS, MINE_BLAST_RADIUS, MINE_DAMAGE, PIT_DAMAGE, PIT_SLOW_DURATION, Phase,
-        SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION, Searchlight, Trap,
-        TrapKind, WallEquipment, WallTile, Watchtower, world_to_meters,
+        SHOCK_TRAP_DAMAGE, SHOCK_TRAP_RADIUS, SHOCK_TRAP_SLOW_DURATION, Searchlight, SonicSpeaker,
+        Trap, TrapKind, WallEquipment, WallTile, Watchtower, world_to_meters,
     },
     outposts::fort::FortTarget,
     ui::{
@@ -82,6 +82,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
             FortTarget::WallBuild(tile) => tile.center(),
             FortTarget::Watchtower(tile) => WallEquipment::Watchtower.position(tile),
             FortTarget::Searchlight(tile) => battle.searchlight(tile)?.position(),
+            FortTarget::Speaker(tile) => battle.speaker(tile)?.position(),
             FortTarget::Trap(id) => battle.trap(id)?.pos,
             _ => return None,
         };
@@ -189,7 +190,10 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         window_frame().inner_margin(9).show(view, |view| {
             view.set_width(width - 20.);
             let mut contents = |view: &mut egui::Ui| match target {
-                FortTarget::Watchtower(_) | FortTarget::Searchlight(_) | FortTarget::Trap(_) => {
+                FortTarget::Watchtower(_)
+                | FortTarget::Searchlight(_)
+                | FortTarget::Speaker(_)
+                | FortTarget::Trap(_) => {
                     equipment_details(view, battle, ui, target);
                 }
                 FortTarget::WallBuild(tile) => {
@@ -236,6 +240,12 @@ fn equipment_details(
             searchlight::DESCRIPTION,
             Some((Searchlight::SELL_VALUE, FortOrder::SellSearchlight(tile))),
         ),
+        FortTarget::Speaker(tile) => (
+            WallEquipment::SonicSpeaker.name(),
+            EngineeringArt::SonicSpeaker,
+            speaker::DESCRIPTION,
+            Some((SonicSpeaker::SELL_VALUE, FortOrder::SellSpeaker(tile))),
+        ),
         FortTarget::Trap(id) => {
             let Some(trap) = battle.trap(id) else { return };
             let kind = trap.kind;
@@ -281,6 +291,10 @@ fn equipment_details(
         FortTarget::Searchlight(tile) => {
             view.add(egui::Separator::default().spacing(DETAIL_SEPARATOR_SPACING));
             searchlight::power_controls(view, battle, Some(tile));
+        }
+        FortTarget::Speaker(tile) => {
+            view.add(egui::Separator::default().spacing(DETAIL_SEPARATOR_SPACING));
+            speaker::power_controls(view, battle, Some(tile));
         }
         FortTarget::Trap(id) => {
             let Some(trap) = battle.trap(id) else { return };
@@ -474,6 +488,7 @@ fn build_row(
     let art = match equipment {
         WallEquipment::Watchtower => EngineeringArt::Tower,
         WallEquipment::Searchlight => EngineeringArt::Searchlight,
+        WallEquipment::SonicSpeaker => EngineeringArt::SonicSpeaker,
     };
     equipment_image(
         view,
@@ -516,6 +531,7 @@ fn build_row(
     let description = match equipment {
         WallEquipment::Watchtower => TOWER_DESCRIPTION,
         WallEquipment::Searchlight => searchlight::DESCRIPTION,
+        WallEquipment::SonicSpeaker => speaker::DESCRIPTION,
     };
     let response = if enabled {
         response.on_hover_text(description)
@@ -573,7 +589,7 @@ fn wall_picker_tracks_the_circle_and_stays_open_to_build_a_searchlight() {
         let (_, panel) = ui.engineering_popover.unwrap();
         let edge = panel.clamp(anchor);
         let gap = Pos2::new(edge.x - direction * 2., anchor.y + 32.);
-        let searchlight_row = Pos2::new(panel.center().x, panel.bottom() - 30.);
+        let searchlight_row = Pos2::new(panel.center().x, panel.bottom() - 75.);
         assert!(!panel.contains(gap));
         ui.hovered = None;
         assert!(frame(&mut battle, &mut ui, vec![Event::PointerMoved(Pos2::ZERO)]).is_none());
@@ -612,7 +628,7 @@ fn wall_popovers_build_and_sell_at_the_targeted_slot() {
     let ctx = egui::Context::default();
     let mut battle = Battle::new(true);
     let mut ui = Interface::default();
-    let [tower, light] = WallEquipment::ALL;
+    let [sonic, light, tower] = WallEquipment::ALL;
     let mut slots = WallEquipment::tiles();
     let tower_tile = slots.next().unwrap();
     let light_tile = slots.next().unwrap();
@@ -670,7 +686,8 @@ fn wall_popovers_build_and_sell_at_the_targeted_slot() {
     battle.scrap = 0;
     let labels = hover(&mut battle, &mut ui, tower_tile);
     assert!(labels.contains_key("Requires Guard towers"));
-    assert!(labels.contains_key("Requires Searchlight design"));
+    assert!(labels.contains_key("Requires Searchlight"));
+    assert!(labels.contains_key("Requires Sonic speaker"));
     click(&mut battle, &mut ui, labels[tower.name()]);
     click(&mut battle, &mut ui, labels[light.name()]);
     assert_eq!(battle.watchtowers().count(), 0);
@@ -750,6 +767,31 @@ fn wall_popovers_build_and_sell_at_the_targeted_slot() {
     assert!(ui.engineering_popover.is_none());
     assert!(!battle.issue_fort(FortOrder::SellSearchlight(light_tile)));
     assert_eq!(battle.scrap, scrap - light.cost() + Searchlight::SELL_VALUE);
+
+    battle.mark_researched(Research::SonicSpeakerDesign);
+    let speaker_tile = slots.next().unwrap();
+    let labels = hover(&mut battle, &mut ui, speaker_tile);
+    assert!(labels.contains_key(sonic.name()));
+    click(&mut battle, &mut ui, labels[sonic.name()]);
+    assert!(battle.speaker(speaker_tile).is_some());
+    let pos = sonic.position(speaker_tile);
+    assert_eq!(
+        FortTarget::at(&battle, pos, false),
+        Some(FortTarget::Speaker(speaker_tile))
+    );
+    ui.map_center = pos;
+    ui.hovered = Some(FortTarget::Speaker(speaker_tile));
+    frame(
+        &mut battle,
+        &mut ui,
+        vec![egui::Event::PointerMoved(anchor)],
+    );
+    let details = frame(&mut battle, &mut ui, vec![]);
+    assert!(details.contains_key("Speaker intensity"));
+    assert!(details.contains_key("Standard"));
+    assert!(details.contains_key("Sell"));
+    click(&mut battle, &mut ui, details["Sell"]);
+    assert!(battle.speaker(speaker_tile).is_none());
 
     assert!(battle.place_wall_equipment(light, light_tile));
     assert!(battle.place_wall_equipment(tower, tower_tile));

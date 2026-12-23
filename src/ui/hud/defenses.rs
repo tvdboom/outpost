@@ -2,7 +2,7 @@ use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Stroke, vec2};
 
 use super::{
     DETAIL_OPTION_HEIGHT, FIRING_CONTROL_GAP, fence, firing_controls, row_surface, searchlight,
-    trap_trigger,
+    speaker, trap_trigger,
 };
 use crate::{
     combat::{Battle, Gun, Mount, TrapKind, TrapTrigger, orders::FortOrder},
@@ -27,6 +27,7 @@ pub(super) struct Installed {
     traps: Vec<(TrapKind, TrapTrigger)>,
     fence: bool,
     searchlights: bool,
+    speakers: bool,
 }
 
 impl Installed {
@@ -51,11 +52,12 @@ impl Installed {
             traps,
             fence,
             searchlights: battle.searchlights().next().is_some(),
+            speakers: battle.speakers().next().is_some(),
         }
     }
 
     fn utility_count(&self) -> usize {
-        usize::from(self.fence) + usize::from(self.searchlights)
+        usize::from(self.fence) + usize::from(self.searchlights) + usize::from(self.speakers)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -156,6 +158,11 @@ impl Installed {
             if self.searchlights {
                 disclosure(view, "Searchlights", expanded, touch, |view| {
                     searchlight::power_controls(view, battle, None);
+                });
+            }
+            if self.speakers {
+                disclosure(view, "Sonic speakers", expanded, touch, |view| {
+                    speaker::power_controls(view, battle, None);
                 });
             }
         }

@@ -39,6 +39,7 @@ enum Reaction {
     Revive,
     Heal,
     Pact,
+    Rush,
 }
 
 impl Enemy {
@@ -157,6 +158,7 @@ impl Battle {
                         Reaction::Heal
                     }
                     Culture::Pact if e.available() => Reaction::Pact,
+                    Culture::Rush if e.inspectable() => Reaction::Rush,
                     _ => return None,
                 };
                 Some((i, reaction))
@@ -349,6 +351,24 @@ impl Battle {
                 (elite || count >= 3 || (all_hatched && count >= 2))
                     .then_some(count as f32 + if elite { 2. } else { 0. })
             }
+            Culture::Rush => {
+                let moving = reactions.iter().filter(|(i, _)| {
+                    let enemy = &self.enemies[*i];
+                    matches!(
+                        enemy.state,
+                        EnemyState::Advance | EnemyState::Breach { crossing: true, .. }
+                    )
+                });
+                let (count, elite) = moving.fold((0, false), |(count, elite), (i, _)| {
+                    let enemy = &self.enemies[*i];
+                    (
+                        count + 1,
+                        elite || enemy.boss || enemy.kind.breeding_cost() >= 6,
+                    )
+                });
+                (elite || count >= 4 || (all_hatched && count > 0))
+                    .then_some(count as f32 + if elite { 2. } else { 0. })
+            }
             Culture::Echo => None,
         }
     }
@@ -360,6 +380,12 @@ impl Battle {
                 .iter()
                 .filter(|e| e.life > 0. && e.ability_state.pact_left > 0.)
                 .map(|e| e.ability_state.pact_left)
+                .reduce(f32::max),
+            Culture::Rush => self
+                .enemies
+                .iter()
+                .filter(|e| e.life > 0. && e.ability_state.rush_left > 0.)
+                .map(|e| e.ability_state.rush_left)
                 .reduce(f32::max),
             Culture::Bloom => self
                 .effects
@@ -438,6 +464,7 @@ impl Battle {
                     enemy.life *= 0.85;
                     enemy.ability_state.pact_left = 5.;
                 }
+                Reaction::Rush => enemy.ability_state.rush_left = 5.,
                 Reaction::Cloud => {
                     self.effect(FxKind::SporeCloud, pos, facing, 5., CLOUD_RADIUS);
                     continue;
@@ -541,7 +568,7 @@ mod tests {
         battle.start_night_with_rng(&mut fastrand::Rng::with_seed(1));
         let hive = battle.hive.as_mut().unwrap();
         hive.apply_cheat(true);
-        hive.cultures.prepared = vec![culture, if culture == Molt { Pact } else { Molt }];
+        hive.cultures.prepared = [culture, if culture == Molt { Pact } else { Molt }];
         hive.next_hatch = 1000.;
         battle.time = 1.;
         battle
@@ -562,9 +589,8 @@ mod tests {
                     }
                     assert_eq!(hive.cultures.knows(Acid), night >= 6);
                     assert_eq!(hive.cultures.knows(Rebirth), night >= 8);
-                    let &[first, second] = hive.cultures.prepared.as_slice() else {
-                        panic!("Automated Hive must prepare two cultures");
-                    };
+                    assert_eq!(hive.cultures.knows(Rush), night >= 8);
+                    let [first, second] = hive.cultures.prepared;
                     assert_ne!(first, second);
                     for culture in [first, second] {
                         assert!(hive.cultures.knows(culture));
@@ -657,6 +683,22 @@ mod tests {
                 .iter()
                 .all(|enemy| enemy.ability_state.pact_left == 5.)
         );
+
+        let mut battle = automated_setup(Rush);
+        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Rush));
+        for _ in 0..3 {
+            battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        }
+        battle.tick_automated_cultures(0.25);
+        assert!(spent(&battle, Rush));
+        assert!(
+            battle
+                .enemies
+                .iter()
+                .all(|enemy| enemy.ability_state.rush_left == 5.)
+        );
     }
 
     #[test]
@@ -729,18 +771,24 @@ mod tests {
             battle.hive.as_ref().unwrap().cultures.prepared,
             [Acid, Bloom]
         );
-        assert!(battle.issue(selection(Bloom, false)));
-        assert_eq!(battle.hive.as_ref().unwrap().cultures.prepared, [Acid]);
+        assert!(!battle.issue(selection(Bloom, false)));
+        assert_eq!(
+            battle.hive.as_ref().unwrap().cultures.prepared,
+            [Acid, Bloom]
+        );
         assert!(!cast(&mut battle, Acid));
         let bytes = save::encode_binary("Cultures", &battle).unwrap();
         let mut battle = save::load_bytes(&bytes).unwrap();
-        assert_eq!(battle.hive.as_ref().unwrap().cultures.prepared, [Acid]);
+        assert_eq!(
+            battle.hive.as_ref().unwrap().cultures.prepared,
+            [Acid, Bloom]
+        );
         battle.start_night();
         assert!(!battle.issue(selection(Bloom, true)));
         assert!(!battle.issue(selection(Acid, false)));
         assert!(!cast(&mut battle, Acid));
         remains(&mut battle, Kind::WoodAnt, Vec2::Y * (FORT + 20.), 0.5);
-        assert!(!cast(&mut battle, Bloom));
+        assert!(!cast(&mut battle, Molt));
         assert!(!battle.apply_order(
             Side::Outpost,
             PlayerOrder::Hive(Order::ActivateCulture(Acid))
@@ -756,7 +804,7 @@ mod tests {
         assert_eq!(battle.phase, Phase::Day);
         let hive = battle.hive.as_ref().unwrap();
         assert!(!hive.cultures.spent(Acid));
-        assert_eq!(hive.cultures.prepared, [Acid]);
+        assert_eq!(hive.cultures.prepared, [Acid, Bloom]);
     }
 
     #[test]
@@ -819,7 +867,7 @@ mod tests {
     fn acid_leaves_distant_casualties_for_rebirth() {
         let mut battle = setup();
         battle.build_fence();
-        battle.hive.as_mut().unwrap().cultures.prepared = vec![Acid, Rebirth];
+        battle.hive.as_mut().unwrap().cultures.prepared = [Acid, Rebirth];
         battle.start_night();
         let pos = Vec2::X * (FENCE + 24.);
         let inside = Vec2::new(54., 70.);
@@ -845,7 +893,7 @@ mod tests {
     #[test]
     fn pact_and_molt_affect_only_active_brood_and_pact_expires() {
         let mut battle = setup();
-        battle.hive.as_mut().unwrap().cultures.prepared = vec![Pact, Molt];
+        battle.hive.as_mut().unwrap().cultures.prepared = [Pact, Molt];
         battle.start_night();
         let pos = Vec2::Y * 900.;
         battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
@@ -869,13 +917,62 @@ mod tests {
     }
 
     #[test]
+    fn spore_rush_speeds_up_active_brood_and_expires() {
+        let mut battle = setup();
+        battle.hive.as_mut().unwrap().cultures.prepared = [Rush, Molt];
+        battle.start_night();
+        assert!(!cast(&mut battle, Rush));
+        let pos = Vec2::Y * 900.;
+        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        battle.spawn_enemy(Kind::FireWasp, false, pos, EnemyState::Advance);
+        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Emerging(0.));
+        remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        let speeds = [
+            battle.enemies[0].movement_speed(false),
+            battle.enemies[1].movement_speed(false),
+        ];
+        let resources = battle.hive.as_ref().unwrap().resources;
+        assert_eq!(battle.culture_preview(Rush), Some(CulturePreview::Count(2)));
+        assert!(cast(&mut battle, Rush));
+        assert!(!cast(&mut battle, Rush));
+        let hive = battle.hive.as_ref().unwrap();
+        let [resin, essence] = Rush.cost();
+        assert_eq!(
+            hive.resources,
+            [resources[0], resources[1] - resin, resources[2] - essence]
+        );
+        assert_eq!(hive.charges, 2);
+        assert_eq!(battle.culture_seconds_left(Rush), Some(5.));
+        for (i, speed) in speeds.into_iter().enumerate() {
+            assert!((battle.enemies[i].movement_speed(false) - speed * 1.4).abs() < 1e-4);
+        }
+        assert!(
+            battle.enemies[2..]
+                .iter()
+                .all(|enemy| enemy.ability_state.rush_left == 0.)
+        );
+
+        battle.lan = true;
+        let bytes = save::encode_binary("Spore rush", &battle).unwrap();
+        let mut battle = save::load_bytes(&bytes).unwrap();
+        assert_eq!(battle.culture_seconds_left(Rush), Some(5.));
+        for _ in 0..101 {
+            battle.move_enemies(0.05);
+        }
+        assert_eq!(battle.culture_seconds_left(Rush), None);
+        for (i, speed) in speeds.into_iter().enumerate() {
+            assert!((battle.enemies[i].movement_speed(false) - speed).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn echo_follows_redirect_and_does_not_change_the_standing_army() {
         for kind in [Kind::WoodAnt, Kind::DustMite, Kind::NeedleThrips] {
             let mut battle = setup();
             battle.hive = Some(Default::default());
             let hive = battle.hive.as_mut().unwrap();
             hive.apply_cheat(true);
-            hive.cultures.prepared = vec![Echo, Molt];
+            hive.cultures.prepared = [Echo, Molt];
             let hatch = hive.hatch_for_purchase(kind);
             assert!(hive.apply(Order::AddBrood(hatch, 1), false, 0.));
             battle.start_night();

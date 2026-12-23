@@ -8,9 +8,7 @@ use bevy::{
 use bevy_kira_audio::AudioSource;
 
 use crate::{
-    combat::{
-        Construction, EnemyMovement, FenceTier, Gun, Kind, Material, TrapKind, WallEquipment,
-    },
+    combat::{Construction, EnemyMovement, FenceTier, Gun, Kind, Material, TrapKind},
     hive::{
         Evolution, ScavengeRoute, Side, WorkerRole,
         animation::{BroodMotion, ColonySheet},
@@ -287,6 +285,7 @@ pub(crate) enum EngineeringArt {
     MetalBarrier,
     Gate,
     StoneBarrier,
+    SonicSpeaker,
 }
 
 impl From<TrapKind> for EngineeringArt {
@@ -314,7 +313,7 @@ impl From<FenceTier> for EngineeringArt {
 }
 
 impl EngineeringArt {
-    pub(crate) const COUNT: usize = Self::StoneBarrier as usize + 1;
+    pub(crate) const COUNT: usize = Self::SonicSpeaker as usize + 1;
     pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::Wood,
         Self::Generator,
@@ -336,6 +335,7 @@ impl EngineeringArt {
         Self::MetalBarrier,
         Self::Gate,
         Self::StoneBarrier,
+        Self::SonicSpeaker,
     ];
 
     pub(crate) fn image(self, art: &Art) -> &Handle<Image> {
@@ -347,6 +347,7 @@ impl EngineeringArt {
             Self::Generator => &art.props[2],
             Self::Tower => &art.tower,
             Self::Searchlight => &art.searchlight,
+            Self::SonicSpeaker => &art.sonic_speaker,
             Self::Mine => &art.mine,
             Self::Pit => &art.pit,
             Self::Fire => &art.fire_pot,
@@ -404,6 +405,9 @@ pub struct Art {
     pub stone_tower: Handle<Image>,
     pub searchlight: Handle<Image>,
     pub searchlight_overhead: Handle<Image>,
+    pub sonic_speaker: Handle<Image>,
+    pub sonic_speaker_overhead: Handle<Image>,
+    pub sonic_wave: Handle<Image>,
     pub beam: Handle<Image>,
     pub mine: Handle<Image>,
     pub stakes: Handle<Image>,
@@ -532,10 +536,7 @@ impl ConstructionSounds {
 
     pub(crate) fn source(&self, construction: Construction) -> &Handle<AudioSource> {
         match construction {
-            Construction::Weapon
-            | Construction::WallEquipment(WallEquipment::Watchtower | WallEquipment::Searchlight) => {
-                &self.weapon
-            }
+            Construction::Weapon | Construction::WallEquipment(_) => &self.weapon,
             Construction::WeaponUpgrade => &self.weapon_upgrade,
             Construction::Wall => &self.wall,
             Construction::Fence => &self.fence,
@@ -757,6 +758,9 @@ impl Art {
             stone_tower: image!("art/tower-stone.png"),
             searchlight: image!("art/searchlight.png"),
             searchlight_overhead: image!("art/searchlight-overhead.png"),
+            sonic_speaker: image!("art/sonic-speaker.png"),
+            sonic_speaker_overhead: image!("art/sonic-speaker-overhead.png"),
+            sonic_wave: image!("art/sonic-wave.png"),
             beam: image!("art/beam.png"),
             mine: image!("art/mine.png"),
             stakes: image!("art/wooden-stakes-planted.png"),

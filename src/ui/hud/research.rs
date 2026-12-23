@@ -55,10 +55,11 @@ const UTILITY: &[Node<Research>] = &[
     (AmmunitionWorks, 1, 2),
     (FuelRecovery, 1, 3),
     (SalvageSorting, 1, 4),
-    (SearchlightDesign, 2, 2),
+    (SonicSpeakerDesign, 2, 2),
     (TrapCapacity, 2, 3),
     (MetalBarriers, 2, 4),
     (GuardTowers, 3, 2),
+    (SearchlightDesign, 3, 1),
     (ExpandedTrapCapacity, 3, 3),
     (StoneBarriers, 3, 4),
 ];
@@ -483,6 +484,81 @@ fn illustration(view: &egui::Ui, texture: SizedTexture, art: Rect, locked: bool)
             Color32::WHITE
         })
         .paint_at(view, art);
+}
+
+#[test]
+fn research_titles_fit_at_full_font_size_for_both_factions() {
+    use crate::hive::Evolution;
+
+    let projects = Research::ALL
+        .into_iter()
+        .filter(|project| project.available_in_workshop())
+        .map(|project| {
+            let spec = project.spec();
+            (
+                spec.name,
+                spec.effect,
+                spec.points,
+                spec.scrap,
+                Glyph::Scrap,
+            )
+        })
+        .chain(Evolution::ALL.into_iter().map(|project| {
+            let spec = project.spec();
+            (
+                spec.name,
+                spec.effect,
+                spec.points,
+                spec.essence,
+                Glyph::Essence,
+            )
+        }))
+        .collect::<Vec<_>>();
+    let mut shrunk = Vec::new();
+    for scale in [1., 1.25, 2.] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        for &(name, effect, points, amount, currency) in &projects {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |view| {
+                // The card's artwork reaches its maximum width at this height.
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(CARD_WIDTH, 96.));
+                let response = view.interact(rect, view.id().with(name), Sense::hover());
+                let costs = [
+                    (Glyph::Research, points, points),
+                    (currency, amount, amount),
+                ];
+                technology_card(
+                    view,
+                    &response,
+                    TechnologyCard {
+                        name,
+                        effect,
+                        texture: None,
+                        fit_art: false,
+                        complete: false,
+                        locked: false,
+                        status: None,
+                        costs: &costs[usize::from(points == 0)..],
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            let title_size = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => {
+                        Some(text.galley.job.sections[0].format.font_id.size)
+                    }
+                    _ => None,
+                })
+                .expect(name);
+            if title_size < 16. {
+                shrunk.push((name, scale, title_size));
+            }
+        }
+    }
+    assert!(shrunk.is_empty(), "Shrunk research titles: {shrunk:?}");
 }
 
 #[test]

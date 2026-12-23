@@ -718,6 +718,7 @@ fn armored_boss_card_wraps_near_the_window_edge() {
         slow: 0.,
         burn: 0.,
         fence_contact_time: 0.,
+        confusion: None,
         state: EnemyState::Advance,
         death_origin: Default::default(),
     };

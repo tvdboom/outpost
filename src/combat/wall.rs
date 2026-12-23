@@ -197,6 +197,10 @@ impl Battle {
             if let Some(light) = &mut self.searchlights[tile.index()] {
                 light.active = false;
             }
+            if let Some(speaker) = &mut self.speakers[tile.index()] {
+                speaker.active = false;
+                speaker.wave_age = 0.;
+            }
         }
         self.update_wall_total();
         let (pos, life, size) = if collapse {

@@ -1043,6 +1043,11 @@ mod tests {
                 frame(battle, vec![Event::PointerMoved(pos), button(true)]);
                 frame(battle, vec![button(false)]);
             };
+            click(&mut battle, "Selected");
+            assert_eq!(
+                battle.hive.as_ref().unwrap().cultures.prepared,
+                [Culture::Bloom, Culture::Molt]
+            );
             click(&mut battle, "Unlock  ·  6 Essence");
             click(&mut battle, "Select");
             assert_eq!(
@@ -1991,7 +1996,7 @@ mod tests {
             frame(vec![Event::PointerMoved(first_card)]);
             frame(wheel(-1600.));
             let (scrolled, _, _, _) = frame(vec![]);
-            let last_card = position(&scrolled, "Relentless Swarm");
+            let last_card = position(&scrolled, "Swarm Rush");
             assert!((first_card.y - last_card.y).abs() < 3.);
             frame(wheel(1600.));
             let (output, _, _, _) = frame(vec![]);

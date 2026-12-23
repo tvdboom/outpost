@@ -2,7 +2,7 @@ use bevy::{math::bounding::Aabb2d, prelude::*};
 
 use crate::{
     combat::{
-        Battle, FENCE, FORT, FORT_SCALE, FencePanel, Phase, Searchlight, WALL_DEPTH,
+        Battle, FENCE, FORT, FORT_SCALE, FencePanel, Phase, Searchlight, SonicSpeaker, WALL_DEPTH,
         WALL_TILE_WIDTH, WallEquipment, WallTile, Watchtower,
     },
     hive::Side,
@@ -148,6 +148,7 @@ pub enum FortTarget {
     WallBuild(WallTile),
     Watchtower(WallTile),
     Searchlight(WallTile),
+    Speaker(WallTile),
     Site(Site),
     Antenna,
     Repair(RepairTarget),
@@ -195,6 +196,11 @@ impl FortTarget {
                     && battle.searchlight(tile).is_some()
                     && battle.wall_section(tile).integrity > 0.
             }
+            Self::Speaker(tile) => {
+                battle.phase != Phase::Lost
+                    && battle.speaker(tile).is_some()
+                    && battle.wall_section(tile).integrity > 0.
+            }
             Self::Watchtower(tile) => {
                 battle.phase != Phase::Lost
                     && battle.watchtower(tile).is_some()
@@ -226,8 +232,9 @@ impl FortTarget {
         {
             return Some(Self::Antenna);
         }
-        if let Some(target) =
-            Self::searchlight_at(battle, point).or_else(|| Self::watchtower_at(battle, point))
+        if let Some(target) = Self::searchlight_at(battle, point)
+            .or_else(|| Self::speaker_at(battle, point))
+            .or_else(|| Self::watchtower_at(battle, point))
         {
             return Some(target);
         }
@@ -311,6 +318,21 @@ impl FortTarget {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(tile, _)| Self::Searchlight(tile))
+    }
+
+    fn speaker_at(battle: &Battle, point: Vec2) -> Option<Self> {
+        let half_size = SonicSpeaker::SIZE * 0.5;
+        battle
+            .speakers()
+            .filter(|speaker| battle.wall_section(speaker.tile).integrity > 0.)
+            .filter_map(|speaker| {
+                let offset = point - speaker.position();
+                (offset.dot(speaker.tile.tangent()).abs() <= half_size.x
+                    && offset.dot(speaker.tile.outward()).abs() <= half_size.y)
+                    .then_some((speaker.tile, offset.length_squared()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(tile, _)| Self::Speaker(tile))
     }
 
     pub(crate) fn weapon_at(battle: &Battle, point: Vec2) -> Option<Self> {

@@ -152,7 +152,7 @@ impl Evolution {
                 broods: &[Kind::DiveDragonfly],
             },
             FlintwingBrood => EvolutionSpec {
-                name: "Flintwing Brood",
+                name: "Flintwings",
                 effect: "Hatch armored flintwings that dive on garrison troops.",
                 image: "flintwing-brood",
                 essence: 10,
@@ -197,7 +197,7 @@ impl Evolution {
                 broods: &[],
             },
             LayeredCarapace => EvolutionSpec {
-                name: "Layered Carapace",
+                name: "Layered Shell",
                 effect: "Armored brood gain 20% max health.",
                 image: "layered-carapace",
                 essence: 6,
@@ -206,7 +206,7 @@ impl Evolution {
                 broods: &[],
             },
             ScavengerCastes => EvolutionSpec {
-                name: "Biomass Foraging",
+                name: "Biomass Yield",
                 effect: "Each Biomass forager gathers 6 more Biomass.",
                 image: "scavenger-castes",
                 essence: 3,
@@ -215,7 +215,7 @@ impl Evolution {
                 broods: &[],
             },
             FermentationChamber => EvolutionSpec {
-                name: "Fermentation Chamber",
+                name: "Fermentation",
                 effect: "Prepare two cultures by day and activate each once per night.",
                 image: "fermentation-chamber",
                 essence: 5,
@@ -224,7 +224,7 @@ impl Evolution {
                 broods: &[],
             },
             NurseryExpansion => EvolutionSpec {
-                name: "Nursery Expansion",
+                name: "More Nurseries",
                 effect: "+4 daily breeding capacity.",
                 image: "nursery-expansion",
                 essence: 7,
@@ -242,7 +242,7 @@ impl Evolution {
                 broods: &[],
             },
             CrushingMandibles => EvolutionSpec {
-                name: "Crushing Mandibles",
+                name: "Strong Jaws",
                 effect: "Armored brood deal 12% more damage.",
                 image: "crushing-mandibles",
                 essence: 19,
@@ -251,7 +251,7 @@ impl Evolution {
                 broods: &[],
             },
             RelentlessSwarm => EvolutionSpec {
-                name: "Relentless Swarm",
+                name: "Swarm Rush",
                 effect: "Swarm brood move 15% faster. Stacks with Spring Tendons.",
                 image: "relentless-swarm",
                 essence: 24,
@@ -269,7 +269,7 @@ impl Evolution {
                 broods: &[],
             },
             RallyPheromones => EvolutionSpec {
-                name: "Rally Pheromones",
+                name: "Rally Scent",
                 effect: "Rally lasts 8s.",
                 image: "rally-pheromones",
                 essence: 21,
@@ -278,8 +278,8 @@ impl Evolution {
                 broods: &[],
             },
             ReinforcedCarapace => EvolutionSpec {
-                name: "Reinforced Carapace",
-                effect: "Layered Carapace grants 35% base health to armored brood.",
+                name: "Hard Shell",
+                effect: "Layered Shell grants 35% base health to armored brood.",
                 image: "reinforced-carapace",
                 essence: 13,
                 points: 13,
@@ -296,7 +296,7 @@ impl Evolution {
                 broods: &[],
             },
             DeepNurseries => EvolutionSpec {
-                name: "Deep Nurseries",
+                name: "Deep Nursery",
                 effect: "+4 daily breeding capacity.",
                 image: "deep-nurseries",
                 essence: 12,
@@ -395,7 +395,7 @@ impl Evolution {
                 broods: &[Kind::PulseCicada],
             },
             ShroudedBrood => EvolutionSpec {
-                name: "Shrouded Brood",
+                name: "Shroud Brood",
                 effect: "Hatch ash shrouds that carry cinder lances over walls and shorten searchlight beams.",
                 image: "shrouded-brood",
                 essence: 15,
@@ -404,7 +404,7 @@ impl Evolution {
                 broods: &[Kind::LanternMoth],
             },
             BurrowingBrood => EvolutionSpec {
-                name: "Burrowing Brood",
+                name: "Burrow Brood",
                 effect: "Hatch undermaws that guide light brood under moats and outer fences.",
                 image: "burrowing-brood",
                 essence: 6,
@@ -431,7 +431,7 @@ impl Evolution {
                 broods: &[Kind::Bombardier],
             },
             GravecoilBrood => EvolutionSpec {
-                name: "Gravecoil Brood",
+                name: "Gravecoils",
                 effect: "Hatch gravecoils that tunnel under moats and attack fences.",
                 image: "gravecoil-brood",
                 essence: 15,
@@ -440,7 +440,7 @@ impl Evolution {
                 broods: &[Kind::SlateCentipede],
             },
             ResinForaging => EvolutionSpec {
-                name: "Resin Foraging",
+                name: "Resin Yield",
                 effect: "Each Resin forager gathers 2 more Resin.",
                 image: "resin-foraging",
                 essence: 3,
@@ -449,7 +449,7 @@ impl Evolution {
                 broods: &[],
             },
             EssenceForaging => EvolutionSpec {
-                name: "Essence Foraging",
+                name: "Essence Yield",
                 effect: "Each Essence forager gathers 2 more Essence.",
                 image: "essence-foraging",
                 essence: 3,

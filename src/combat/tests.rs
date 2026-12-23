@@ -1132,6 +1132,7 @@ fn searchlights_let_turrets_engage_beyond_passive_sight() {
         Research::SurveyOptics,
         Research::WorkshopMethods,
         Research::SalvageSorting,
+        Research::SonicSpeakerDesign,
         Research::SearchlightDesign,
         Research::GuardTowers,
     ] {
@@ -1684,7 +1685,7 @@ fn wall_structures_use_free_slots_and_survive_a_save() {
     let weapon_tile = WallTile::at(Vec2::Y, Vec2::Y * FORT);
     assert!(matches!(
         battle.research_blocker(Research::GuardTowers),
-        Some(ResearchBlocker::Prerequisite(Research::SearchlightDesign))
+        Some(ResearchBlocker::Prerequisite(Research::SonicSpeakerDesign))
     ));
     assert!(matches!(
         battle.wall_equipment_blocker(tower, tower_tile),
@@ -1693,6 +1694,7 @@ fn wall_structures_use_free_slots_and_survive_a_save() {
     assert!(!battle.issue_fort(FortOrder::WallEquipment(tower, tower_tile)));
     assert!(!battle.place_wall_equipment(light, light_tile));
     battle.mark_researched(Research::SearchlightDesign);
+    battle.mark_researched(Research::SonicSpeakerDesign);
     assert!(!battle.issue_fort(FortOrder::WallEquipment(tower, tower_tile)));
 
     let spec = Research::GuardTowers.spec();
@@ -2056,7 +2058,7 @@ fn searchlight_power_scales_range_and_paid_fuel_time() {
 
     battle.fuel = 1;
     battle.set_searchlight_power(Some(tile), SearchlightPower::Low);
-    battle.tick_searchlights(4.);
+    battle.tick_searchlights(0.8);
     assert_eq!(battle.fuel, 0);
     let light = battle.searchlight(tile).unwrap();
     assert!(light.active);
@@ -2067,9 +2069,9 @@ fn searchlight_power_scales_range_and_paid_fuel_time() {
     assert_eq!(light.range(), 1100.);
     let distant = position + tile.outward() * 1000.;
     assert!(light.covers(distant));
-    battle.tick_searchlights(0.75);
+    battle.tick_searchlights(0.15);
     assert!(battle.searchlight(tile).unwrap().active);
-    battle.tick_searchlights(0.25);
+    battle.tick_searchlights(0.05);
     battle.tick_searchlights(0.01);
     assert!(!battle.searchlight(tile).unwrap().active);
 
@@ -5601,7 +5603,7 @@ fn metal_barrier_research_replaces_all_stakes_for_free_and_preserves_condition()
     battle.traps[0].charges = 2;
     assert_eq!(battle.traps[0].condition(), 0.5);
     let defenses = [
-        Research::SearchlightDesign,
+        Research::SonicSpeakerDesign,
         Research::TrapCapacity,
         Research::MetalBarriers,
     ];
@@ -7390,4 +7392,146 @@ fn a_siege_reserves_one_soldier_at_dusk() {
     assert_eq!(battle.phase, Phase::Night);
     assert_eq!(battle.guards.len(), 1);
     assert_eq!(battle.winner(), None);
+}
+
+#[test]
+fn sonic_speakers_share_wall_slots_and_scale_range_and_fuel_use() {
+    use super::orders::FortOrder;
+
+    let mut battle = Battle::new(true);
+    battle.scrap = 300;
+    battle.research_points = 50;
+    let equipment = WallEquipment::SonicSpeaker;
+    let tile = equipment.legacy_tile();
+    let second = WallEquipment::Watchtower.legacy_tile();
+    assert!(matches!(
+        battle.wall_equipment_blocker(equipment, tile),
+        Some(EngineeringBlocker::Research(Research::SonicSpeakerDesign))
+    ));
+    assert!(matches!(
+        battle.research_blocker(Research::SonicSpeakerDesign),
+        Some(ResearchBlocker::Prerequisite(Research::SalvageSorting))
+    ));
+    battle.mark_researched(Research::SalvageSorting);
+    assert!(matches!(
+        battle.research_blocker(Research::SearchlightDesign),
+        Some(ResearchBlocker::Prerequisite(Research::SonicSpeakerDesign))
+    ));
+    assert!(matches!(
+        battle.research_blocker(Research::GuardTowers),
+        Some(ResearchBlocker::Prerequisite(Research::SonicSpeakerDesign))
+    ));
+    battle.complete_research(Research::SonicSpeakerDesign);
+    assert!(battle.can_research(Research::SearchlightDesign));
+    assert!(battle.can_research(Research::GuardTowers));
+    battle.complete_research(Research::SearchlightDesign);
+    let scrap = battle.scrap;
+    assert!(battle.issue_fort(FortOrder::WallEquipment(equipment, tile)));
+    assert!(battle.issue_fort(FortOrder::WallEquipment(equipment, second)));
+    assert_eq!(battle.scrap, scrap - 2 * equipment.cost());
+    assert!(!battle.wall_equipment_slot_open(tile));
+    assert!(!battle.place_wall_equipment(WallEquipment::Searchlight, tile));
+    assert_eq!(battle.speaker(tile).unwrap().power, DefensePower::Standard);
+    assert!(battle.issue_fort(FortOrder::SellSpeaker(second)));
+    assert!(battle.wall_equipment_slot_open(second));
+    assert_eq!(
+        battle.scrap,
+        scrap - 2 * equipment.cost() + SonicSpeaker::SELL_VALUE
+    );
+
+    battle.issue_fort(FortOrder::Speaker(None, DefensePower::Off));
+    battle.start_night();
+    battle.fuel = 1;
+    battle.tick_speakers(1.);
+    assert_eq!(battle.fuel, 1);
+    assert!(!battle.speaker(tile).unwrap().active);
+    assert!(!battle.issue_fort(FortOrder::SellSpeaker(tile)));
+    battle.issue_fort(FortOrder::Speaker(Some(tile), DefensePower::Low));
+    battle.tick_speakers(1.25);
+    let low = battle.speaker(tile).unwrap();
+    assert!(low.active);
+    assert_eq!(battle.fuel, 0);
+    let origin = low.position();
+    let forward = tile.outward();
+    let chance = low.confusion_chance(origin + forward * low.range() * 0.5);
+    assert!(low.confusion_chance(origin + forward * 20.) > chance);
+    assert!(low.confusion_chance(origin + forward * low.range() * 0.95) < chance);
+    assert_eq!(
+        low.confusion_chance(origin + forward * (low.range() + 1.)),
+        0.
+    );
+    assert_eq!(low.confusion_chance(origin - forward * 20.), 0.);
+    assert_eq!(low.confusion_chance(origin + tile.tangent() * 100.), 0.);
+
+    battle.issue_fort(FortOrder::Speaker(None, DefensePower::High));
+    let high = battle.speaker(tile).unwrap();
+    assert!(high.range() > low.range());
+    assert!((high.confusion_chance(origin + forward * high.range() * 0.5) - chance).abs() < 0.0001);
+    assert!(high.confusion_chance(origin + forward * (low.range() + 1.)) > 0.);
+    battle.tick_speakers(0.3125);
+    assert!(battle.speaker(tile).unwrap().active);
+    battle.tick_speakers(0.01);
+    assert!(!battle.speaker(tile).unwrap().active);
+
+    let saved = ron::to_string(&battle).unwrap();
+    let mut restored: Battle = ron::from_str(&saved).unwrap();
+    assert_eq!(restored.speaker(tile).unwrap().power, DefensePower::High);
+    restored.fuel = 1;
+    restored.tick_speakers(0.05);
+    assert!(restored.speaker(tile).unwrap().active);
+    restored.hit_wall(tile, tile.center(), 1000.);
+    assert!(!restored.speaker(tile).unwrap().active);
+    restored.tick_speakers(0.05);
+    assert!(!restored.speaker(tile).unwrap().active);
+}
+
+#[test]
+fn sonic_confusion_wanders_and_expires_after_leaving_the_cone() {
+    let mut battle = Battle::new(true);
+    battle.mark_researched(Research::SonicSpeakerDesign);
+    battle.scrap = 100;
+    battle.hidden_scenery = u64::MAX;
+    let equipment = WallEquipment::SonicSpeaker;
+    let tile = equipment.legacy_tile();
+    assert!(battle.place_wall_equipment(equipment, tile));
+    battle.start_night();
+    battle.fuel = 10;
+    battle.set_speaker_power(Some(tile), DefensePower::Standard);
+    let speaker = battle.speaker(tile).unwrap();
+    let near = speaker.position() + tile.outward() * 55.;
+    let outside = speaker.position() + tile.tangent() * 110.;
+    battle.spawn_enemy(Kind::WoodAnt, false, near, EnemyState::Advance);
+    battle.spawn_enemy(Kind::WoodAnt, false, outside, EnemyState::Advance);
+    let mut confused = false;
+    for tick in 1..=200 {
+        let t = tick as f32 * 0.05;
+        assert!(!battle.enemies[1].update_confusion(&[speaker], t, 0.05));
+        if battle.enemies[0].update_confusion(&[speaker], t, 0.05) {
+            confused = true;
+            break;
+        }
+    }
+    assert!(confused);
+    let enemy = &mut battle.enemies[0];
+    let duration = enemy.confusion.unwrap().remaining;
+    assert!((1.8..=3.4).contains(&duration));
+    // Force an outward heading so movement can be checked without relying on a random angle.
+    enemy.confusion.as_mut().unwrap().heading = tile.outward();
+    battle.set_speaker_power(None, DefensePower::Off);
+    battle.move_enemies(0.05);
+    assert!(battle.enemies[0].pos.dot(tile.outward()) > near.dot(tile.outward()));
+    assert!(battle.enemies[0].confusion.is_some());
+    let saved = ron::to_string(&battle).unwrap();
+    let mut restored: Battle = ron::from_str(&saved).unwrap();
+    assert!(restored.enemies[0].confusion.is_some());
+    for _ in 0..80 {
+        if restored.enemies[0].confusion.is_none() {
+            break;
+        }
+        restored.move_enemies(0.05);
+    }
+    assert!(restored.enemies[0].confusion.is_none());
+    let pos = restored.enemies[0].pos;
+    restored.move_enemies(0.05);
+    assert!(restored.enemies[0].pos.dot(tile.outward()) < pos.dot(tile.outward()));
 }

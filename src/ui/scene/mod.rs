@@ -675,6 +675,7 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 | FortTarget::WallBuild(_)
                 | FortTarget::Watchtower(_)
                 | FortTarget::Searchlight(_)
+                | FortTarget::Speaker(_)
                 | FortTarget::Trap(_) => touch,
                 FortTarget::Mount(_) => false,
             });
@@ -2661,6 +2662,7 @@ mod tests {
                 slow: 0.,
                 burn: 0.,
                 fence_contact_time: 0.,
+                confusion: None,
                 state: EnemyState::Advance,
                 death_origin: DeathOrigin::default(),
             });
@@ -2924,6 +2926,7 @@ mod tests {
             slow: 0.,
             burn: 0.,
             fence_contact_time: 0.,
+            confusion: None,
             state: EnemyState::Advance,
             death_origin: DeathOrigin::default(),
         });

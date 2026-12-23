@@ -208,11 +208,11 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   2 Essence per matching forager. Separate branches unlock scavenging options and
   increase daily breeding capacity. Use the mouse wheel to move sideways through each tree.
 - **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Essence Foraging**,
-  then **Fermentation Chamber** to unlock six night cultures south of the queen.
+  then **Fermentation Chamber** to unlock seven night cultures south of the queen.
   The chamber starts with **Corpse bloom** and **Molt**
-  prepared. Unlock another culture of your choice for 6 Essence. Select up to two cultures
-  for the night. Selecting a third clears your oldest selection, and selecting a prepared
-  culture again clears it. Your choices carry over until you change them. All brood are infected
+  prepared. Unlock another culture of your choice for 6 Essence. Keep two cultures prepared
+  for the night. Selecting another culture replaces your oldest selection. Your choices carry
+  over until you change them. All brood are infected
   automatically. Each ability can be used once per night and costs Resin and Essence
   only when activated. Keep enough supplies after buying brood and research.
 - **Hatchery.** Browse all brood and filter by Swarm, Air, or Armor. Use + to buy one
@@ -289,6 +289,7 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 | Rebirth | 10 | 6 | The fallen creature with the highest breeding cost returns at half health where it died. |
 | Blood pact | 6 | 2 | Active brood trade 15% of current health for 50% more damage per strike for 5 seconds. |
 | Echo hatch | 12 | 6 | Duplicate the next scheduled creature for this night. Redirect moves both to the same approach. |
+| Spore rush | 5 | 3 | Active brood move 40% faster for 5 seconds. |
 
 Try sending a swarm into the fence during Opening. Wait for the first losses to turn
 green, then trigger Bloom as the Main attack arrives. The oldest remains break down

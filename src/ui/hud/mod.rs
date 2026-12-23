@@ -45,6 +45,7 @@ pub(crate) mod report;
 pub(crate) mod research;
 mod results;
 mod searchlight;
+mod speaker;
 pub(crate) mod status;
 pub(crate) mod trap_trigger;
 pub(crate) mod weapons;
@@ -195,6 +196,7 @@ pub fn draw(
                             FortTarget::WallBuild(_)
                                 | FortTarget::Watchtower(_)
                                 | FortTarget::Searchlight(_)
+                                | FortTarget::Speaker(_)
                                 | FortTarget::Trap(_)
                         )
                     )))
@@ -1142,7 +1144,7 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                         (jeep_effect_offset - weapons_effect_offset).abs() < 0.01,
                         "{size:?}"
                     );
-                    let defenses = ["Searchlight design", "Trap capacity", "Metal barriers"]
+                    let defenses = ["Sonic speaker", "Trap capacity", "Metal barriers"]
                         .map(|name| card_rect(&shapes, name));
                     assert!(
                         defenses
@@ -1152,12 +1154,12 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     assert!(text_rect(&shapes, "Efficient ballasts").is_none());
                     assert!(text_rect(&shapes, "Ammunition assembly").is_none());
                     assert!(text_rect(&shapes, "Extra bunks").is_none());
-                    assert!(visible(&shapes, "Requires Workshop methods"), "{size:?}");
-                    check_warning(&shapes, "Ammunition works", "Requires Workshop methods");
-                    let locked = text_rect(&shapes, "Ammunition works").unwrap().center();
+                    assert!(visible(&shapes, "Requires Lab methods"), "{size:?}");
+                    check_warning(&shapes, "Ammo works", "Requires Lab methods");
+                    let locked = text_rect(&shapes, "Ammo works").unwrap().center();
                     frame(vec![egui::Event::PointerMoved(locked)]);
                     let hovered = frame(vec![]);
-                    assert!(visible(&hovered, "Requires Workshop methods"), "{size:?}");
+                    assert!(visible(&hovered, "Requires Lab methods"), "{size:?}");
                     if size == [760., 570.] {
                         frame(
                             [egui::TouchPhase::Start, egui::TouchPhase::Move]
@@ -1191,8 +1193,8 @@ fn research_and_engineering_panels_keep_their_size_when_switching_tabs() {
                     );
                     shapes = frame(vec![]);
                     for (project, previous) in [
-                        ("Guard towers", "Searchlight design"),
-                        ("Expanded trap capacity", "Trap capacity"),
+                        ("Guard towers", "Sonic speaker"),
+                        ("Extra traps", "Trap capacity"),
                         ("Stone barriers", "Metal barriers"),
                     ] {
                         assert!(visible(&shapes, project), "{size:?} {project}");
@@ -2405,7 +2407,7 @@ fn battle_controls_apply_to_each_installed_type_and_searchlights_remain_individu
     let track = track_near(&hover, power);
     ui.hovered = None;
     let standard_tooltip = format!(
-        "Searchlight intensity\nStandard\nUses 1 fuel every 4 seconds.\n{}",
+        "Searchlight intensity\nStandard\nUses 1.25 fuel per second.\n{}",
         searchlight::INTENSITY_HINT,
     );
     for (pos, tooltip) in [
@@ -3912,6 +3914,56 @@ fn slider_changed(slider: &egui::Response, mixed: bool) -> bool {
 fn control_title(view: &mut egui::Ui, title: &str, hint: &str) -> egui::Response {
     view.label(RichText::new(title).size(12.).strong().color(ACCENT))
         .on_hover_text(hint)
+}
+
+fn intensity_controls(
+    view: &mut egui::Ui,
+    mut powers: impl Iterator<Item = crate::combat::DefensePower>,
+    title: &str,
+    hint: &str,
+    mixed_detail: &str,
+    fuel_interval: f32,
+) -> Option<crate::combat::DefensePower> {
+    use crate::combat::DefensePower;
+
+    let first = powers.next()?;
+    let mixed = powers.any(|power| power != first);
+    let title_id = control_title(view, title, hint).id;
+    let choices = DefensePower::ALL;
+    let mut index = first as u8;
+    let changed = defense_slider_row(
+        view,
+        &mut index,
+        mixed,
+        |view, index| {
+            view.add(egui::Slider::new(index, 0..=choices.len() as u8 - 1).show_value(false))
+                .labelled_by(title_id)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+        },
+        true,
+        |index, mixed| {
+            let power = choices[usize::from(index)];
+            let (summary, detail) = if mixed {
+                ("Mixed", mixed_detail.to_owned())
+            } else if power == DefensePower::Off {
+                (power.name(), "Uses no fuel.".to_owned())
+            } else {
+                let seconds = fuel_interval / power.fuel_multiplier();
+                let detail = if seconds <= 1. {
+                    let fuel_per_second = power.fuel_multiplier() / fuel_interval;
+                    format!("Uses {fuel_per_second} fuel per second.")
+                } else {
+                    format!("Uses 1 fuel every {seconds} seconds.")
+                };
+                (power.name(), detail)
+            };
+            (
+                summary.to_owned(),
+                format!("{title}\n{summary}\n{detail}\n{hint}"),
+            )
+        },
+    );
+    changed.then_some(choices[usize::from(index)])
 }
 
 fn firing_controls(

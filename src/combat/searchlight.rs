@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Battle, FORT, Phase, WallEquipment, WallTile};
 
+pub(crate) use super::DefensePower as SearchlightPower;
+
 const CONE_COSINE: f32 = 0.954;
 const RANGE: [f32; 3] = [880., 965., 1045.];
 const CLARITY: [u32; 3] = [8, 10, 12];
@@ -15,46 +17,6 @@ pub(crate) struct Clarity {
 impl Clarity {
     pub fn speed_multiplier(self) -> f32 {
         1. - self.slow as f32 / 100.
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum SearchlightPower {
-    Off,
-    Low,
-    #[default]
-    Standard,
-    High,
-}
-
-impl SearchlightPower {
-    pub(crate) const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Standard, Self::High];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Low => "Low",
-            Self::Standard => "Standard",
-            Self::High => "High",
-        }
-    }
-
-    pub(crate) fn range_multiplier(self) -> f32 {
-        match self {
-            Self::Off => 0.,
-            Self::Low => 0.75,
-            Self::Standard => 1.,
-            Self::High => 1.25,
-        }
-    }
-
-    pub(crate) fn fuel_multiplier(self) -> f32 {
-        match self {
-            Self::Off => 0.,
-            Self::Low => 0.5,
-            Self::Standard => 1.,
-            Self::High => 2.,
-        }
     }
 }
 
@@ -75,7 +37,7 @@ pub(crate) struct Searchlight {
 }
 
 impl Searchlight {
-    pub(crate) const FUEL_INTERVAL: f32 = 4.;
+    pub(crate) const FUEL_INTERVAL: f32 = 0.8;
     pub(crate) const SELL_VALUE: u32 = WallEquipment::Searchlight.cost() / 2;
     // The texture is centered on the swivel and the lens faces local +Y.
     pub(crate) const SIZE: Vec2 = Vec2::new(37.2, 54.);
@@ -225,8 +187,9 @@ impl Battle {
             .filter(|tile| WallEquipment::tiles().any(|slot| slot == *tile))
             .unwrap_or_else(|| equipment.legacy_tile());
         let mut light = Searchlight::new(tile);
-        // Older lights billed after operating, so keep any time already used on the meter.
-        light.fuel_remaining = -self.beam_fuel;
+        // Older lights billed after operating at one fuel per four seconds.
+        // Preserve the fuel owed under that rate when restoring the old meter.
+        light.fuel_remaining = -self.beam_fuel * (Searchlight::FUEL_INTERVAL / 4.);
         if self.phase == Phase::Night && self.beam_aim.dot(tile.outward()) > 0. {
             light.aim = self.beam_aim;
             light.active = self.beam && self.wall_section(tile).integrity > 0.;

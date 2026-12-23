@@ -40,6 +40,8 @@ pub(crate) enum FortOrder {
     PlaceBarrierLine(TrapKind, Vec2, Vec2),
     SellBarriers(u64, u64),
     SellSearchlight(WallTile),
+    SellSpeaker(WallTile),
+    Speaker(Option<WallTile>, DefensePower),
 }
 
 impl Battle {
@@ -213,6 +215,12 @@ impl Battle {
             }
             FortOrder::Searchlight(tile, power) if tile.is_none_or(valid_tile) => {
                 self.set_searchlight_power(tile, power)
+            }
+            FortOrder::SellSpeaker(tile) if day && valid_tile(tile) => {
+                return self.sell_speaker(tile);
+            }
+            FortOrder::Speaker(tile, power) if tile.is_none_or(valid_tile) => {
+                self.set_speaker_power(tile, power)
             }
             FortOrder::FencePower if !day => self.toggle_fence_power(),
             FortOrder::TrapTrigger(kind, trigger) => match kind {

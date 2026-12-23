@@ -24,6 +24,8 @@ pub(crate) struct BroodAbilityState {
     pub(crate) consumed: bool,
     #[serde(default)]
     pub(crate) pact_left: f32,
+    #[serde(default)]
+    pub(crate) rush_left: f32,
     #[serde(skip)]
     shell_guarding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
