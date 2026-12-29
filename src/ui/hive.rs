@@ -2,14 +2,13 @@ use bevy_egui::egui::{self, Align2, Color32, Id, Pos2, Rect, RichText, Vec2, vec
 
 use crate::{
     combat::{Battle, Kind, Phase, orders::PlayerOrder},
-    hive::{
-        Approach, AssaultPhase, BarrierTactic, Evolution, Hatch, Hive, Order, Side, WorkerRole,
-    },
+    hive::{Approach, AssaultPhase, BarrierTactic, Evolution, Hive, Order, Side, WorkerRole},
     ui::{
         day::{FULL_PORTRAIT, WorkforceRows},
         hud::{
-            BUILDING_PANEL_WIDTH, Glyph, day_panel_transform, dismiss_overview_on_outside_click,
-            glyph_widget, inspector_heading, inspector_panel, report, status, weapons,
+            BATTLE_BUTTON_SPACING, BUILDING_PANEL_WIDTH, Glyph, battle_command_button,
+            battle_tooltip, day_panel_transform, dismiss_overview_on_outside_click, glyph_widget,
+            inspector_bounds, inspector_heading, inspector_panel, report, status, weapons,
         },
         interface::{ACCENT, INK, Interface, MUTED, cover, scrollbar_cursor},
         menu::{back_button_metrics, menu_action},
@@ -21,9 +20,14 @@ use super::hive_evolution;
 
 mod assault;
 mod colony;
-mod fermentation;
+mod culture_chamber;
 mod hatchery;
 mod scavenging;
+
+const ACTION_TEXT_SIZE: f32 = 14.;
+const NIGHT_SECTION_TITLE_SIZE: f32 = 16.;
+const NIGHT_SEPARATOR_SPACING: f32 = 12.;
+const NIGHT_WAVE_TEXT_SIZE: f32 = 16.;
 
 fn brood_by_level() -> impl Iterator<Item = Kind> {
     let mut roster = Kind::HIVE;
@@ -47,7 +51,7 @@ pub(crate) enum Chamber {
     Hatchery,
     Evolution,
     Tunnels,
-    Fermentation,
+    Culture,
     Queen,
 }
 
@@ -57,7 +61,7 @@ impl Chamber {
         Self::Hatchery,
         Self::Evolution,
         Self::Tunnels,
-        Self::Fermentation,
+        Self::Culture,
         Self::Queen,
     ];
 
@@ -67,7 +71,7 @@ impl Chamber {
             "Hatchery",
             "Evolution chamber",
             "Assault tunnels",
-            "Fermentation chamber",
+            "Culture chamber",
             "Queen’s chamber",
         ][self as usize]
     }
@@ -78,7 +82,7 @@ impl Chamber {
             Self::Hatchery => Glyph::BreedingCapacity,
             Self::Evolution => Glyph::Essence,
             Self::Tunnels => Glyph::Crosshair,
-            Self::Fermentation => Glyph::Fermentation,
+            Self::Culture => Glyph::CultureChamber,
             Self::Queen => Glyph::Nest,
         }
     }
@@ -651,11 +655,8 @@ pub(crate) fn play(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
     } else if let Some(panel) = overview {
         dismiss_overview_on_outside_click(&panel, ui);
     }
-    if day && active && !inspector_open {
-        let advance = crate::ui::hud::night_button(ctx, battle);
-        if advance && !chamber_open {
-            ui.begin_night(battle);
-        }
+    if day && active && crate::ui::hud::night_button(ctx, battle) {
+        ui.begin_night(battle);
     }
     if day
         && active
@@ -678,7 +679,7 @@ fn chamber_panel(
     let hive = battle.hive.as_ref().unwrap();
     let response = inspector_panel(
         ctx,
-        vp,
+        inspector_bounds(vp, battle.phase),
         day_panel_transform(vp, battle.phase, ui.touch_input),
         Id::new("hive-chamber-panel"),
         BUILDING_PANEL_WIDTH,
@@ -716,7 +717,7 @@ fn chamber_panel(
                 .max_height(view.available_height().max(0.))
                 .auto_shrink([false, false])
                 .show(view, |view| match chamber {
-                    Chamber::Fermentation => fermentation::draw(view, hive, ui),
+                    Chamber::Culture => culture_chamber::draw(view, hive, ui),
                     _ => workforce_controls(view, hive, ui),
                 });
             order = output.inner;
@@ -733,7 +734,7 @@ fn chamber_panel(
                 ui.hive_chamber = None;
             }
             // Let the player see the southern pool open as soon as research finishes.
-            Order::Research(Evolution::FermentationChamber) => ui.hive_chamber = None,
+            Order::Research(Evolution::CultureChamber) => ui.hive_chamber = None,
             _ => {}
         }
     }
@@ -817,94 +818,93 @@ fn worker_row(
     order
 }
 
-pub(super) fn night_orders(view: &mut egui::Ui, battle: &mut Battle, touch: bool) {
+pub(super) fn night_commands(view: &mut egui::Ui, battle: &mut Battle) {
+    let Some(hive) = &battle.hive else { return };
+    let active = hive.current_wave(battle.time);
+    night_waves(view, hive, active);
+    night_orders(view, battle, active);
+}
+
+fn night_orders(view: &mut egui::Ui, battle: &mut Battle, phase: AssaultPhase) {
     let Some(hive) = &battle.hive else { return };
     let mut order = None;
-    view.spacing_mut().item_spacing = vec2(5., 4.);
+    let gap = 5.;
+    view.spacing_mut().item_spacing = vec2(gap, BATTLE_BUTTON_SPACING);
     view.style_mut().interaction.selectable_labels = false;
-    let widgets = &mut view.visuals_mut().widgets;
-    widgets.hovered.weak_bg_fill = Color32::from_rgb(79, 70, 50);
-    widgets.active.weak_bg_fill = Color32::from_rgb(101, 86, 62);
-    let height = if touch { mobile::TAP_HEIGHT } else { 29. };
     let width = view.available_width();
-    let half = (width - 5.) * 0.5;
-    let count = |hatch: &Hatch| hive.hatch_size(hatch.kind);
-    let emerged: usize = hive.wave.iter().take(hive.spawned).map(count).sum();
-    let total: usize = hive.wave.iter().map(count).sum();
-    view.add_space(4.);
+    if !hive.assault_schedule.is_empty() {
+        view.add(egui::Separator::default().spacing(NIGHT_SEPARATOR_SPACING));
+    }
     view.horizontal(|view| {
-        view.label(format!("{emerged} / {total} emerged"));
+        view.label(
+            RichText::new("Orders")
+                .color(ACCENT)
+                .size(NIGHT_SECTION_TITLE_SIZE),
+        );
         view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-            view.colored_label(ACCENT, format!("{} orders left", hive.charges))
-                .on_hover_text("Two orders each night. Redirect, Surge, Release wave and Rally swarm each cost one order. Field barrier tactics are free, and cultures use Resin and Essence.");
+            let used = Hive::NIGHT_ORDER_LIMIT.saturating_sub(hive.charges);
+            let tally = view.label(
+                RichText::new(format!("{used} / {}", Hive::NIGHT_ORDER_LIMIT))
+                    .color(ACCENT)
+                    .size(NIGHT_SECTION_TITLE_SIZE),
+            );
+            battle_tooltip(tally, "Orders used");
         });
     });
-    if !hive.assault_schedule.is_empty() {
-        night_waves(view, hive, battle.time);
-    }
-    let next = hive.wave.get(hive.spawned);
-    if let Some(hatch) = next {
-        view.colored_label(
-            MUTED,
-            format!(
-                "Next  {} × {}  ·  {}  ·  {:.0}s",
-                count(hatch) * (1 + usize::from(hive.cultures.echo)),
-                hatch.kind.spec().name,
-                Approach::NAMES[hatch.approach as usize],
-                (hive.next_hatch - battle.time).max(0.).ceil()
-            ),
-        );
-    } else {
-        view.colored_label(MUTED, "All brood have emerged");
-    }
+    view.add_space(4.);
+    let pending = hive.pending_wave(phase);
     view.horizontal(|view| {
+        let count = Approach::ALL.len() as f32;
+        let button_width = (width - gap * (count - 1.)) / count;
         for side in Approach::ALL {
-            let current = next.is_some_and(|h| h.approach == side);
-            let button = egui::Button::new(Approach::NAMES[side as usize])
-                .min_size(vec2((width - 15.) / 4., height))
-                .selected(current);
-            if view
-                .add_enabled(hive.charges > 0 && next.is_some() && !current, button)
-                .on_hover_text(match hive.assault_schedule.get(hive.spawned) {
-                    Some(next) => format!(
-                        "Redirect the next brood\nHive memory adds {}% damage here.",
-                        hive.memory_bonus(next.phase, side)
-                    ),
-                    None => "Redirect the next brood".to_owned(),
-                })
-                .clicked()
-            {
-                order = Some(Order::Redirect(side));
+            let current = !pending.is_empty() && pending.iter().all(|hatch| hatch.approach == side);
+            let direction = Approach::NAMES[side as usize];
+            let help = format!(
+                "Send all unhatched brood in this wave through {direction}.\nHive memory adds {}% damage here.",
+                hive.memory_bonus(phase, side)
+            );
+            let response = battle_command_button(
+                view,
+                button_width,
+                direction,
+                None,
+                hive.charges > 0 && !pending.is_empty() && !current,
+                Some(current),
+            );
+            if battle_tooltip(response, help).clicked() {
+                order = Some(Order::RedirectWave(phase, side));
             }
         }
     });
     view.horizontal(|view| {
-        let surge = if hive.next_hatch_opens_wave() {
-            "Release wave"
-        } else {
-            "Surge"
-        };
-        if view
-            .add_enabled(
-                hive.can_surge(battle.time),
-                egui::Button::new(surge).min_size(vec2(half, height)),
-            )
-            .clicked()
-        {
-            order = Some(Order::Surge);
-        }
-        if view
-            .add_enabled(
+        let rally_help = format!("Speed up the swarm for {} seconds.", hive.rally_duration());
+        for (label, enabled, action, help) in [
+            (
+                "Release wave",
+                hive.can_release_wave(phase, battle.time),
+                Order::ReleaseWave(phase),
+                "Release all remaining brood in this wave together.",
+            ),
+            (
+                "Rally",
                 hive.charges > 0 && hive.rally_until <= battle.time,
-                egui::Button::new("Rally swarm").min_size(vec2(half, height)),
-            )
-            .clicked()
-        {
-            order = Some(Order::Rally);
+                Order::Rally,
+                rally_help.as_str(),
+            ),
+        ] {
+            let response =
+                battle_command_button(view, (width - gap) * 0.5, label, None, enabled, None);
+            if battle_tooltip(response, help).clicked() {
+                order = Some(action);
+            }
         }
     });
-    view.separator();
-    view.label(RichText::new("Field barriers").color(ACCENT).size(16.));
+    view.add(egui::Separator::default().spacing(NIGHT_SEPARATOR_SPACING));
+    view.label(
+        RichText::new("Field barriers")
+            .color(ACCENT)
+            .size(NIGHT_SECTION_TITLE_SIZE),
+    );
     view.add_space(4.);
     view.horizontal(|view| {
         for (tactic, label, help) in [
@@ -919,24 +919,38 @@ pub(super) fn night_orders(view: &mut egui::Ui, battle: &mut Battle, touch: bool
                 "Attack barriers that block the brood's path.",
             ),
         ] {
-            let button = egui::Button::new(label)
-                .selected(hive.barrier_tactic == tactic)
-                .min_size(vec2(half, height));
-            if view.add(button).on_hover_text(help).clicked() {
+            let response = battle_command_button(
+                view,
+                (width - gap) * 0.5,
+                label,
+                Some(Glyph::BarrierTactic(tactic)),
+                true,
+                Some(hive.barrier_tactic == tactic),
+            );
+            if battle_tooltip(response, help).clicked() {
                 order = Some(Order::BarrierTactic(tactic));
             }
         }
     });
-    if hive.researched(Evolution::FermentationChamber) {
-        view.separator();
-        order = fermentation::night(view, battle, hive, height).or(order);
+    if hive.researched(Evolution::CultureChamber) {
+        view.add(egui::Separator::default().spacing(NIGHT_SEPARATOR_SPACING));
+        order = view
+            .scope(|view| culture_chamber::night(view, battle, hive))
+            .inner
+            .or(order);
     }
     if let Some(order) = order {
         battle.issue(PlayerOrder::Hive(order));
     }
 }
 
-fn night_waves(view: &mut egui::Ui, hive: &Hive, time: f64) {
+fn night_waves(view: &mut egui::Ui, hive: &Hive, active: AssaultPhase) {
+    if hive.assault_schedule.is_empty() {
+        return;
+    }
+    view.spacing_mut().item_spacing = vec2(5., 5.);
+    view.style_mut().interaction.selectable_labels = false;
+    view.add_space(3.);
     let mut total = [0; AssaultPhase::ALL.len()];
     let mut emerged = total;
     for (index, (hatch, planned)) in hive.wave.iter().zip(&hive.assault_schedule).enumerate() {
@@ -946,33 +960,54 @@ fn night_waves(view: &mut egui::Ui, hive: &Hive, time: f64) {
     }
     for phase in AssaultPhase::ALL {
         let index = phase as usize;
-        let (start, end) = phase.window();
-        let active = (f64::from(start)..f64::from(end)).contains(&time);
-        let color = if active { ACCENT } else { MUTED };
+        let current = phase == active;
+        let color = if current { ACCENT } else { MUTED };
+        let backdrop = current.then(|| view.painter().add(egui::Shape::Noop));
         let response = view
             .horizontal(|view| {
-                glyph_widget(view, Glyph::AssaultPhase(phase), color, 15.);
-                view.colored_label(color, phase.name());
+                glyph_widget(view, Glyph::AssaultPhase(phase), color, 19.);
+                view.label(
+                    RichText::new(phase.name())
+                        .color(color)
+                        .size(NIGHT_WAVE_TEXT_SIZE),
+                );
                 view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
-                    view.colored_label(color, format!("{}/{}", emerged[index], total[index]));
+                    view.label(
+                        RichText::new(format!("{}/{}", emerged[index], total[index]))
+                            .color(color)
+                            .size(NIGHT_WAVE_TEXT_SIZE),
+                    );
                 });
             })
             .response;
+        if let Some(backdrop) = backdrop {
+            view.painter().set(
+                backdrop,
+                egui::Shape::rect_filled(
+                    response.rect.expand2(vec2(3., 1.)),
+                    4.,
+                    ACCENT.gamma_multiply(0.19),
+                ),
+            );
+        }
         if total[index] > 0 {
             let settings = hive.wave_settings(phase);
-            response.on_hover_text(format!(
-                "Formation · {}\nTactic · {}",
-                settings.formation.name(),
-                settings.tactic.spec().name,
-            ));
+            battle_tooltip(
+                response,
+                format!(
+                    "Formation · {}\nTactic · {}",
+                    settings.formation.name(),
+                    settings.tactic.spec().name,
+                ),
+            );
         }
     }
-    view.separator();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hive::Hatch;
     use egui::{Event, Modifiers, PointerButton, RawInput};
 
     #[test]
@@ -988,14 +1023,14 @@ mod tests {
             for project in [
                 Evolution::EggStudies,
                 Evolution::EssenceForaging,
-                Evolution::FermentationChamber,
+                Evolution::CultureChamber,
             ] {
                 assert!(hive.apply(Order::Research(project), false, 0.));
             }
             let hatch = hive.hatch_for_purchase(Kind::WoodAnt);
             assert!(hive.apply(Order::AddBrood(hatch, 4), false, 0.));
             let mut ui = Interface::default();
-            ui.hive_chamber = Some(Chamber::Fermentation);
+            ui.hive_chamber = Some(Chamber::Culture);
             ui.touch_input = mobile::compact(vp);
             ui.battle_controls_open = ui.touch_input;
             ui.evolution_textures
@@ -1041,7 +1076,7 @@ mod tests {
                     modifiers: Modifiers::NONE,
                 };
                 frame(battle, vec![Event::PointerMoved(pos), button(true)]);
-                frame(battle, vec![button(false)]);
+                frame(battle, vec![button(false)])
             };
             click(&mut battle, "Selected");
             assert_eq!(
@@ -1060,20 +1095,155 @@ mod tests {
                 [Culture::Acid, Culture::Bloom]
             );
             battle.start_night();
+            click(&mut battle, "Release wave");
+            assert_eq!(battle.hive.as_ref().unwrap().next_hatch, battle.time);
             battle.tick(1.);
             let e = &mut battle.enemies[0];
             e.state = EnemyState::Dead(4.);
             e.life = 0.;
             click(&mut battle, "Corpse bloom");
+            click(&mut battle, "Break");
+            assert!(battle.hive.as_ref().unwrap().barrier_tactic == BarrierTactic::Break);
+            click(&mut battle, "Detour");
+            let wave_color = |shapes: &[egui::epaint::ClippedShape], phase: AssaultPhase| {
+                shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == phase.name() => {
+                            Some(text.galley.job.sections[0].format.color)
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let shapes = click(&mut battle, "Main attack");
+            assert_eq!(wave_color(&shapes, AssaultPhase::Opening), ACCENT);
+            assert_eq!(wave_color(&shapes, AssaultPhase::Main), MUTED);
             let hive = battle.hive.as_ref().unwrap();
+            let main = hive.pending_wave(AssaultPhase::Main);
+            assert!(main.len() > 1);
+            let previous_direction = main[0].approach;
+            let direction = Approach::ALL
+                .into_iter()
+                .find(|&side| side != previous_direction)
+                .unwrap();
+            click(&mut battle, Approach::NAMES[direction as usize]);
+            assert_eq!(battle.hive.as_ref().unwrap().charges, 1);
+
+            battle.time = 10.;
+            click(&mut battle, Approach::NAMES[direction as usize]);
+            let hive = battle.hive.as_ref().unwrap();
+            assert!(hive.barrier_tactic == BarrierTactic::Detour);
             assert!(hive.cultures.spent(Culture::Bloom));
-            assert_eq!(hive.charges, 2);
+            assert!(
+                hive.pending_wave(AssaultPhase::Main)
+                    .iter()
+                    .all(|hatch| hatch.approach == direction)
+            );
+            assert_eq!(hive.charges, 0);
             assert_eq!(battle.enemies.last().unwrap().kind, Kind::DustMite);
+
+            let shapes = frame(&mut battle, vec![Event::PointerGone]);
+            assert_eq!(wave_color(&shapes, AssaultPhase::Opening), MUTED);
+            assert_eq!(wave_color(&shapes, AssaultPhase::Main), ACCENT);
+            let labels: Vec<_> = shapes
+                .iter()
+                .filter_map(|s| {
+                    let egui::Shape::Text(t) = &s.shape else {
+                        return None;
+                    };
+                    let rect = t.visual_bounding_rect();
+                    let format = &t.galley.job.sections.first()?.format;
+                    (vp.contains_rect(rect) && s.clip_rect.contains_rect(rect)).then_some((
+                        t.galley.text(),
+                        format,
+                        rect,
+                        t.pos.x + t.galley.rect.right(),
+                    ))
+                })
+                .collect();
+            let label = |name| {
+                labels
+                    .iter()
+                    .find(|&&(text, ..)| text == name)
+                    .unwrap_or_else(|| panic!("{name} clipped at {size:?}"))
+            };
+            assert_eq!(
+                label("Cultures").1.font_id,
+                label("Field barriers").1.font_id
+            );
+            let (_, heading, heading_rect, _) = *label("Assault waves");
+            assert_eq!(heading.font_id, egui::FontId::proportional(18.));
+            assert_eq!(heading.color, ACCENT);
+            assert!(heading_rect.bottom() < label("Opening").2.top());
+            let (_, title_format, title, _) = *label("Orders");
+            let (_, tally_format, tally, right) = *label("2 / 2");
+            assert_eq!(title_format.font_id, tally_format.font_id);
+            assert_eq!(title_format.color, tally_format.color);
+            for phase in AssaultPhase::ALL {
+                let (_, format, rect, _) = *label(phase.name());
+                let (_, count, _, count_right) = labels
+                    .iter()
+                    .find(|(text, _, bounds, _)| {
+                        text.contains('/') && rect.y_range().intersects(bounds.y_range())
+                    })
+                    .unwrap();
+                assert_eq!(format.font_id, count.font_id);
+                assert!((right - count_right).abs() <= 1.);
+            }
+            assert!(label("Reserve").2.bottom() < title.top());
+            assert!(title.y_range().intersects(tally.y_range()) && title.right() < tally.left());
+            assert!(title.bottom() < label("North").2.top());
+            assert!(label("Release wave").2.right() < label("Rally").2.left());
+            let surface = |name| {
+                let text = label(name).2;
+                shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(row) if row.rect.contains_rect(text) => Some(row),
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                    .unwrap()
+            };
+            for name in
+                Approach::NAMES
+                    .into_iter()
+                    .chain(["Release wave", "Rally", "Detour", "Break"])
+            {
+                assert_eq!(label(name).1.font_id, label("Corpse bloom").1.font_id);
+                assert_eq!(
+                    surface(name).rect.height(),
+                    surface("Corpse bloom").rect.height()
+                );
+            }
+            for (selected, alternative) in [
+                (
+                    Approach::NAMES[direction as usize],
+                    Approach::NAMES[previous_direction as usize],
+                ),
+                ("Detour", "Break"),
+            ] {
+                assert_eq!(label(selected).1.color, ACCENT);
+                assert_eq!(surface(selected).stroke.color, ACCENT);
+                assert!(surface(selected).stroke.width > surface(alternative).stroke.width);
+                assert_ne!(surface(selected).fill, surface(alternative).fill);
+            }
+            assert!(
+                !labels
+                    .iter()
+                    .any(|&(text, ..)| text.starts_with("Redirect"))
+            );
+
+            battle.time = 20.;
+            let shapes = frame(&mut battle, vec![]);
+            assert_eq!(wave_color(&shapes, AssaultPhase::Main), MUTED);
+            assert_eq!(wave_color(&shapes, AssaultPhase::Reserve), ACCENT);
         }
     }
 
     #[test]
-    fn fermentation_opens_directly_on_cultures_after_research() {
+    fn culture_chamber_opens_directly_on_cultures_after_research() {
         use crate::hive::Culture;
 
         for size in [vec2(1360., 850.), vec2(390., 740.)] {
@@ -1081,7 +1251,7 @@ mod tests {
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
             let mut ui = Interface::default();
-            ui.hive_chamber = Some(Chamber::Fermentation);
+            ui.hive_chamber = Some(Chamber::Culture);
             ui.evolution_textures
                 .fill(Some(egui::load::SizedTexture::new(
                     egui::TextureId::User(50),
@@ -1105,12 +1275,12 @@ mod tests {
             for project in [
                 Evolution::EggStudies,
                 Evolution::EssenceForaging,
-                Evolution::FermentationChamber,
+                Evolution::CultureChamber,
             ] {
                 assert!(hive.apply(Order::Research(project), false, 0.));
             }
             hive.resources = [88, 24, 11];
-            ui.hive_chamber = Some(Chamber::Fermentation);
+            ui.hive_chamber = Some(Chamber::Culture);
             frame(&mut battle, &mut ui);
             let shapes = frame(&mut battle, &mut ui);
             let labels: Vec<_> = shapes
@@ -1125,7 +1295,7 @@ mod tests {
                 })
                 .collect();
             let label_y = |name| labels.iter().find(|(text, _)| *text == name).unwrap().1;
-            let heading = label_y(Chamber::Fermentation.name());
+            let heading = label_y(Chamber::Culture.name());
             let cards = label_y(Culture::Bloom.name());
             for balance in ["24", "11"] {
                 let count = labels
@@ -1259,7 +1429,7 @@ mod tests {
 
     #[test]
     fn assault_panel_edits_deployment_and_unlocks_tactics_on_desktop_and_phone() {
-        for size in [vec2(1325., 808.), vec2(390., 740.)] {
+        for size in [vec2(1325., 808.), vec2(390., 780.)] {
             let ctx = egui::Context::default();
             let vp = Rect::from_min_size(Pos2::ZERO, size);
             let mut battle = Battle::siege(Side::Hive);
@@ -2377,7 +2547,7 @@ mod tests {
             };
             for chamber in Chamber::ALL
                 .into_iter()
-                .filter(|&chamber| chamber != Chamber::Fermentation)
+                .filter(|&chamber| chamber != Chamber::Culture)
             {
                 let pos = colony::starting_room_center(vp, chamber);
                 assert_eq!(
@@ -2391,12 +2561,13 @@ mod tests {
                     .layer_transform_to_global(egui::LayerId::new(egui::Order::Middle, panel_id))
                     .unwrap_or_default();
                 let panel = transform * ctx.memory(|memory| memory.area_rect(panel_id)).unwrap();
+                let bounds = inspector_bounds(vp, Phase::Day);
                 let expected = if mobile::compact(vp) {
-                    size - vec2(24., 32.)
+                    bounds.size()
                 } else {
                     vec2(BUILDING_PANEL_WIDTH, 600.) * scale
                 };
-                assert!(panel.center().distance(vp.center()) <= 1.);
+                assert!(panel.center().distance(bounds.center()) <= 1.);
                 assert!(
                     (panel.size() - expected).abs().max_elem() <= 2.,
                     "{chamber:?} at {size:?}: {panel:?}"

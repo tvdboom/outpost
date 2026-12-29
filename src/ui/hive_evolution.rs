@@ -48,7 +48,7 @@ const UTILITY: &[Node<Evolution>] = &[
     (ScavengerCastes, 1, 0),
     (ResinForaging, 1, 1),
     (EssenceForaging, 1, 2),
-    (FermentationChamber, 2, 2),
+    (CultureChamber, 2, 2),
     (ScentTrails, 0, 3),
     (SafePassage, 1, 3),
     (GuidedSearch, 2, 3),
@@ -92,9 +92,9 @@ pub(super) fn draw(
             view,
             ("evolution-tree", tab),
             nodes,
-            |view, height, size| {
+            |view, card_size, size| {
                 let (canvas, _) = view.allocate_exact_size(size, Sense::hover());
-                let bounds = |column, row| card_bounds(canvas, height, column, row);
+                let bounds = |column, row| card_bounds(canvas, card_size, column, row);
                 for &(project, column, row) in nodes {
                     if let Some(parent) = project.spec().prerequisite {
                         let &(_, parent_column, parent_row) = nodes
@@ -219,11 +219,8 @@ fn utility_keeps_one_foraging_upgrade_per_resource_and_one_chamber_unlock() {
         assert!(UTILITY.contains(&(project, 1, row)));
         assert_eq!(project.spec().prerequisite, Some(EggStudies));
     }
-    assert!(UTILITY.contains(&(FermentationChamber, 2, 2)));
-    assert_eq!(
-        FermentationChamber.spec().prerequisite,
-        Some(EssenceForaging)
-    );
+    assert!(UTILITY.contains(&(CultureChamber, 2, 2)));
+    assert_eq!(CultureChamber.spec().prerequisite, Some(EssenceForaging));
     assert!(
         UTILITY
             .iter()

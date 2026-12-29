@@ -100,7 +100,7 @@ impl Perimeter {
         (collapsed, damage_taken)
     }
 
-    fn panel_capacity(&self) -> f32 {
+    pub(super) fn panel_capacity(&self) -> f32 {
         self.max_health() / PANELS_PER_SIDE as f32
     }
 

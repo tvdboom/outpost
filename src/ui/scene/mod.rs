@@ -303,6 +303,15 @@ pub fn camera_input(
     {
         ui.paused = !ui.paused;
     } else if keyboard.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
+        && !ui.overview_open()
+        && ui.selected.is_none()
+        && ui.hive_chamber.is_none()
+        && ui.tapped_mount.is_none()
+        && ui.mount_popover.is_none()
+        && ui.engineering_popover.is_none()
+        && ui.antenna_popover.is_none()
+        && ui.repair_popover.is_none()
+        && !ui.editing_traps()
         && !egui_context
             .as_ref()
             .is_some_and(|ctx| ctx.text_edit_focused())
@@ -1988,6 +1997,39 @@ mod tests {
         app.world_mut().spawn(Window::default());
         app.world_mut().spawn((Camera2d, FieldCamera));
         app
+    }
+
+    #[test]
+    fn enter_leaves_preparation_panels_open_and_starts_the_night_after_they_close() {
+        for side in Side::ALL {
+            let mut app = camera_app();
+            let mut battle = Battle::siege(side);
+            battle.hive.as_mut().unwrap().grant_brood(1);
+            app.insert_resource(battle);
+            {
+                let mut ui = app.world_mut().resource_mut::<Interface>();
+                match side {
+                    Side::Outpost => ui.selected = Some(FortTarget::Site(Site::Shelter)),
+                    Side::Hive => ui.hive_chamber = Some(crate::ui::hive::Chamber::Hatchery),
+                }
+            }
+
+            let press = |app: &mut App, key| {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(key);
+                app.update();
+            };
+            for key in [KeyCode::Enter, KeyCode::NumpadEnter] {
+                press(&mut app, key);
+                assert_eq!(app.world().resource::<Battle>().phase, Phase::Day);
+                let ui = app.world().resource::<Interface>();
+                assert!(ui.selected.is_some() || ui.hive_chamber.is_some());
+            }
+            press(&mut app, KeyCode::Escape);
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.world().resource::<Battle>().phase, Phase::Night);
+        }
     }
 
     #[test]

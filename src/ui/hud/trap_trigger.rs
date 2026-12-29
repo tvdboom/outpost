@@ -1,6 +1,6 @@
 use bevy_egui::egui::{self, RichText};
 
-use super::{Glyph, control_title, defense_option_row, mount_option};
+use super::{Glyph, battle_tooltip, control_title, defense_option_row, mount_option};
 use crate::{
     combat::{Battle, EnemySize, TrapKind, TrapTrigger, orders::FortOrder},
     ui::{interface::INK, mobile},
@@ -20,8 +20,9 @@ pub(crate) fn draw(view: &mut egui::Ui, battle: &mut Battle, kind: TrapKind, tou
         return;
     };
     let name = group_name(kind);
-    view.add(egui::Label::new(RichText::new(name).size(14.).strong().color(INK)).selectable(false))
-        .on_hover_text("Applies to every trap of this type.");
+    let label = view
+        .add(egui::Label::new(RichText::new(name).size(14.).strong().color(INK)).selectable(false));
+    battle_tooltip(label, "Applies to every trap of this type.");
     if let Some(trigger) = options(view, current, touch_input, false) {
         battle.issue_fort(FortOrder::TrapTrigger(kind, trigger));
     }

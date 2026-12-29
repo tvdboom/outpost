@@ -1013,7 +1013,7 @@ mod tests {
             assert_eq!(hive.worker_growth(), 1);
             assert_eq!(hive.breeding_capacity(), 21);
             assert!(hive.researched(FlintwingBrood));
-            assert!(hive.researched(FermentationChamber));
+            assert!(hive.researched(CultureChamber));
             assert!(!hive.researched(ScentTrails));
             assert!(!hive.researched(SafePassage));
             assert!(!hive.researched(GuidedSearch));

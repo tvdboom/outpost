@@ -1853,7 +1853,9 @@ impl Battle {
             if opponent == Some(Side::Hive) {
                 hive.begin_automated_night(self.night, wave_rng);
                 let fence = self.fence.has_standing_panels();
-                hive.prepare_automated_cultures(self.night, fence, fence && self.fence.electric);
+                let powered_fence =
+                    fence && self.fence.electric && self.fence.night_power && self.fuel > 0;
+                hive.prepare_automated_cultures(self.night, fence, powered_fence, self.moat);
             } else {
                 hive.begin_night();
             }
@@ -2983,12 +2985,23 @@ impl Battle {
     }
 
     fn spawn_hive_wave(&mut self) {
-        use crate::hive::{Hive, Side};
-
         if !self.hive.as_ref().unwrap().assault_schedule.is_empty() {
             self.spawn_planned_hatches();
             return;
         }
+        self.spawn_legacy_hatch();
+        while self.hive.as_ref().is_some_and(|hive| {
+            hive.legacy_wave_released
+                && hive.spawned < hive.wave.len()
+                && self.time >= hive.next_hatch
+        }) {
+            self.spawn_legacy_hatch();
+        }
+    }
+
+    fn spawn_legacy_hatch(&mut self) {
+        use crate::hive::{Hive, Side};
+
         let automated = self.solo_opponent() == Some(Side::Hive);
         let hive = self.hive.as_mut().unwrap();
         let Some(hatch) = hive.wave.get(hive.spawned).copied() else {
@@ -3013,10 +3026,12 @@ impl Battle {
             hive.wave.len()
         };
         let interval = (self.duration - 4.) / intervals as f64;
-        if automated {
-            hive.next_hatch += interval;
-        } else {
-            hive.next_hatch = Hive::FIRST_HATCH + hive.spawned as f64 * interval;
+        if !hive.legacy_wave_released {
+            hive.next_hatch = if automated {
+                hive.next_hatch + interval
+            } else {
+                Hive::FIRST_HATCH + hive.spawned as f64 * interval
+            };
         }
         let mut count = hive.hatch_size(hatch.kind);
 

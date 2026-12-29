@@ -74,7 +74,7 @@ pub struct Covers {
     pub sides: [Handle<Image>; 2],
     pub chambers: [Handle<Image>; HIVE_COLONY_ART.len()],
     pub hive_cave_sides: Handle<Image>,
-    pub hive_fermentation: Handle<Image>,
+    pub hive_culture_chamber: Handle<Image>,
     pub hive_queen: Handle<Image>,
     pub hive_egg: Handle<Image>,
     pub hive_worker: Handle<Image>,
@@ -110,7 +110,8 @@ impl FromWorld for Covers {
             chambers: HIVE_COLONY_ART
                 .map(|name| server.load(image_path(format!("art/hive/{name}.jpg")))),
             hive_cave_sides: server.load(image_path("art/hive/colony-cave-sides.jpg")),
-            hive_fermentation: server.load(image_path("art/hive/colony-fermentation-floor.jpg")),
+            hive_culture_chamber: server
+                .load(image_path("art/hive/colony-culture-chamber-floor.jpg")),
             hive_queen: server.load(image_path("art/hive/colony-queen.png")),
             hive_egg: server.load(image_path("art/hive/colony-egg.png")),
             hive_worker: server.load(image_path("art/hive/colony-wood-ant-walk.png")),
@@ -136,7 +137,7 @@ impl Covers {
     fn colony_images(&self) -> impl Iterator<Item = &Handle<Image>> {
         self.chambers.iter().chain([
             &self.hive_cave_sides,
-            &self.hive_fermentation,
+            &self.hive_culture_chamber,
             &self.hive_queen,
             &self.hive_egg,
             &self.hive_worker,

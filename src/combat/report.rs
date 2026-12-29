@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Battle, Enemy, GuardWeapon, Gun, Kind, TrapKind, hit_enemy};
+use crate::hive::Culture;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum WeaponSource {
@@ -65,6 +66,8 @@ pub(crate) struct NightReport {
     pub(crate) night: u32,
     pub(crate) weapons: Vec<WeaponDamage>,
     pub(crate) enemies: Vec<(Kind, EnemyTally)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) automated_cultures: Vec<Culture>,
     // Older reports did not track deployments or damage to soldiers.
     #[serde(default)]
     pub(crate) has_brood_stats: bool,
@@ -76,6 +79,7 @@ impl NightReport {
             night: battle.night,
             weapons: Vec::new(),
             enemies: Vec::new(),
+            automated_cultures: Vec::new(),
             has_brood_stats: true,
         };
         let mounts = battle

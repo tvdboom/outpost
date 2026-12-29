@@ -14,7 +14,7 @@ use crate::{
         AntiAirMode, Battle, Cadence, CannonRange, EnemySize, FiringSetting, Gun, GunSpec,
         MAX_FLAME_POWER, MAX_GUN_LEVEL, Mount, Phase, Rate, Resupply, Target, world_to_meters,
     },
-    hive::{Approach, AssaultPhase, Formation, Side, Tactic},
+    hive::{Approach, AssaultPhase, BarrierTactic, Formation, Side, Tactic},
     outposts::{
         expeditions::ExpeditionMovement,
         fort::{FortTarget, Site},
@@ -60,9 +60,15 @@ const PAD: f32 = 18.;
 const PANEL_INSET: f32 = HUD_INSET * 0.8;
 pub(crate) const RIGHT_HUD_TOP: f32 = HUD_BOTTOM + 38.;
 const NIGHT_BUTTON_HEIGHT: f32 = 61.;
+pub(super) const COMPACT_NIGHT_BUTTON_HEIGHT: f32 = mobile::TAP_HEIGHT;
+const INSPECTOR_DESKTOP_INSET_Y: f32 = 5.;
 const DETAIL_POPOVER_WIDTH: f32 = 264.;
 const TOUCH_POPOVER_WIDTH: f32 = 350.;
 const BATTLE_CONTROLS_KEY: egui::Key = egui::Key::B;
+const HIVE_WAVES_HEADING: &str = "Assault waves";
+pub(super) const BATTLE_BUTTON_SPACING: f32 = 8.;
+const BATTLE_BUTTON_HEIGHT: f32 = 34.;
+const BATTLE_BUTTON_TEXT_SIZE: f32 = 15.;
 const DETAIL_SEPARATOR_SPACING: f32 = 12.;
 const DETAIL_OPTION_HEIGHT: f32 = 36.;
 const FIRING_CONTROL_GAP: f32 = 6.;
@@ -185,23 +191,7 @@ pub fn draw(
             }
         }
         let toast_bottom = toast_bottom.or_else(|| expedition::return_toasts(ctx, vp, ui));
-        if battle.phase == Phase::Day
-            && (!compact
-                || (!inspector_open
-                    && !ui.editing_traps()
-                    && ui.tapped_mount.is_none()
-                    && !matches!(
-                        ui.selected,
-                        Some(
-                            FortTarget::WallBuild(_)
-                                | FortTarget::Watchtower(_)
-                                | FortTarget::Searchlight(_)
-                                | FortTarget::Speaker(_)
-                                | FortTarget::Trap(_)
-                        )
-                    )))
-            && night_button(ctx, battle)
-        {
+        if battle.phase == Phase::Day && night_button(ctx, battle) {
             ui.begin_night(battle);
         }
         if !overview_open && !inspector_open && (!compact || !ui.editing_traps()) {
@@ -313,11 +303,18 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
     let viewport = ctx.content_rect();
     let compact = mobile::compact(viewport);
     let (inset, width, height) = if compact {
-        (mobile::INSET, 180., 50.)
+        (mobile::INSET, 180., COMPACT_NIGHT_BUTTON_HEIGHT)
     } else {
         (PAD, 250., NIGHT_BUTTON_HEIGHT)
     };
-    if local_ready {
+    let status = if local_ready {
+        Some("Waiting for opponent")
+    } else if compact && blocked {
+        Some("Recruit at least one brood")
+    } else {
+        None
+    };
+    if let Some(status) = status {
         let gap = 12.;
         let status_width = (viewport.width() - 2. * inset - width - gap).min(200.);
         egui::Area::new(Id::new("night-waiting-status"))
@@ -330,7 +327,7 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
                 view.with_layout(egui::Layout::right_to_left(egui::Align::Center), |view| {
                     view.add(
                         egui::Label::new(
-                            RichText::new("Waiting for opponent")
+                            RichText::new(status)
                                 .size(if compact { 15. } else { 18. })
                                 .color(INK)
                                 .background_color(crate::ui::interface::PANEL),
@@ -340,91 +337,92 @@ pub(crate) fn night_button(ctx: &egui::Context, battle: &Battle) -> bool {
                 });
             });
     }
-    egui::Area::new(Id::new("begin-night"))
+    let area = egui::Area::new(Id::new("begin-night"))
         .anchor(Align2::RIGHT_BOTTOM, [-inset, -inset])
-        .fade_in(false)
-        .show(ctx, |view| {
-            if blocked {
-                view.set_width(width);
-                view.vertical_centered(|view| {
-                    view.label(
-                        RichText::new("Recruit at least one brood")
-                            .color(INK)
-                            .background_color(crate::ui::interface::PANEL),
-                    );
-                });
-            }
-            let (rect, response) = view
-                .add_enabled_ui(!blocked, |view| {
-                    view.allocate_exact_size(egui::vec2(width, height), egui::Sense::click())
-                })
-                .inner;
-            let response = response.on_hover_cursor(if blocked {
-                egui::CursorIcon::Default
-            } else {
-                egui::CursorIcon::PointingHand
+        .order(egui::Order::Foreground)
+        .fade_in(false);
+    ctx.move_to_top(area.layer());
+    area.show(ctx, |view| {
+        if blocked && !compact {
+            view.set_width(width);
+            view.vertical_centered(|view| {
+                view.label(
+                    RichText::new("Recruit at least one brood")
+                        .color(INK)
+                        .background_color(crate::ui::interface::PANEL),
+                );
             });
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, label)
-            });
-            let lit = response.hovered() || response.has_focus();
-            let cut = |r: Rect| {
-                vec![
-                    r.left_top() + egui::vec2(13., 0.),
-                    r.right_top(),
-                    r.right_bottom() - egui::vec2(13., 0.),
-                    r.left_bottom(),
-                    r.left_bottom() - egui::vec2(0., r.height() - 13.),
-                ]
-            };
-            let painter = view.painter();
-            painter.add(egui::Shape::convex_polygon(
-                cut(rect.translate(egui::vec2(0., 4.))),
-                Color32::from_black_alpha(140),
-                Stroke::NONE,
-            ));
-            let points = cut(rect);
-            let mut mesh = egui::Mesh::default();
-            let top = if blocked {
-                Color32::from_rgb(50, 45, 40)
-            } else if lit {
-                Color32::from_rgb(119, 70, 38)
-            } else {
-                Color32::from_rgb(79, 49, 34)
-            };
-            let bottom = if response.is_pointer_button_down_on() {
-                top
-            } else {
-                Color32::from_rgb(38, 29, 24)
-            };
-            for point in &points {
-                let blend = (point.y - rect.top()) / rect.height();
-                mesh.colored_vertex(*point, top.lerp_to_gamma(bottom, blend));
-            }
-            for i in 1..4 {
-                mesh.add_triangle(0, i, i + 1);
-            }
-            painter.add(mesh);
-            let edge = if blocked {
-                BORDER
-            } else if lit {
-                Color32::from_rgb(255, 206, 132)
-            } else {
-                NIGHT_EDGE
-            };
-            let mut outline = points.clone();
-            outline.push(points[0]);
-            painter.add(egui::Shape::line(outline, Stroke::new(1.4, edge)));
-            painter.text(
-                rect.center() - egui::vec2(0., 1.),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(22.),
-                if blocked { MUTED } else { INK },
-            );
-            !blocked && response.clicked()
-        })
-        .inner
+        }
+        let (rect, response) = view
+            .add_enabled_ui(!blocked, |view| {
+                view.allocate_exact_size(egui::vec2(width, height), egui::Sense::click())
+            })
+            .inner;
+        let response = response.on_hover_cursor(if blocked {
+            egui::CursorIcon::Default
+        } else {
+            egui::CursorIcon::PointingHand
+        });
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, label));
+        let lit = response.hovered() || response.has_focus();
+        let cut = |r: Rect| {
+            vec![
+                r.left_top() + egui::vec2(13., 0.),
+                r.right_top(),
+                r.right_bottom() - egui::vec2(13., 0.),
+                r.left_bottom(),
+                r.left_bottom() - egui::vec2(0., r.height() - 13.),
+            ]
+        };
+        let painter = view.painter();
+        painter.add(egui::Shape::convex_polygon(
+            cut(rect.translate(egui::vec2(0., 4.))),
+            Color32::from_black_alpha(140),
+            Stroke::NONE,
+        ));
+        let points = cut(rect);
+        let mut mesh = egui::Mesh::default();
+        let top = if blocked {
+            Color32::from_rgb(50, 45, 40)
+        } else if lit {
+            Color32::from_rgb(119, 70, 38)
+        } else {
+            Color32::from_rgb(79, 49, 34)
+        };
+        let bottom = if response.is_pointer_button_down_on() {
+            top
+        } else {
+            Color32::from_rgb(38, 29, 24)
+        };
+        for point in &points {
+            let blend = (point.y - rect.top()) / rect.height();
+            mesh.colored_vertex(*point, top.lerp_to_gamma(bottom, blend));
+        }
+        for i in 1..4 {
+            mesh.add_triangle(0, i, i + 1);
+        }
+        painter.add(mesh);
+        let edge = if blocked {
+            BORDER
+        } else if lit {
+            Color32::from_rgb(255, 206, 132)
+        } else {
+            NIGHT_EDGE
+        };
+        let mut outline = points.clone();
+        outline.push(points[0]);
+        painter.add(egui::Shape::line(outline, Stroke::new(1.4, edge)));
+        painter.text(
+            rect.center() - egui::vec2(0., 1.),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(22.),
+            if blocked { MUTED } else { INK },
+        );
+        !blocked && response.clicked_by(egui::PointerButton::Primary)
+    })
+    .inner
 }
 
 #[test]
@@ -621,8 +619,14 @@ fn inspector_panels_stay_centered_after_resizing() {
                 } else {
                     enemy_width
                 };
-                let expected =
-                    Rect::from_center_size(viewport.center(), egui::vec2(width, panel_height));
+                let expected = if phase == Phase::Day && mobile::compact(viewport) {
+                    Rect::from_min_max(
+                        egui::pos2(12., 8.),
+                        egui::pos2(size[0] - 12., size[1] - 56.),
+                    )
+                } else {
+                    Rect::from_center_size(viewport.center(), egui::vec2(width, panel_height))
+                };
                 let id = site.map_or(Id::new("enemy-overview"), |site| {
                     Id::new(("fort-inspector", site))
                 });
@@ -1452,33 +1456,39 @@ fn engineering_perimeter_cards_show_layout_and_purchase_states() {
 
 pub(crate) const BUILDING_PANEL_WIDTH: f32 = 1080.;
 
+pub(crate) fn inspector_bounds(vp: Rect, phase: Phase) -> Rect {
+    if !mobile::compact(vp) {
+        return vp.shrink2(egui::vec2(
+            PAD + 12.,
+            PAD + NIGHT_BUTTON_HEIGHT + INSPECTOR_DESKTOP_INSET_Y,
+        ));
+    }
+    let mut bounds = vp.shrink2(egui::vec2(mobile::INSET + 4., mobile::INSET + 8.));
+    if phase == Phase::Day {
+        // Use the top gutter to leave more room for content above Begin Night.
+        bounds.min.y = vp.top() + mobile::INSET;
+        bounds.max.y = vp.bottom() - mobile::INSET - COMPACT_NIGHT_BUTTON_HEIGHT - 4.;
+    }
+    bounds
+}
+
 pub(crate) fn inspector_panel(
     ctx: &egui::Context,
-    vp: Rect,
+    bounds: Rect,
     transform: TSTransform,
     id: Id,
     max_width: f32,
     desktop_margin: i8,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
-    let compact = mobile::compact(vp);
-    let base_inset = if compact {
-        egui::Vec2::splat(mobile::INSET)
-    } else {
-        egui::vec2(PAD, PAD + NIGHT_BUTTON_HEIGHT)
-    };
-    let (inset, max_size) = if compact {
-        (egui::vec2(4., 8.), egui::vec2(max_width, f32::INFINITY))
-    } else {
-        (egui::vec2(12., 5.), egui::vec2(max_width, 600.))
-    };
-    let bounds = vp.shrink2(base_inset + inset);
+    let compact = mobile::compact(ctx.content_rect());
+    let max_size = egui::vec2(max_width, if compact { f32::INFINITY } else { 600. });
     let size = (bounds.size() / transform.scaling).min(max_size);
     let margin = if compact {
         egui::Margin::same(9)
     } else {
         // Reclaim the extra inset as content space when the viewport limits the height.
-        let tighter_padding = (max_size.y - size.y).clamp(0., inset.y) as i8;
+        let tighter_padding = (max_size.y - size.y).clamp(0., INSPECTOR_DESKTOP_INSET_Y) as i8;
         egui::Margin::symmetric(desktop_margin, desktop_margin - tighter_padding)
     };
     let area = egui::Area::new(id)
@@ -1558,7 +1568,7 @@ fn inspector(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut Interf
     let shelter = site == Site::Shelter;
     inspector_panel(
         ctx,
-        vp,
+        inspector_bounds(vp, battle.phase),
         day_panel_transform(vp, battle.phase, ui.touch_input),
         Id::new(("fort-inspector", site)),
         BUILDING_PANEL_WIDTH,
@@ -1836,6 +1846,15 @@ pub(crate) fn currency_amount(
     number.left() - CURRENCY_ICON_WIDTH
 }
 
+pub(super) fn battle_tooltip(response: egui::Response, text: impl Into<String>) -> egui::Response {
+    let text = RichText::new(text).size(15.);
+    if response.enabled() {
+        response.on_hover_text(text)
+    } else {
+        response.on_disabled_hover_text(text)
+    }
+}
+
 pub(super) fn battle_controls(
     ctx: &egui::Context,
     battle: &mut Battle,
@@ -1896,8 +1915,11 @@ fn compact_battle_controls(
                 "Battle controls",
                 ui.battle_controls_open,
                 mobile::TAP_HEIGHT,
-            )
-            .on_hover_text(format!("Battle controls ({})", BATTLE_CONTROLS_KEY.name()));
+            );
+            let button = battle_tooltip(
+                button,
+                format!("Battle controls ({})", BATTLE_CONTROLS_KEY.name()),
+            );
             glyph(
                 view.painter(),
                 button.rect.center(),
@@ -1919,7 +1941,13 @@ fn compact_battle_controls(
         return;
     }
     let vp = ctx.content_rect();
-    let panel_height = (vp.height() - 128.).max(60.);
+    // Keep the orders within the space between the resource bar and bottom controls.
+    let clearance = if defenses.is_none() {
+        status::compact_top(vp) + mobile::TAP_HEIGHT + mobile::TOOLBAR_BOTTOM + inset + 26.
+    } else {
+        128.
+    };
+    let panel_height = (vp.height() - clearance).max(60.);
     let fixed_height = if battle.lan { 110. } else { 186. };
     let expanded =
         defenses.is_some_and(|d| d.expanded_height(ui.touch_input) <= panel_height - fixed_height);
@@ -1946,8 +1974,8 @@ fn compact_battle_controls(
                     .max_height(panel_height)
                     .show(view, |view| {
                         if defenses.is_none() {
-                            view.label(RichText::new("Hive orders").color(ACCENT).size(18.));
-                            crate::ui::hive::night_orders(view, battle, true);
+                            defenses::section_heading(view, HIVE_WAVES_HEADING);
+                            crate::ui::hive::night_commands(view, battle);
                         }
                         if !battle.lan {
                             view.horizontal(|view| {
@@ -2366,7 +2394,15 @@ fn battle_controls_apply_to_each_installed_type_and_searchlights_remain_individu
             hovered.platform_output.cursor_icon,
             egui::CursorIcon::PointingHand
         );
-        assert!(label_at(&hovered.shapes, tooltip).is_some(), "{tooltip}");
+        assert!(
+            hovered.shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(text) if text.galley.text() == tooltip
+                    && text.galley.job.sections[0].format.font_id.size == 15.
+                    && clipped.clip_rect.contains_rect(text.visual_bounding_rect())
+            )),
+            "{tooltip}"
+        );
     }
 
     let light_pos = WallEquipment::Searchlight.position(light);
@@ -2464,10 +2500,164 @@ fn battle_controls_apply_to_each_installed_type_and_searchlights_remain_individu
     );
 }
 
+pub(super) fn battle_button(
+    view: &mut egui::Ui,
+    width: f32,
+    enabled: bool,
+    selected: Option<bool>,
+    label: &str,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = view.allocate_response(egui::vec2(width, BATTLE_BUTTON_HEIGHT), sense);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label);
+        info.selected = selected;
+        info
+    });
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn paint_battle_button_surface(
+    view: &egui::Ui,
+    response: &egui::Response,
+    enabled: bool,
+    selected: bool,
+    flash: f32,
+) -> f32 {
+    let press = if response.is_pointer_button_down_on() {
+        1.
+    } else {
+        flash
+    };
+    let rect = response.rect;
+    let painter = view.painter();
+    if selected {
+        painter.rect(
+            rect,
+            5,
+            Color32::from_rgb(74, 59, 35),
+            Stroke::new(1.5, ACCENT),
+            StrokeKind::Inside,
+        );
+    } else {
+        row_surface(
+            painter,
+            rect,
+            enabled,
+            response.hovered() || response.has_focus(),
+        );
+    }
+    if press > 0. {
+        painter.rect(
+            rect,
+            5,
+            PRESS_FILL.gamma_multiply(press),
+            Stroke::new(1., PRESS_EDGE.gamma_multiply(press)),
+            StrokeKind::Inside,
+        );
+    }
+    if flash > 0. {
+        view.ctx().request_repaint();
+    }
+    press
+}
+
+pub(super) fn battle_command_button(
+    view: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    icon: Option<Glyph>,
+    enabled: bool,
+    selected: Option<bool>,
+) -> egui::Response {
+    let response = battle_button(view, width, enabled, selected, label);
+    let selected = selected.unwrap_or(false);
+    let press = paint_battle_button_surface(view, &response, enabled, selected, 0.);
+    let painter = view.painter();
+    let (position, alignment) = if let Some(icon) = icon {
+        let left = response.rect.left_center();
+        let tint = if enabled || selected { ACCENT } else { MUTED };
+        glyph(painter, left + egui::vec2(16., 0.), icon, tint, 0.95);
+        (left + egui::vec2(30., 0.), Align2::LEFT_CENTER)
+    } else {
+        (response.rect.center(), Align2::CENTER_CENTER)
+    };
+    let color = if selected {
+        ACCENT
+    } else if enabled {
+        INK
+    } else {
+        MUTED
+    };
+    painter.text(
+        position,
+        alignment,
+        label,
+        FontId::proportional(BATTLE_BUTTON_TEXT_SIZE),
+        color.lerp_to_gamma(INK, press),
+    );
+    response
+}
+
+pub(super) enum BattlePurchaseLabel<'a> {
+    Amount(Glyph, u32),
+    Name(&'a str),
+}
+
+pub(super) fn paint_battle_purchase(
+    view: &egui::Ui,
+    response: &egui::Response,
+    enabled: bool,
+    flash: f32,
+    label: BattlePurchaseLabel<'_>,
+    costs: &[(Glyph, u32)],
+) {
+    let press = paint_battle_button_surface(view, response, enabled, false, flash);
+    let painter = view.painter();
+    let left = response.rect.left_center();
+    let icon_tint = if enabled { ACCENT } else { MUTED }.lerp_to_gamma(PRESS_EDGE, press);
+    let text_tint = if enabled { INK } else { MUTED }.lerp_to_gamma(INK, press);
+    let (offset, text, font) = match label {
+        BattlePurchaseLabel::Amount(icon, amount) => {
+            glyph(painter, left + egui::vec2(16., 0.), icon, icon_tint, 0.95);
+            (
+                30.,
+                format!("+{amount}"),
+                FontId::monospace(BATTLE_BUTTON_TEXT_SIZE),
+            )
+        }
+        BattlePurchaseLabel::Name(name) => (
+            9.,
+            name.to_owned(),
+            FontId::proportional(BATTLE_BUTTON_TEXT_SIZE),
+        ),
+    };
+    painter.text(
+        left + egui::vec2(offset, 0.),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        text_tint,
+    );
+    let mut right = response.rect.right_center() - egui::vec2(9., 0.);
+    for &(icon, cost) in costs.iter().rev() {
+        currency_amount(painter, right, icon, cost, icon_tint, 13.);
+        right.x -= 40.;
+    }
+}
+
 fn resupply(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface) {
     const FLASH_SECONDS: f64 = 0.24;
 
-    view.spacing_mut().item_spacing.y = 8.;
+    view.spacing_mut().item_spacing.y = BATTLE_BUTTON_SPACING;
     let time = view.input(|input| input.time);
     let amount = Resupply::AMOUNT;
     for (supply, icon, resource) in [
@@ -2476,22 +2666,9 @@ fn resupply(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface) {
     ] {
         let cost = supply.cost();
         let enabled = battle.can_resupply(supply);
-        let sense = if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, response) =
-            view.allocate_exact_size(egui::vec2(view.available_width(), 34.), sense);
         let label = format!("Buy {amount} {resource} for {cost} scrap");
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
-        let response = response.on_hover_text(label);
-        let response = if enabled {
-            response.on_hover_cursor(egui::CursorIcon::PointingHand)
-        } else {
-            response
-        };
+        let response = battle_button(view, view.available_width(), enabled, None, &label);
+        let response = battle_tooltip(response, label);
         let purchased_at = &mut ui.resupply_times[supply as usize];
         if response.clicked() && battle.issue_fort(FortOrder::Resupply(supply)) {
             *purchased_at = Some(time);
@@ -2499,45 +2676,13 @@ fn resupply(view: &mut egui::Ui, battle: &mut Battle, ui: &mut Interface) {
         let flash = purchased_at
             .map(|start| (1. - (time - start) / FLASH_SECONDS).clamp(0., 1.) as f32)
             .unwrap_or(0.);
-        let press = if response.is_pointer_button_down_on() {
-            1.
-        } else {
-            flash
-        };
-        let painter = view.painter();
-        let highlighted = response.hovered() || response.has_focus();
-        row_surface(painter, rect, enabled, highlighted);
-        if press > 0. {
-            painter.rect(
-                rect,
-                5,
-                PRESS_FILL.gamma_multiply(press),
-                Stroke::new(1., PRESS_EDGE.gamma_multiply(press)),
-                StrokeKind::Inside,
-            );
-        }
-        if flash > 0. {
-            view.ctx().request_repaint();
-        }
-
-        let left = rect.left_center();
-        let icon_tint = if enabled { ACCENT } else { MUTED }.lerp_to_gamma(PRESS_EDGE, press);
-        let amount_tint = if enabled { INK } else { MUTED }.lerp_to_gamma(INK, press);
-        glyph(painter, left + egui::vec2(16., 0.), icon, icon_tint, 0.95);
-        painter.text(
-            left + egui::vec2(30., 0.),
-            Align2::LEFT_CENTER,
-            format!("+{amount}"),
-            FontId::monospace(15.),
-            amount_tint,
-        );
-        currency_amount(
-            painter,
-            rect.right_center() - egui::vec2(9., 0.),
-            Glyph::Scrap,
-            cost,
-            icon_tint,
-            13.,
+        paint_battle_purchase(
+            view,
+            &response,
+            enabled,
+            flash,
+            BattlePurchaseLabel::Amount(icon, amount),
+            &[(Glyph::Scrap, cost)],
         );
     }
 }
@@ -3646,7 +3791,8 @@ fn touch_mount_panel(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mu
     let bottom = match battle.phase {
         Phase::Night => mobile::TOOLBAR_BOTTOM + mobile::INSET,
         Phase::Lost => 88.,
-        Phase::Day => mobile::INSET,
+        Phase::Day if mobile::compact(vp) => COMPACT_NIGHT_BUTTON_HEIGHT + 2. * mobile::INSET,
+        Phase::Day => PAD + NIGHT_BUTTON_HEIGHT + mobile::INSET,
     };
     egui::Area::new(Id::new(("touch-mount", slot)))
         .anchor(Align2::CENTER_BOTTOM, [0., -bottom])
@@ -3912,8 +4058,8 @@ fn slider_changed(slider: &egui::Response, mixed: bool) -> bool {
 }
 
 fn control_title(view: &mut egui::Ui, title: &str, hint: &str) -> egui::Response {
-    view.label(RichText::new(title).size(12.).strong().color(ACCENT))
-        .on_hover_text(hint)
+    let label = view.label(RichText::new(title).size(12.).strong().color(ACCENT));
+    battle_tooltip(label, hint)
 }
 
 fn intensity_controls(
@@ -4016,17 +4162,13 @@ fn defense_slider_row<T: Copy>(
             let slider = add_slider(view, value);
             let changed = slider_changed(&slider, mixed);
             let (summary, tooltip) = readout(*value, mixed && !changed);
-            if slider.enabled() {
-                slider.on_hover_text(&tooltip);
-            } else {
-                slider.on_disabled_hover_text(&tooltip);
-            }
+            battle_tooltip(slider, &tooltip);
             view.with_layout(egui::Layout::left_to_right(egui::Align::Center), |view| {
                 let label = view.add(
                     egui::Label::new(RichText::new(summary).size(12.).color(INK)).selectable(false),
                 );
                 if readout_tooltip {
-                    label.on_hover_text(tooltip);
+                    battle_tooltip(label, tooltip);
                 }
             });
             changed
@@ -4352,14 +4494,12 @@ fn mount_option(
     } else {
         glyph(painter, rect.center(), icon, tint, 0.9);
     }
-    let tooltip = format!("{label}\n{description}");
-    if response.enabled() {
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip)
+    let response = if response.enabled() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
-        response.on_disabled_hover_text(tooltip)
-    }
+        response
+    };
+    battle_tooltip(response, format!("{label}\n{description}"))
 }
 
 #[cfg(test)]
@@ -4888,7 +5028,14 @@ fn weapon_picker_keeps_rows_equal_at_different_viewport_sizes() {
                 "{gun:?} at {size:?}"
             );
         }
-        if !touch_input {
+        if touch_input {
+            let panel = ctx
+                .memory(|memory| memory.area_rect(Id::new(("touch-mount", slot))))
+                .unwrap();
+            assert!(
+                panel.bottom() <= viewport.bottom() - mobile::INSET - COMPACT_NIGHT_BUTTON_HEIGHT
+            );
+        } else {
             assert!((machine_gun.y - first.center().y).abs() < 1.);
             assert_eq!(
                 frame(machine_gun).platform_output.cursor_icon,
@@ -5838,10 +5985,11 @@ pub(crate) enum Glyph {
     Essence,
     BreedingCapacity,
     Nest,
-    Fermentation,
+    CultureChamber,
     Sell,
     Crosshair,
     AssaultPhase(AssaultPhase),
+    BarrierTactic(BarrierTactic),
     Compass(Option<Approach>),
     FormationLayout,
     Formation(Formation),
@@ -5958,6 +6106,17 @@ pub(crate) fn glyph(
         Glyph::Clock => {
             circle(0., 0., 8.);
             line(&[(0., -5.), (0., 0.), (3.5, 2.)]);
+        }
+        Glyph::BarrierTactic(BarrierTactic::Detour) => {
+            line(&[(0., 0.), (0., 7.)]);
+            line(&[(-8., 4.), (-5., -3.), (0., -6.), (5., -3.), (8., 4.)]);
+            line(&[(3., 2.), (8., 4.), (9., -1.)]);
+        }
+        Glyph::BarrierTactic(BarrierTactic::Break) => {
+            line(&[(-8., -4.), (0., -4.), (-3., 0.), (-8., 0.), (-8., -4.)]);
+            line(&[(8., 0.), (3., 0.), (0., 4.), (8., 4.), (8., 0.)]);
+            line(&[(4., -8.), (2., -5.)]);
+            line(&[(-4., 8.), (-2., 5.)]);
         }
         Glyph::Compass(highlighted) => {
             let dim = color.gamma_multiply(0.35);
@@ -6156,7 +6315,7 @@ pub(crate) fn glyph(
                 circle(x, y, 1.7);
             }
         }
-        Glyph::Fermentation => {
+        Glyph::CultureChamber => {
             // A culture pool with bubbles rising above the surface.
             painter.add(egui::Shape::ellipse_stroke(
                 at(0., 0.),

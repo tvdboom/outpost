@@ -1,14 +1,20 @@
-use bevy_egui::egui::{self, Align2, Color32, FontId, RichText, Stroke, Vec2, vec2};
+use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, Vec2, vec2};
 
+use super::{ACTION_TEXT_SIZE, NIGHT_SECTION_TITLE_SIZE};
 use crate::{
     combat::{Battle, CulturePreview},
     hive::{Culture, Evolution, Hive, Order},
     ui::{
-        hud::{CURRENCY_ICON_WIDTH, Glyph, currency_amount},
-        interface::{ACCENT, BORDER, INK, Interface, MUTED, action},
+        hud::{
+            BATTLE_BUTTON_SPACING, BattlePurchaseLabel, CURRENCY_ICON_WIDTH, Glyph, battle_button,
+            battle_tooltip, currency_amount, paint_battle_purchase,
+        },
+        interface::{ACCENT, BORDER, INK, Interface, action},
         mobile,
     },
 };
+
+const CULTURE_NAME_SIZE: f32 = 17.;
 
 pub(super) fn draw(view: &mut egui::Ui, hive: &Hive, ui: &Interface) -> Option<Order> {
     let mut order = None;
@@ -68,12 +74,25 @@ fn culture_card(
             }
         };
         let title = |view: &mut egui::Ui| {
-            view.label(RichText::new(culture.name()).size(17.).strong().color(INK));
+            view.label(
+                RichText::new(culture.name())
+                    .size(CULTURE_NAME_SIZE)
+                    .strong()
+                    .color(INK),
+            );
         };
         let mut selection = |view: &mut egui::Ui, width: f32| {
             if hive.cultures.knows(culture) {
                 let label = if prepared { "Selected" } else { "Select" };
-                if action(view, label, !prepared, prepared, width, height, 14.) {
+                if action(
+                    view,
+                    label,
+                    !prepared,
+                    prepared,
+                    width,
+                    height,
+                    ACTION_TEXT_SIZE,
+                ) {
                     order = Some(Order::SetCultureSelection {
                         culture,
                         selected: true,
@@ -88,7 +107,7 @@ fn culture_card(
                     false,
                     width,
                     height,
-                    14.,
+                    ACTION_TEXT_SIZE,
                 ) {
                     order = Some(Order::UnlockCulture(culture));
                 }
@@ -180,12 +199,7 @@ fn activation_costs(view: &mut egui::Ui, culture: Culture, width: f32) {
     }
 }
 
-pub(super) fn night(
-    view: &mut egui::Ui,
-    battle: &Battle,
-    hive: &Hive,
-    height: f32,
-) -> Option<Order> {
+pub(super) fn night(view: &mut egui::Ui, battle: &Battle, hive: &Hive) -> Option<Order> {
     let mut order = None;
     let last_chance = if hive.spawned == hive.wave.len() && battle.hostiles() == 0 {
         battle.last_culture_chance()
@@ -193,12 +207,17 @@ pub(super) fn night(
         None
     };
     view.horizontal(|view| {
-        view.label(RichText::new("Night cultures").size(18.).color(ACCENT));
+        view.label(
+            RichText::new("Cultures")
+                .size(NIGHT_SECTION_TITLE_SIZE)
+                .color(ACCENT),
+        );
         if let Some(left) = last_chance {
             view.colored_label(ACCENT, format!("Dawn in {left:.1}s"));
         }
     });
     view.add_space(4.);
+    view.spacing_mut().item_spacing.y = BATTLE_BUTTON_SPACING;
     for &culture in &hive.cultures.prepared {
         let spent = hive.cultures.spent(culture);
         let enough = hive.can_pay_culture(culture);
@@ -209,46 +228,6 @@ pub(super) fn night(
         let remaining = spent
             .then(|| battle.culture_seconds_left(culture))
             .flatten();
-        let response = view.add_enabled(
-            enabled,
-            egui::Button::new(()).min_size(vec2(view.available_width(), height)),
-        );
-        let row = response.rect;
-        let painter = view.painter();
-        let left = row.left_center() + vec2(9., 0.);
-        painter.text(
-            left,
-            Align2::LEFT_CENTER,
-            culture.name(),
-            FontId::proportional(15.),
-            if enabled { INK } else { MUTED },
-        );
-        let price_color = if enabled { ACCENT } else { MUTED };
-        let price_font = FontId::monospace(13.);
-        let number_space = painter
-            .layout_no_wrap("00".to_owned(), price_font.clone(), price_color)
-            .size()
-            .x;
-        let amount_start = row.right() - 9. - number_space;
-        for ((icon, amount), offset) in [Glyph::Resin, Glyph::Essence]
-            .into_iter()
-            .zip(culture.cost())
-            .zip([40., 0.])
-        {
-            let amount = amount.to_string();
-            let number_width = painter
-                .layout_no_wrap(amount.clone(), price_font.clone(), price_color)
-                .size()
-                .x;
-            currency_amount(
-                painter,
-                egui::pos2(amount_start - offset + number_width, left.y),
-                icon,
-                amount,
-                price_color,
-                13.,
-            );
-        }
         let status = if spent {
             if let Some(left) = remaining {
                 let effect = match culture {
@@ -299,19 +278,18 @@ pub(super) fn night(
                 .into(),
             }
         };
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                enabled,
-                format!("{} · {status}", culture.name()),
-            )
-        });
-        if response
-            .on_hover_text(culture.description())
-            .on_disabled_hover_text(culture.description())
-            .clicked()
-            && enabled
-        {
+        let label = format!("{} · {status}", culture.name());
+        let response = battle_button(view, view.available_width(), enabled, None, &label);
+        let [resin, essence] = culture.cost();
+        paint_battle_purchase(
+            view,
+            &response,
+            enabled,
+            0.,
+            BattlePurchaseLabel::Name(culture.name()),
+            &[(Glyph::Resin, resin), (Glyph::Essence, essence)],
+        );
+        if battle_tooltip(response, culture.description()).clicked() && enabled {
             order = Some(Order::ActivateCulture(culture));
         }
     }
@@ -341,7 +319,7 @@ fn night_culture_prices_align_and_hover_shows_only_the_description() {
                     .fixed_pos(egui::pos2(32., 32.))
                     .show(view.ctx(), |view| {
                         view.set_width(220.);
-                        night(view, &battle, battle.hive.as_ref().unwrap(), 29.);
+                        night(view, &battle, battle.hive.as_ref().unwrap());
                     });
             },
         );
@@ -350,18 +328,32 @@ fn night_culture_prices_align_and_hover_shows_only_the_description() {
     };
     frame(vec![]);
     let output = frame(vec![]);
-    let text_pos = |label: &str| {
+    let text_rect = |label: &str| {
         output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
                 _ => None,
             })
             .unwrap()
     };
-    assert!((text_pos("4").x - text_pos("10").x).abs() < 0.5);
-    assert!((text_pos("2").x - text_pos("6").x).abs() < 0.5);
+    assert!((text_rect("4").right() - text_rect("10").right()).abs() < 0.5);
+    assert!((text_rect("2").right() - text_rect("6").right()).abs() < 0.5);
+    for culture in [Culture::Molt, Culture::Rebirth] {
+        let name = text_rect(culture.name());
+        let row = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(row)
+                if (row.rect.height() - 34.).abs() < 0.5 && row.rect.contains_rect(name) =>
+            {
+                Some(row.rect)
+            }
+            _ => None,
+        });
+        assert!((name.left() - row.unwrap().left() - 9.).abs() < 0.5);
+    }
 
     let base_label_count = output
         .shapes
@@ -371,12 +363,18 @@ fn night_culture_prices_align_and_hover_shows_only_the_description() {
 
     for culture in [Culture::Molt, Culture::Rebirth] {
         frame(vec![egui::Event::PointerMoved(
-            text_pos(culture.name()) + vec2(5., 5.),
+            text_rect(culture.name()).min + vec2(5., 5.),
         )]);
         // Give the previous tooltip time to close and the new tooltip to lay out.
         frame(vec![]);
         frame(vec![]);
         let hovered = frame(vec![]);
+        let description = culture.description();
+        assert!(hovered.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == description
+                && text.galley.job.sections[0].format.font_id.size == 15.
+        )));
         let labels: Vec<_> = hovered
             .shapes
             .iter()

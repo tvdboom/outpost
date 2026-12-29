@@ -14,7 +14,9 @@ pub(crate) enum Evolution {
     AdrenalGlands,
     LayeredCarapace,
     ScavengerCastes,
-    FermentationChamber,
+    // Keep existing save data and LAN orders compatible.
+    #[serde(rename = "FermentationChamber")]
+    CultureChamber,
     NurseryExpansion,
     SiegePlates,
     CrushingMandibles,
@@ -84,7 +86,7 @@ impl Evolution {
         AdrenalGlands,
         LayeredCarapace,
         ScavengerCastes,
-        FermentationChamber,
+        CultureChamber,
         NurseryExpansion,
         SiegePlates,
         CrushingMandibles,
@@ -214,10 +216,10 @@ impl Evolution {
                 prerequisite: Some(EggStudies),
                 broods: &[],
             },
-            FermentationChamber => EvolutionSpec {
-                name: "Fermentation",
+            CultureChamber => EvolutionSpec {
+                name: "Culture Chamber",
                 effect: "Prepare two cultures by day and activate each once per night.",
-                image: "fermentation-chamber",
+                image: "culture-chamber",
                 essence: 5,
                 points: 5,
                 prerequisite: Some(EssenceForaging),
@@ -688,4 +690,15 @@ impl Hive {
 
 pub(crate) fn mutation_power(level: u8) -> f32 {
     1. + 0.12 * f32::from(level.saturating_sub(1))
+}
+
+#[test]
+fn culture_chamber_preserves_its_serialized_project_name() {
+    let name = "FermentationChamber";
+    assert_eq!(ron::to_string(&CultureChamber).unwrap(), name);
+    assert_eq!(ron::from_str::<Evolution>(name).unwrap(), CultureChamber);
+    assert_eq!(
+        ciborium::value::Value::serialized(&CultureChamber).unwrap(),
+        ciborium::value::Value::Text(name.to_owned()),
+    );
 }

@@ -104,7 +104,7 @@ selected, ready for the other player to join and continue.
   Click a placed barrier on the map to sell it. Hover another barrier along the line to
   preview the range, click to lock it, then use **Sell** to collect the displayed scrap refund.
   **Metal barriers** unlocks metal lines and upgrades older standalone stakes. Research
-  **Stone barriers** after **Metal barriers** to build stone lines. In **Hive orders**,
+  **Stone barriers** after **Metal barriers** to build stone lines. In the Hive’s **Orders** panel,
   **Detour** sends brood around short obstructions and
   **Break** tells them to attack barriers in their way.
 - **Guard towers and searchlights.** Inspect the circular wall markers to build them. Guard towers
@@ -184,6 +184,8 @@ selected, ready for the other player to join and continue.
 
 At dawn, use the **Night Report** to see how much damage each weapon or trap dealt and which brood
 you faced. Use it to decide what to repair, resupply, or upgrade before the next night.
+In solo Outpost, the Hive prepares two cultures from Night 4 onward. The report lists the cultures
+it activated during the fight.
 
 ### Commanding the Hive
 
@@ -207,8 +209,8 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
   for Biomass, Resin, and Essence foraging. Each upgrade adds 6 Biomass, 2 Resin, or
   2 Essence per matching forager. Separate branches unlock scavenging options and
   increase daily breeding capacity. Use the mouse wheel to move sideways through each tree.
-- **Fermentation chamber.** In **Utility**, research **Pool Sampling**, **Essence Foraging**,
-  then **Fermentation Chamber** to unlock seven night cultures south of the queen.
+- **Culture chamber.** In **Utility**, research **Pool Sampling**, **Essence Foraging**,
+  then **Culture Chamber** to unlock seven night cultures south of the queen.
   The chamber starts with **Corpse bloom** and **Molt**
   prepared. Unlock another culture of your choice for 6 Essence. Keep two cultures prepared
   for the night. Selecting another culture replaces your oldest selection. Your choices carry
@@ -271,10 +273,10 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 - **Time your airborne attack.** Pike darters bank to evade incoming shots. Cinder lances
   slow watchtower crews with needle volleys. Ash shrouds shed scales to shorten a searchlight
   beam and release three cinder lances over the wall, or scatter them injured if shot down early.
-- **Use your two night orders.** Brood hatch automatically. Spend an order to redirect the
-  next hatch to another approach, use **Surge** to bring it out early, or use **Rally** to
-  speed up the swarm for five seconds. Redirect toward an opening or rally when several
-  hatches are already on the field.
+- **Use your two orders.** Brood hatch automatically. The battle panel highlights Opening
+  at dusk, Main attack at 10 seconds, and Reserve at 20 seconds. Choose a direction to
+  redirect all unhatched brood in the current wave, or use **Release wave** to hatch them
+  together. **Rally** speeds up the swarm for five seconds. Each action spends one order.
 - **Trigger a culture.** Open the battle panel with **B** or the ant button on touch
   screens. Your selected cultures preview their effects and costs. Using them leaves
   your night orders available. Each fallen creature leaves spores for 12 seconds.
@@ -288,7 +290,7 @@ you faced. Use it to decide what to repair, resupply, or upgrade before the next
 | Acid burst | 6 | 4 | Each casualty within 10 m of a wall or fence deals 45 base damage to it, even when fresh. More distant spores remain available. |
 | Rebirth | 10 | 6 | The fallen creature with the highest breeding cost returns at half health where it died. |
 | Blood pact | 6 | 2 | Active brood trade 15% of current health for 50% more damage per strike for 5 seconds. |
-| Echo hatch | 12 | 6 | Duplicate the next scheduled creature for this night. Redirect moves both to the same approach. |
+| Echo hatch | 12 | 6 | Duplicate whichever brood hatches next. Both hatch at the same approach. |
 | Spore rush | 5 | 3 | Active brood move 40% faster for 5 seconds. |
 
 Try sending a swarm into the fence during Opening. Wait for the first losses to turn

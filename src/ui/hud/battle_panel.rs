@@ -1,8 +1,8 @@
 use bevy_egui::egui::{self, Align2, Id, Order, Rect, Stroke, Vec2, vec2};
 
 use super::{
-    PANEL_INSET,
-    defenses::{HEADING_HEIGHT, Installed, paint_heading},
+    HIVE_WAVES_HEADING, PANEL_INSET, battle_tooltip,
+    defenses::{Installed, section_heading},
     hud_transform, resupply, row_surface, scaled_panel, status,
 };
 use crate::{
@@ -28,7 +28,10 @@ pub(super) fn draw(
     toggle_pressed: bool,
 ) {
     let vp = ctx.content_rect();
-    let transform = hud_transform(vp);
+    let mut transform = hud_transform(vp);
+    if defenses.is_none() {
+        transform.scaling = transform.scaling.max(1.);
+    }
     let panel_id = Id::new("battle-controls");
     let visibility_id = panel_id.with("visibility");
     let mut visibility = ctx.data(|data| {
@@ -59,8 +62,8 @@ pub(super) fn draw(
     };
     let scroll_height = (bounds.height() / transform.scaling - footer).max(0.);
     let expanded = defenses.is_some_and(|d| d.expanded_height(false) <= scroll_height);
-    let fixed_heading = defenses.map_or(Some("Hive orders"), Installed::first_heading);
-    let has_body = fixed_heading.is_some();
+    let fixed_heading = defenses.and_then(Installed::first_heading);
+    let has_body = defenses.is_none() || fixed_heading.is_some();
     let anchor = transform.inverse() * bounds.right_top();
     let area = egui::Area::new(panel_id).order(Order::Foreground);
     let layer = area.layer();
@@ -84,20 +87,22 @@ pub(super) fn draw(
                     if has_body {
                         view.set_max_height(scroll_height + footer);
                     }
-                    let heading_space = HEADING_HEIGHT + view.spacing().item_spacing.y;
-                    let (heading, _) = view.allocate_exact_size(
-                        vec2(view.available_width(), HEADING_HEIGHT),
-                        egui::Sense::hover(),
-                    );
-                    paint_heading(view, heading, fixed_heading.unwrap_or("Resupply"));
+                    let top = view.next_widget_position();
+                    let title = if defenses.is_some() {
+                        fixed_heading.unwrap_or("Resupply")
+                    } else {
+                        HIVE_WAVES_HEADING
+                    };
+                    let heading = section_heading(view, title);
                     if has_body {
+                        let heading_space = view.next_widget_position().y - top.y;
                         let scroll = egui::ScrollArea::vertical()
                             .max_height((scroll_height - heading_space).max(0.))
                             .show(view, |view| {
                                 if let Some(defenses) = defenses {
                                     defenses.draw(view, battle, expanded, false, fixed_heading);
                                 } else {
-                                    crate::ui::hive::night_orders(view, battle, false);
+                                    crate::ui::hive::night_commands(view, battle);
                                 }
                             });
                         scrollbar_cursor(view, scroll);
@@ -234,9 +239,10 @@ fn panel_toggle(view: &mut egui::Ui, pinned: bool, show: bool) -> egui::Response
         stroke,
     ));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{label} ({})", super::BATTLE_CONTROLS_KEY.name()))
+    battle_tooltip(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        format!("{label} ({})", super::BATTLE_CONTROLS_KEY.name()),
+    )
 }
 
 #[test]

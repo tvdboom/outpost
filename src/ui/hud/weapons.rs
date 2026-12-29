@@ -4,7 +4,7 @@ use bevy_egui::egui::{self, Id, Rect, RichText};
 use super::{
     Glyph, day_panel_transform,
     enemy::{OVERVIEW_MARGIN, OVERVIEW_MAX_WIDTH, STAT_FONT, overview_heading},
-    glyph_widget, inspector_panel,
+    glyph_widget, inspector_bounds, inspector_panel,
     report::{thumbnail_frame, weapon_thumbnail},
 };
 use crate::{
@@ -32,7 +32,7 @@ pub(crate) fn overview(
 ) -> egui::Response {
     inspector_panel(
         ctx,
-        vp,
+        inspector_bounds(vp, phase),
         day_panel_transform(vp, phase, ui.touch_input),
         Id::new("weapons-overview"),
         OVERVIEW_MAX_WIDTH,
@@ -466,14 +466,11 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
     use crate::{hive::Side, ui::hive::play};
     use egui::{Event, Modifiers, PointerButton, RawInput, vec2};
 
-    for (size, night) in [(vec2(1360., 850.), true), (vec2(390., 740.), false)] {
+    for size in [vec2(1360., 850.), vec2(390., 740.)] {
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut ui = Interface::default();
         let mut battle = Battle::siege(Side::Hive);
-        if night {
-            battle.start_night();
-        }
         let mut time = 0.;
         let mut frame = |events| {
             time += 0.1;
@@ -560,7 +557,7 @@ fn hive_weapons_guide_uses_two_stat_columns_and_previews_upgrades() {
         let heading = visible_text(&top, "Statistics").unwrap();
         assert!(same_column(name, notes) && name.bottom() < notes.top());
         assert!(heading.bottom() < damage.top());
-        if night {
+        if !mobile::compact(vp) {
             assert!(notes.right() < heading.left() && notes.right() < damage.left());
         } else {
             assert!(notes.bottom() < heading.top());

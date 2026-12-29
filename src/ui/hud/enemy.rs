@@ -3,7 +3,8 @@ use bevy_egui::egui::{self, Color32, Id, Rect, RichText, TextureId};
 use egui::Pos2;
 
 use super::{
-    Glyph, day_panel_transform, glyph, glyph_widget, hud_transform, icon_button, inspector_panel,
+    Glyph, day_panel_transform, glyph, glyph_widget, hud_transform, icon_button, inspector_bounds,
+    inspector_panel,
 };
 use crate::{
     combat::{Battle, Enemy, EnemySpec, Kind, Phase, world_to_meters},
@@ -40,7 +41,7 @@ pub(super) fn overview(
     };
     inspector_panel(
         ctx,
-        vp,
+        inspector_bounds(vp, phase),
         transform,
         id,
         OVERVIEW_MAX_WIDTH,

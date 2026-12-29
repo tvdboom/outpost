@@ -6621,13 +6621,11 @@ fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
     battle.spawn_hive_wave();
     assert_eq!(battle.hive.as_ref().unwrap().spawned, 2);
     assert_eq!(battle.enemies.len(), 2);
-    assert!(
-        !battle
-            .hive
-            .as_mut()
-            .unwrap()
-            .apply(Order::Surge, true, battle.time)
-    );
+    assert!(!battle.hive.as_mut().unwrap().apply(
+        Order::ReleaseWave(AssaultPhase::Reserve),
+        true,
+        battle.time
+    ));
     assert!(
         battle
             .enemies
@@ -6655,13 +6653,11 @@ fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
         assert!((enemy.strike_damage() - kind.stats(false).damage * 1.20).abs() < 1e-5);
     }
     battle.time = 20.25;
-    assert!(
-        battle
-            .hive
-            .as_mut()
-            .unwrap()
-            .apply(Order::Surge, true, battle.time)
-    );
+    assert!(battle.hive.as_mut().unwrap().apply(
+        Order::ReleaseWave(AssaultPhase::Reserve),
+        true,
+        battle.time
+    ));
     assert_eq!(
         battle.hive.as_ref().unwrap().assault_schedule[4].time,
         20.25
@@ -6669,6 +6665,92 @@ fn planned_hatches_release_in_their_windows_and_keep_bonuses_after_loading() {
     battle.spawn_hive_wave();
     assert_eq!(battle.hive.as_ref().unwrap().spawned, 5);
     assert!((battle.enemies[4].assault_bonus.speed() - 1.10).abs() < 1e-5);
+}
+
+#[test]
+fn night_orders_redirect_and_release_only_the_current_wave() {
+    use super::orders::PlayerOrder;
+    use crate::hive::{Approach, AssaultPhase, Order, Side};
+
+    let mut battle = Battle::siege(Side::Hive);
+    let hive = battle.hive.as_mut().unwrap();
+    hive.apply_cheat(true);
+    let kind = Kind::WoodAnt;
+    assert!(hive.apply(Order::AddBrood(hive.hatch_for_purchase(kind), 7), false, 0.));
+    let [opening, main, reserve] = AssaultPhase::ALL;
+    for (phase, count) in [(opening, 4), (reserve, 3)] {
+        assert!(hive.apply(Order::SetWaveBrood { kind, phase, count }, false, 0.));
+    }
+    let [opening_plan, main_plan, reserve_plan] = hive.deployment();
+    assert!(main_plan.len() > 1);
+    let issue = |battle: &mut Battle, order| battle.issue(PlayerOrder::Hive(order));
+    let redirect = Order::RedirectWave(main, Approach::West);
+    let release = Order::ReleaseWave(main);
+    assert!(!issue(&mut battle, redirect));
+
+    battle.start_night();
+    battle.time = 9.99;
+    battle.spawn_hive_wave();
+    assert!(!issue(&mut battle, redirect));
+    assert!(!issue(&mut battle, release));
+    let hatched = battle.enemies.len();
+    assert_eq!(hatched, opening_plan.len());
+    let hive = battle.hive.as_ref().unwrap();
+    assert_eq!(hive.charges, 2);
+    assert_eq!(hive.pending_wave(main), main_plan);
+
+    battle.time = 10.;
+    assert!(!issue(&mut battle, Order::ReleaseWave(reserve)));
+    assert!(issue(&mut battle, redirect));
+    assert!(!issue(&mut battle, redirect));
+    let hive = battle.hive.as_ref().unwrap();
+    assert_eq!(hive.charges, 1);
+    assert!(hive.pending_wave(opening).is_empty());
+    assert_eq!(hive.pending_wave(reserve), reserve_plan);
+    assert_eq!(hive.deployment()[main as usize], main_plan);
+
+    assert!(issue(&mut battle, release));
+    battle.lan = true;
+    let encoded = crate::platform::save::encode_binary("Released wave", &battle).unwrap();
+    let mut battle = crate::platform::save::load_bytes(&encoded).unwrap();
+    battle.spawn_hive_wave();
+    let hive = battle.hive.as_ref().unwrap();
+    assert_eq!(hive.charges, 0);
+    assert_eq!(hive.spawned, hatched + main_plan.len());
+    assert_eq!(battle.enemies.len(), hive.spawned);
+    assert!(hive.pending_wave(main).is_empty());
+    assert!(hive.pending_wave(opening).is_empty());
+    assert_eq!(hive.pending_wave(reserve), reserve_plan);
+    assert!(battle.enemies[hatched..].iter().all(|enemy| {
+        enemy.approach == Approach::West.bearing()
+            && enemy.ability_state.group == Some((main, Approach::West))
+    }));
+
+    battle.time = 19.99;
+    battle.spawn_hive_wave();
+    assert_eq!(battle.enemies.len(), opening_plan.len() + main_plan.len());
+}
+
+#[test]
+fn release_wave_batches_the_remaining_legacy_queue_after_loading() {
+    use super::orders::PlayerOrder;
+    use crate::hive::{AssaultPhase, Order, Side};
+
+    let mut battle = Battle::siege(Side::Hive);
+    battle.start_night();
+    let hive = battle.hive.as_mut().unwrap();
+    hive.assault_schedule.clear();
+    let count = hive.wave.len();
+    let release = PlayerOrder::Hive(Order::ReleaseWave(AssaultPhase::Main));
+    assert!(count > 1);
+    assert!(battle.issue(release));
+    assert!(!battle.issue(release));
+
+    battle.lan = true;
+    let encoded = crate::platform::save::encode_binary("Legacy release", &battle).unwrap();
+    let mut restored = crate::platform::save::load_bytes(&encoded).unwrap();
+    restored.spawn_hive_wave();
+    assert_eq!(restored.hive.as_ref().unwrap().spawned, count);
 }
 
 #[test]
@@ -6905,7 +6987,7 @@ fn evolution_research_survives_saves_and_upgrades_the_night_wave() {
         Evolution::ScavengerCastes,
         Evolution::ResinForaging,
         Evolution::EssenceForaging,
-        Evolution::FermentationChamber,
+        Evolution::CultureChamber,
         Evolution::IncubationBeds,
         Evolution::NurseryExpansion,
     ] {

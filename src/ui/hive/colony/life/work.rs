@@ -1,7 +1,7 @@
 use bevy_egui::egui::{Painter, Pos2, Vec2, load::SizedTexture, pos2, vec2};
 
 use super::{
-    Floor, LAND_AT, Map, Motion, Path, ResidentId, Stage, TUNNEL_EXTRA, Worker, fermentation,
+    Floor, LAND_AT, Map, Motion, Path, ResidentId, Stage, TUNNEL_EXTRA, Worker, culture_pool,
     paint_egg, project, queen::Queen, scale, shadow, smoothstep, tunnel_distance,
 };
 use crate::hive::{Hive, WorkerRole};
@@ -166,7 +166,7 @@ fn shift(
     }
 }
 
-pub(super) fn fermentation(
+pub(super) fn culture_chamber(
     painter: &Painter,
     map: &Map,
     workers: &mut Vec<Worker>,
@@ -183,11 +183,11 @@ pub(super) fn fermentation(
     } else {
         1
     };
-    for (index, &(ground, bubble)) in layout::FERMENTATION.iter().take(crew).enumerate() {
+    for (index, &(ground, bubble)) in layout::CULTURE_CHAMBER.iter().take(crew).enumerate() {
         let phase = time / 0.9 + index as f32 * 0.43;
         let mut worker = tending(ground, bubble, phase, 0.96);
         worker.visibility = visibility;
-        fermentation::stir(painter, map, bubble, phase, opacity * visibility);
+        culture_pool::stir(painter, map, bubble, phase, opacity * visibility);
         workers.push(worker);
     }
 }
@@ -957,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn fermentation_crew_keeps_facing_the_resin_throughout_the_loop() {
+    fn culture_chamber_crew_keeps_facing_the_resin_throughout_the_loop() {
         let ctx = bevy_egui::egui::Context::default();
         let map = Map::new(
             bevy_egui::egui::Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)),
@@ -966,7 +966,7 @@ mod tests {
         let sample = |time, opened| {
             let mut workers = Vec::new();
             let mut output = ctx.run_ui(Default::default(), |view| {
-                fermentation(
+                culture_chamber(
                     view.painter(),
                     &map,
                     &mut workers,
@@ -982,7 +982,7 @@ mod tests {
         for step in 0..24 {
             let workers = sample(step as f32 * 0.25, 1.);
             assert_eq!(workers.len(), 2);
-            for (worker, &(ground, bubble)) in workers.iter().zip(&layout::FERMENTATION) {
+            for (worker, &(ground, bubble)) in workers.iter().zip(&layout::CULTURE_CHAMBER) {
                 assert_eq!(worker.visibility, 1.);
                 assert_eq!(worker.tunnel_distance, f32::INFINITY);
                 assert_eq!(worker.ground, ground);

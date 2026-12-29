@@ -24,7 +24,6 @@ const CLOCK_INSET: f32 = 14.;
 const ROW_HEIGHT: f32 = 52.;
 const FRAME_INSET: i8 = 12;
 const OVERVIEW_BUTTONS_WIDTH: f32 = 96.;
-const WEAPONS_BUTTON_WIDTH: f32 = 52.;
 const RESUPPLY_GAINS_LAYER: &str = "resupply-gains";
 const DAWN_GAIN_LAYER: &str = "dawn-gain-banner";
 
@@ -92,7 +91,6 @@ pub(crate) fn draw(
             &[OverviewAction::Weapons, OverviewAction::NightReport],
             OVERVIEW_BUTTONS_WIDTH,
         ),
-        (Side::Hive, Phase::Night) => (&[OverviewAction::Weapons], WEAPONS_BUTTON_WIDTH),
         _ => (&[], 0.),
     };
     if compact {
@@ -127,12 +125,7 @@ pub(crate) fn draw(
     let clock_section = CLOCK_INSET + CLOCK_WIDTH;
     let inline_clock = room >= status_width + clock_section;
     let extra_width = if night && inline_clock {
-        let starting_width = if battle.local_side == Side::Outpost {
-            OVERVIEW_BUTTONS_WIDTH
-        } else {
-            0.
-        };
-        egui::lerp(starting_width..=clock_section, reveal)
+        egui::lerp(OVERVIEW_BUTTONS_WIDTH..=clock_section, reveal)
     } else {
         0.
     };
@@ -271,6 +264,14 @@ fn faction_status(battle: &Battle, phase: StatusIcon) -> [StatusReadout; 5] {
     ]
 }
 
+pub(super) fn compact_top(vp: Rect) -> f32 {
+    if mobile::stack_status(vp) {
+        mobile::TOOLBAR_BOTTOM + 6.
+    } else {
+        mobile::INSET
+    }
+}
+
 fn draw_compact(
     ctx: &egui::Context,
     vp: Rect,
@@ -291,11 +292,7 @@ fn draw_compact(
         let clearance = inset + mobile::TOOLBAR_WIDTH + mobile::TOOLBAR_GAP;
         (vp.width() - 2. * clearance).min(440.)
     };
-    let top = if stacked {
-        mobile::TOOLBAR_BOTTOM + 6.
-    } else {
-        inset
-    };
+    let top = compact_top(vp);
     let mut overview = None;
     egui::Area::new(Id::new("compact-outpost-status"))
         .pivot(Align2::CENTER_TOP)
@@ -1105,6 +1102,50 @@ mod tests {
                 &clipped.shape,
                 egui::Shape::Text(text) if text.galley.text() == "1" && text.pos.x == enemies.pos.x
             )));
+        }
+    }
+
+    #[test]
+    fn hive_top_bar_swaps_weapons_for_the_timer_at_night() {
+        for width in [1360., 760., 390.] {
+            let ctx = egui::Context::default();
+            let vp = Rect::from_min_size(Pos2::ZERO, vec2(width, 850.));
+            let ui = Interface::default();
+            let mut battle = Battle::siege(Side::Hive);
+            let mut time = 0.;
+            for phase in [Phase::Day, Phase::Night, Phase::Day] {
+                if phase == Phase::Night {
+                    battle.start_night();
+                } else {
+                    battle.phase = phase;
+                }
+                let mut shapes = Vec::new();
+                for _ in 0..4 {
+                    time += 0.1;
+                    let mut output = ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(vp),
+                            time: Some(time),
+                            ..Default::default()
+                        },
+                        |view| {
+                            draw(view.ctx(), vp, &battle, &ui);
+                        },
+                    );
+                    output.textures_delta.clear();
+                    shapes = output.shapes;
+                }
+                assert_eq!(
+                    ctx.read_response(Id::new("hive-weapons")).is_some(),
+                    phase == Phase::Day
+                );
+                let has_timer = shapes.iter().any(|clip| {
+                    matches!(
+                        &clip.shape, egui::Shape::Text(text) if text.galley.text() == "40s"
+                    )
+                });
+                assert_eq!(has_timer, phase == Phase::Night, "{width} px at {phase:?}");
+            }
         }
     }
 

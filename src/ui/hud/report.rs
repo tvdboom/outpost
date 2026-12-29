@@ -2,8 +2,8 @@ use bevy_egui::egui::{self, Color32, RichText, vec2};
 
 use super::{
     Glyph, TAB_GAP, TAB_WIDTH, day_panel_transform, enemy, engineering::equipment_image, glyph,
-    gun_icon, inspector_header_row, inspector_heading, inspector_panel, inspector_tab_strip,
-    row_surface,
+    gun_icon, inspector_bounds, inspector_header_row, inspector_heading, inspector_panel,
+    inspector_tab_strip, row_surface,
 };
 use crate::{
     combat::{Battle, GuardWeapon, NightReport, WeaponSource},
@@ -28,7 +28,7 @@ pub(crate) fn draw(
 ) -> egui::Response {
     inspector_panel(
         ctx,
-        vp,
+        inspector_bounds(vp, battle.phase),
         day_panel_transform(vp, battle.phase, ui.touch_input),
         egui::Id::new("night-report"),
         enemy::OVERVIEW_MAX_WIDTH,
@@ -397,6 +397,15 @@ fn brood_table(
     texture: Option<egui::TextureId>,
     scroll: Option<egui::ScrollArea>,
 ) {
+    if !report.automated_cultures.is_empty() {
+        let names = report
+            .automated_cultures
+            .iter()
+            .map(|culture| culture.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        view.colored_label(MUTED, format!("Hive used {names}"));
+    }
     if report.enemies.is_empty() {
         view.colored_label(MUTED, "No brood encountered.");
         return;
@@ -718,6 +727,7 @@ fn crowded_night_tabs_scroll_horizontally_with_the_vertical_mouse_wheel() {
             night,
             weapons: vec![],
             enemies: vec![],
+            automated_cultures: vec![],
             has_brood_stats: true,
         })
         .collect();
@@ -779,6 +789,7 @@ fn damage_lists_scroll_independently_in_columns_and_when_stacked() {
 
     let report = NightReport {
         night: 1,
+        automated_cultures: vec![],
         has_brood_stats: true,
         enemies: Kind::HIVE
             .into_iter()
@@ -864,6 +875,7 @@ fn brood_damage_aligns_headers_and_centers_rows_in_difficulty_order() {
     let mut report = NightReport {
         night: 1,
         weapons: vec![],
+        automated_cultures: vec![],
         has_brood_stats: true,
         enemies: vec![
             (Kind::CrownTarantula, Default::default()),

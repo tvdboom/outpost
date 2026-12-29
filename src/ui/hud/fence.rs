@@ -1,7 +1,7 @@
 use crate::combat::orders::FortOrder;
 use bevy_egui::egui::{self, Atom, Color32, Pos2, RichText, Stroke, StrokeKind, vec2};
 
-use super::control_title;
+use super::{battle_tooltip, control_title};
 use crate::{
     combat::{Battle, FENCE_FUEL_PER_SECOND},
     ui::{
@@ -42,12 +42,15 @@ pub(super) fn draw(view: &mut egui::Ui, battle: &mut Battle) {
     };
     let toggle = view
         .interact(hitbox, switch, egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if enabled {
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let toggle = battle_tooltip(
+        toggle,
+        if enabled {
             "Turn off power to the electric fence."
         } else {
             "Turn on power to the electric fence."
-        });
+        },
+    );
     let painter = view.painter();
     let rect = egui::Rect::from_center_size(hitbox.center(), vec2(35., 18.));
     let position = view.ctx().animate_bool(switch, enabled);

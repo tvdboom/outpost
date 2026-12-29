@@ -151,7 +151,7 @@ fn deserialize_prepared<'de, D: Deserializer<'de>>(
 
 impl Hive {
     pub(super) fn unlock_culture(&mut self, culture: Culture) -> bool {
-        if !self.researched(Evolution::FermentationChamber)
+        if !self.researched(Evolution::CultureChamber)
             || self.cultures.knows(culture)
             || self.essence() < Culture::UNLOCK_COST
         {
@@ -164,7 +164,7 @@ impl Hive {
 
     pub(super) fn set_culture_selection(&mut self, culture: Culture, selected: bool) -> bool {
         if !selected
-            || !self.researched(Evolution::FermentationChamber)
+            || !self.researched(Evolution::CultureChamber)
             || !self.cultures.knows(culture)
             || self.cultures.prepared.contains(&culture)
         {
@@ -180,7 +180,7 @@ impl Hive {
     }
 
     pub(crate) fn spend_culture(&mut self, culture: Culture) -> bool {
-        if !self.researched(Evolution::FermentationChamber)
+        if !self.researched(Evolution::CultureChamber)
             || !self.cultures.knows(culture)
             || !self.cultures.prepared.contains(&culture)
             || self.cultures.spent(culture)

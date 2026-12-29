@@ -301,7 +301,7 @@ impl Battle {
         }
     }
 
-    fn section_capacity(&self) -> f32 {
+    pub(super) fn section_capacity(&self) -> f32 {
         // Wall health is measured against twelve full-strength sections.
         self.wall_max / 12.
     }

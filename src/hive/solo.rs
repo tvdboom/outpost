@@ -92,7 +92,13 @@ impl SoloWave {
 }
 
 impl Hive {
-    pub(crate) fn prepare_automated_cultures(&mut self, night: u32, fence: bool, electric: bool) {
+    pub(crate) fn prepare_automated_cultures(
+        &mut self,
+        night: u32,
+        fence: bool,
+        powered_fence: bool,
+        moat: bool,
+    ) {
         // The solo Hive's progression is driven by the night rather than a worker economy.
         if night < 4 {
             return;
@@ -100,7 +106,7 @@ impl Hive {
         for project in [
             Evolution::EggStudies,
             Evolution::EssenceForaging,
-            Evolution::FermentationChamber,
+            Evolution::CultureChamber,
         ] {
             if !self.researched(project) {
                 let spec = project.spec();
@@ -143,14 +149,16 @@ impl Hive {
         } else {
             Culture::Bloom
         };
-        let support = if self.cultures.knows(Culture::Echo) && elite && corpse != Culture::Rebirth {
-            Culture::Echo
-        } else if self.cultures.knows(Culture::Rush) && !fence && armor * 3 < self.wave.len() {
-            Culture::Rush
-        } else if electric || armor * 3 >= self.wave.len() || !self.cultures.knows(Culture::Pact) {
+        let support = if powered_fence || moat || armor * 3 >= self.wave.len() {
             Culture::Molt
-        } else {
+        } else if self.cultures.knows(Culture::Echo) && elite && corpse != Culture::Rebirth {
+            Culture::Echo
+        } else if self.cultures.knows(Culture::Rush) && !fence {
+            Culture::Rush
+        } else if self.cultures.knows(Culture::Pact) {
             Culture::Pact
+        } else {
+            Culture::Molt
         };
         self.cultures.prepared = [corpse, support];
 

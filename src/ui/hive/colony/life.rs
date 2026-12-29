@@ -13,7 +13,7 @@ use crate::{
     utils::math::smoothstep,
 };
 
-mod fermentation;
+mod culture_pool;
 mod queen;
 mod spacing;
 mod traffic;
@@ -67,9 +67,9 @@ pub(super) fn draw(
                     .map(|(index, worker)| (role(index), Resident::Worker(worker))),
             );
         };
-    let fermentation_visible = ui.hive_fermentation.is_some() && opened > 0.;
-    if fermentation_visible {
-        fermentation::surface(painter, map, time, opened);
+    let culture_pool_visible = ui.hive_culture_chamber.is_some() && opened > 0.;
+    if culture_pool_visible {
+        culture_pool::surface(painter, map, time, opened);
     }
     if ui.hive_worker.is_some() {
         work::biomass_patch(painter, map, stage, opacity);
@@ -84,8 +84,8 @@ pub(super) fn draw(
         );
         traffic::workers(&mut workers, stage, time);
         add_workers(&mut residents, &mut workers, ResidentId::Traveler);
-        if fermentation_visible {
-            work::fermentation(painter, map, &mut workers, stage, time, (opened, opacity));
+        if culture_pool_visible {
+            work::culture_chamber(painter, map, &mut workers, stage, time, (opened, opacity));
             add_workers(&mut residents, &mut workers, ResidentId::Stirrer);
         }
     }
@@ -662,7 +662,7 @@ mod tests {
         ui.hive_heavy = Some(residents[2]);
         ui.hive_queen = Some(SizedTexture::new(egui::TextureId::User(4), [900., 450.]));
         ui.hive_egg = Some(SizedTexture::new(egui::TextureId::User(5), [96., 114.]));
-        ui.hive_fermentation = Some(egui::TextureId::User(6));
+        ui.hive_culture_chamber = Some(egui::TextureId::User(6));
 
         let mut hive = Hive::default();
         for _ in 0..10 {

@@ -12,7 +12,8 @@ use crate::{
     ui::{
         assets::EngineeringArt,
         hud::{
-            CURRENCY_ICON_WIDTH, Glyph, WALL_DANGER, currency_amount, glyph, glyph_widget,
+            COMPACT_NIGHT_BUTTON_HEIGHT, CURRENCY_ICON_WIDTH, Glyph, WALL_DANGER, currency_amount,
+            glyph, glyph_widget,
             purchase::{BlockedStyle, PurchaseBlocker},
             trap_trigger,
         },
@@ -660,7 +661,7 @@ pub fn placement_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interfa
     let touch_input = mobile::compact(vp) || ui.touch_input;
     let height = if touch_input { mobile::TAP_HEIGHT } else { 34. };
     egui::Area::new(Id::new("placement-hint"))
-        .anchor(Align2::CENTER_BOTTOM, [0., -18.])
+        .anchor(Align2::CENTER_BOTTOM, [0., placement_hint_offset(vp)])
         .fade_in(false)
         .show(ctx, |view| {
             window_frame()
@@ -735,7 +736,10 @@ fn barrier_sale_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interfac
         "Hover another barrier and click to lock the range."
     };
     egui::Area::new(Id::new("barrier-sale"))
-        .anchor(Align2::CENTER_BOTTOM, [0., -18.])
+        .anchor(
+            Align2::CENTER_BOTTOM,
+            [0., placement_hint_offset(ctx.content_rect())],
+        )
         .fade_in(false)
         .show(ctx, |view| {
             window_frame()
@@ -767,6 +771,14 @@ fn barrier_sale_hint(ctx: &egui::Context, battle: &mut Battle, ui: &mut Interfac
                     });
                 });
         });
+}
+
+fn placement_hint_offset(vp: egui::Rect) -> f32 {
+    if mobile::compact(vp) {
+        -mobile::INSET - COMPACT_NIGHT_BUTTON_HEIGHT - 8.
+    } else {
+        -18.
+    }
 }
 
 fn barrier_sell_button(view: &mut egui::Ui, refund: u32, height: f32) -> bool {

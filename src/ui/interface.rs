@@ -111,7 +111,7 @@ pub struct Interface {
     pub(crate) hovered_side: Option<crate::hive::Side>,
     pub(crate) chamber_art: [Option<egui::TextureId>; super::assets::HIVE_COLONY_ART.len()],
     pub(crate) hive_cave_sides: Option<egui::TextureId>,
-    pub(crate) hive_fermentation: Option<egui::TextureId>,
+    pub(crate) hive_culture_chamber: Option<egui::TextureId>,
     pub(crate) hive_queen: Option<egui::load::SizedTexture>,
     pub(crate) hive_egg: Option<egui::load::SizedTexture>,
     pub(crate) hive_worker: Option<egui::load::SizedTexture>,
@@ -332,7 +332,7 @@ impl Default for Interface {
             hovered_side: None,
             chamber_art: Default::default(),
             hive_cave_sides: None,
-            hive_fermentation: None,
+            hive_culture_chamber: None,
             hive_queen: None,
             hive_egg: None,
             hive_worker: None,
@@ -975,7 +975,9 @@ impl Interface {
             }
             battle.start_night_with_rng(&mut fastrand::Rng::with_seed(wave_seed));
             self.autosave_pending = true;
+            self.enemy_overview_open = false;
             self.night_report_open = false;
+            self.hive_chamber = None;
             self.selected = None;
             self.hovered = None;
             self.mount_popover = None;
@@ -1161,7 +1163,7 @@ pub(super) fn update_loading(
     if battle.local_side == Side::Hive {
         let textures = ui.chamber_art.iter().map(Option::is_some).chain([
             ui.hive_cave_sides.is_some(),
-            ui.hive_fermentation.is_some(),
+            ui.hive_culture_chamber.is_some(),
             ui.hive_queen.is_some(),
             ui.hive_egg.is_some(),
             ui.hive_worker.is_some(),
@@ -1195,7 +1197,7 @@ pub(super) fn prepare_hive_colony(
     let Interface {
         chamber_art,
         hive_cave_sides,
-        hive_fermentation,
+        hive_culture_chamber,
         hive_queen,
         hive_egg,
         hive_worker,
@@ -1205,7 +1207,7 @@ pub(super) fn prepare_hive_colony(
     } = &mut *ui;
     for (texture, handle) in chamber_art.iter_mut().zip(&covers.chambers).chain([
         (hive_cave_sides, &covers.hive_cave_sides),
-        (hive_fermentation, &covers.hive_fermentation),
+        (hive_culture_chamber, &covers.hive_culture_chamber),
     ]) {
         if texture.is_none() && images.get(handle).is_some() {
             *texture = Some(textures.add_image(EguiTextureHandle::Strong(handle.clone())));
@@ -2529,6 +2531,87 @@ mod tests {
     }
 
     #[test]
+    fn begin_night_click_starts_both_factions_with_a_preparation_panel_open() {
+        use crate::ui::hive::Chamber;
+
+        for size in [[1360., 850.], [390., 740.]] {
+            for side in Side::ALL {
+                for overview in [false, true] {
+                    let ctx = egui::Context::default();
+                    let vp = Rect::from_min_size(Pos2::ZERO, size.into());
+                    let mut battle = Battle::siege(side);
+                    battle.hive.as_mut().unwrap().grant_brood(1);
+                    let mut ui = Interface {
+                        enemy_overview_open: overview,
+                        selected: (!overview && side == Side::Outpost)
+                            .then_some(FortTarget::Site(Site::Shelter)),
+                        hive_chamber: (!overview && side == Side::Hive)
+                            .then_some(Chamber::Hatchery),
+                        ..Default::default()
+                    };
+                    let mut world = World::new();
+                    let mut commands = world.commands();
+                    let mut next = NextState::default();
+                    let mut frame = |events| {
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(vp),
+                                events,
+                                ..Default::default()
+                            },
+                            |view| match side {
+                                Side::Outpost => {
+                                    hud::draw(
+                                        view.ctx(),
+                                        vp,
+                                        &mut battle,
+                                        &mut ui,
+                                        &mut next,
+                                        &mut commands,
+                                    );
+                                }
+                                Side::Hive => {
+                                    crate::ui::hive::play(view.ctx(), vp, &mut battle, &mut ui)
+                                }
+                            },
+                        );
+                        output.textures_delta.clear();
+                        (output.shapes, battle.phase)
+                    };
+                    frame(vec![]);
+                    let (shapes, phase) = frame(vec![]);
+                    assert_eq!(phase, Phase::Day);
+                    let pos = shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) if text.galley.text() == "Begin Night" => {
+                                Some(text.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                        .unwrap();
+                    let pointer = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(vec![egui::Event::PointerMoved(pos), pointer(true)]);
+                    assert_eq!(
+                        frame(vec![pointer(false)]).1,
+                        Phase::Night,
+                        "{side:?} {size:?} overview={overview}"
+                    );
+                    assert!(!ui.game_paused(Phase::Night));
+                    assert!(
+                        !ui.overview_open() && ui.selected.is_none() && ui.hive_chamber.is_none()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_empty_hive_army_must_recruit_before_beginning_the_night() {
         use crate::hive::Order;
 
@@ -2618,7 +2701,7 @@ mod tests {
             hive_worker: Some(SizedTexture::new(worker, [2304., 768.])),
             hive_queen: Some(SizedTexture::new(queen, [900., 450.])),
             hive_egg: Some(SizedTexture::new(egg, [96., 114.])),
-            hive_fermentation: Some(pool),
+            hive_culture_chamber: Some(pool),
             ..Default::default()
         };
         for (texture, sheet) in [(brood, ColonySheet::REGULAR), (heavy, ColonySheet::HEAVY)] {

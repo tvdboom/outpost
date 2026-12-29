@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Approach, BroodPath, Hatch, Hive, Kind};
@@ -1028,38 +1030,104 @@ impl Hive {
         (hatch_queue, schedule)
     }
 
-    pub(crate) fn can_surge(&self, time: f64) -> bool {
-        self.charges > 0
-            && self.spawned < self.wave.len()
-            && self.next_hatch > time
-            && self
-                .assault_schedule
-                .get(self.spawned)
-                .is_none_or(|hatch| time >= f64::from(hatch.phase.window().0))
-    }
-
-    pub(crate) fn next_hatch_opens_wave(&self) -> bool {
-        let Some(next) = self.assault_schedule.get(self.spawned) else {
-            return false;
+    fn pending_wave_range(&self, phase: AssaultPhase) -> Range<usize> {
+        if self.assault_schedule.is_empty() {
+            // Older nights can have a hatch queue without wave assignments.
+            return if phase == AssaultPhase::Main {
+                self.spawned..self.wave.len()
+            } else {
+                0..0
+            };
+        }
+        let Some(first) = (self.spawned..self.assault_schedule.len())
+            .find(|&index| self.assault_schedule[index].phase == phase)
+        else {
+            return 0..0;
         };
-        self.spawned == 0 || self.assault_schedule[self.spawned - 1].phase != next.phase
+        let count = self.assault_schedule[first..]
+            .iter()
+            .take_while(|hatch| hatch.phase == phase)
+            .count();
+        first..first + count
     }
 
-    pub(super) fn surge(&mut self, time: f64) {
-        let advance = self.next_hatch - time;
-        let whole_wave = self.next_hatch_opens_wave();
-        if let Some(next) = self.assault_schedule.get(self.spawned).copied() {
-            // Pull an unstarted wave forward together, or a single release batch
-            // when the wave is already hatching.
-            for hatch in &mut self.assault_schedule[self.spawned..] {
-                if hatch.phase != next.phase || (!whole_wave && hatch.time > next.time) {
-                    break;
+    pub(crate) fn pending_wave(&self, phase: AssaultPhase) -> &[Hatch] {
+        &self.wave[self.pending_wave_range(phase)]
+    }
+
+    pub(crate) fn current_wave(&self, time: f64) -> AssaultPhase {
+        if self.assault_schedule.is_empty() {
+            return AssaultPhase::Main;
+        }
+        AssaultPhase::ALL
+            .into_iter()
+            .rev()
+            .find(|phase| time >= f64::from(phase.window().0))
+            .unwrap_or(AssaultPhase::Opening)
+    }
+
+    pub(super) fn redirect_wave(&mut self, phase: AssaultPhase, approach: Approach) -> bool {
+        let range = self.pending_wave_range(phase);
+        if self.charges == 0
+            || self.wave[range.clone()]
+                .iter()
+                .all(|hatch| hatch.approach == approach)
+        {
+            return false;
+        }
+        if !self.assault_schedule.is_empty() {
+            let formation = self.wave_settings(phase).formation;
+            let hatched = self.assault_schedule[..self.spawned]
+                .iter()
+                .filter(|hatch| hatch.phase == phase)
+                .count();
+            let decoys = formation
+                .diversion_size(hatched + range.len())
+                .saturating_sub(hatched);
+            let (front, body) = self.assault_schedule[range.clone()].split_at_mut(decoys);
+            for (group, decoy) in [(front, true), (body, false)] {
+                let count = group.len();
+                for (index, hatch) in group.iter_mut().enumerate() {
+                    (hatch.angle, hatch.depth) = formation.position(index, count, decoy);
                 }
-                hatch.time -= advance;
             }
         }
-        self.next_hatch = time;
+        for hatch in &mut self.wave[range] {
+            hatch.approach = approach;
+        }
         self.charges -= 1;
+        true
+    }
+
+    pub(crate) fn can_release_wave(&self, phase: AssaultPhase, time: f64) -> bool {
+        if self.charges == 0 || phase != self.current_wave(time) {
+            return false;
+        }
+        let range = self.pending_wave_range(phase);
+        !range.is_empty()
+            && if self.assault_schedule.is_empty() {
+                !self.legacy_wave_released && (self.next_hatch > time || range.len() > 1)
+            } else {
+                self.assault_schedule[range.end - 1].time > time
+            }
+    }
+
+    pub(super) fn release_wave(&mut self, phase: AssaultPhase, time: f64) -> bool {
+        if !self.can_release_wave(phase, time) {
+            return false;
+        }
+        if self.assault_schedule.is_empty() {
+            self.legacy_wave_released = true;
+            self.next_hatch = time;
+        } else {
+            let range = self.pending_wave_range(phase);
+            for hatch in &mut self.assault_schedule[range] {
+                hatch.time = time;
+            }
+            self.next_hatch = self.assault_schedule[self.spawned].time;
+        }
+        self.charges -= 1;
+        true
     }
 }
 
@@ -1421,7 +1489,7 @@ mod tests {
             2
         );
         hive.begin_night();
-        assert!(hive.apply(Order::Redirect(Approach::East), true, 0.));
+        assert!(hive.apply(Order::RedirectWave(opening, Approach::East), true, 0.));
         let damage = |i: usize| {
             hive.planned_hatch_bonus(hive.wave[i], hive.assault_schedule[i])
                 .damage()

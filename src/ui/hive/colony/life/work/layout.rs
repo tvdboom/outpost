@@ -11,7 +11,7 @@ pub(super) struct Station {
     pub source_in_tunnel: bool,
 }
 
-pub(super) const FERMENTATION: [(Pos2, Pos2); 2] = [
+pub(super) const CULTURE_CHAMBER: [(Pos2, Pos2); 2] = [
     (pos2(550., 669.), pos2(571., 665.)),
     (pos2(636., 671.), pos2(615., 666.)),
 ];

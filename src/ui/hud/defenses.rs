@@ -14,7 +14,7 @@ use crate::{
 
 const ROW_GAP: f32 = 3.;
 const GROUP_GAP: f32 = 13.;
-pub(super) const HEADING_HEIGHT: f32 = 27.;
+const HEADING_HEIGHT: f32 = 27.;
 const HEADER_HEIGHT: f32 = 24.;
 const TITLE_HEIGHT: f32 = 16.;
 const SLIDER_HEIGHT: f32 = 20.;
@@ -170,17 +170,16 @@ impl Installed {
 }
 
 fn heading(view: &mut egui::Ui, title: &str, fixed_heading: Option<&str>) {
-    if fixed_heading == Some(title) {
-        return;
+    if fixed_heading != Some(title) {
+        section_heading(view, title);
     }
+}
+
+pub(super) fn section_heading(view: &mut egui::Ui, title: &str) -> egui::Rect {
     let (rect, _) = view.allocate_exact_size(
         vec2(view.available_width(), HEADING_HEIGHT),
         egui::Sense::hover(),
     );
-    paint_heading(view, rect, title);
-}
-
-pub(super) fn paint_heading(view: &egui::Ui, rect: egui::Rect, title: &str) {
     view.painter().text(
         rect.left_center() + vec2(3., 0.),
         Align2::LEFT_CENTER,
@@ -188,6 +187,7 @@ pub(super) fn paint_heading(view: &egui::Ui, rect: egui::Rect, title: &str) {
         FontId::proportional(18.),
         ACCENT,
     );
+    rect
 }
 
 fn header_height(touch: bool) -> f32 {

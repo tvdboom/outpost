@@ -113,7 +113,11 @@ pub(crate) fn scroll_tree<T>(
         ]
     };
     // Size every card as it appears in Weapons, even in shorter or narrower trees.
-    let weapons_size = tree_size(WEAPONS_COLUMNS, WEAPONS_ROWS, MIN_CARD_HEIGHT);
+    let weapons_size = tree_size(
+        WEAPONS_COLUMNS,
+        WEAPONS_ROWS,
+        vec2(CARD_WIDTH, MIN_CARD_HEIGHT),
+    );
     let height_for_cards = visible_height
         - if scrollbars(weapons_size)[0] {
             bar_size
@@ -122,7 +126,7 @@ pub(crate) fn scroll_tree<T>(
         };
     let row_gaps = (WEAPONS_ROWS - 1) as f32 * ROW_GAP;
     let card_height = ((height_for_cards - row_gaps) / WEAPONS_ROWS as f32).max(MIN_CARD_HEIGHT);
-    let canvas_size = tree_size(columns, rows, card_height);
+    let canvas_size = tree_size(columns, rows, vec2(CARD_WIDTH, card_height));
 
     let tree_style = view.style_mut();
     tree_style.spacing.scroll = style;
@@ -140,21 +144,24 @@ pub(crate) fn scroll_horizontal_tree<T>(
     view: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     nodes: &[Node<T>],
-    contents: impl FnOnce(&mut egui::Ui, f32, egui::Vec2),
+    contents: impl FnOnce(&mut egui::Ui, egui::Vec2, egui::Vec2),
 ) {
     let columns = nodes.iter().map(|&(_, column, _)| column).max().unwrap() + 1;
     let rows = nodes.iter().map(|&(_, _, row)| row).max().unwrap() + 1;
     let style = egui::style::ScrollStyle::solid();
     let viewport_height = view.available_height();
+    let card_width = CARD_WIDTH.min(view.available_width());
     // Keep card heights aligned with Weapons even when the shorter Utility tree fits.
     let sizing_columns = columns.max(WEAPONS_COLUMNS);
-    let scrollbar_height = if tree_size(sizing_columns, rows, 0.).x > view.available_width() {
-        style.allocated_width()
-    } else {
-        0.
-    };
+    let scrollbar_height =
+        if tree_size(sizing_columns, rows, vec2(card_width, 0.)).x > view.available_width() {
+            style.allocated_width()
+        } else {
+            0.
+        };
     let row_gaps = (rows - 1) as f32 * ROW_GAP;
     let card_height = ((viewport_height - scrollbar_height - row_gaps) / rows as f32).max(1.);
+    let card_size = vec2(card_width, card_height);
 
     let tree_style = view.style_mut();
     tree_style.spacing.scroll = style;
@@ -165,15 +172,15 @@ pub(crate) fn scroll_horizontal_tree<T>(
         .max_height(viewport_height)
         .auto_shrink([false, false])
         .show(view, |view| {
-            contents(view, card_height, tree_size(columns, rows, card_height));
+            contents(view, card_size, tree_size(columns, rows, card_size));
         });
     scrollbar_cursor(view, output);
 }
 
-fn tree_size(columns: usize, rows: usize, card_height: f32) -> egui::Vec2 {
+fn tree_size(columns: usize, rows: usize, card_size: egui::Vec2) -> egui::Vec2 {
     vec2(
-        columns as f32 * CARD_WIDTH + (columns - 1) as f32 * COLUMN_GAP,
-        rows as f32 * card_height + (rows - 1) as f32 * ROW_GAP,
+        columns as f32 * card_size.x + (columns - 1) as f32 * COLUMN_GAP,
+        rows as f32 * card_size.y + (rows - 1) as f32 * ROW_GAP,
     )
 }
 
@@ -186,7 +193,7 @@ fn tree(
     canvas_size: egui::Vec2,
 ) {
     let (canvas, _) = view.allocate_exact_size(canvas_size, Sense::hover());
-    let bounds = |column, row| card_bounds(canvas, card_height, column, row);
+    let bounds = |column, row| card_bounds(canvas, vec2(CARD_WIDTH, card_height), column, row);
     for &(project, column, row) in nodes {
         let Some(previous) = project.prerequisite() else {
             continue;
@@ -210,13 +217,13 @@ fn tree(
     }
 }
 
-pub(crate) fn card_bounds(canvas: Rect, height: f32, column: usize, row: usize) -> Rect {
+pub(crate) fn card_bounds(canvas: Rect, size: egui::Vec2, column: usize, row: usize) -> Rect {
     Rect::from_min_size(
         pos2(
-            canvas.left() + column as f32 * (CARD_WIDTH + COLUMN_GAP),
-            canvas.top() + row as f32 * (height + ROW_GAP),
+            canvas.left() + column as f32 * (size.x + COLUMN_GAP),
+            canvas.top() + row as f32 * (size.y + ROW_GAP),
         ),
-        vec2(CARD_WIDTH, height),
+        size,
     )
 }
 
@@ -396,7 +403,7 @@ pub(crate) fn technology_card(
 
     let left = art.right() + 8.;
     let text_width = right.x - left;
-    let mut title_width = cost_left - 7. - left;
+    let mut title_width = cost_left - 5. - left;
     let mut effect_bottom = rect.bottom() - 3.;
     if let Some(status) = card.status {
         let color = status.style().text;

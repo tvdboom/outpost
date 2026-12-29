@@ -26,7 +26,7 @@ pub(crate) enum CulturePreview {
     Brood(Kind),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AcidTarget {
     Wall(WallTile),
     Fence(FencePanel),
@@ -55,7 +55,7 @@ impl Battle {
     pub(crate) fn fermenting(&self) -> bool {
         self.phase == Phase::Night
             && self.hive.as_ref().is_some_and(|hive| {
-                hive.researched(Evolution::FermentationChamber)
+                hive.researched(Evolution::CultureChamber)
                     && hive
                         .cultures
                         .prepared
@@ -196,7 +196,7 @@ impl Battle {
             return;
         }
         let hive = self.hive.as_ref().unwrap();
-        if !hive.researched(Evolution::FermentationChamber)
+        if !hive.researched(Evolution::CultureChamber)
             || !hive.cultures.prepared.contains(&Culture::Echo)
             || hive.cultures.spent(Culture::Echo)
             || !hive.can_pay_culture(Culture::Echo)
@@ -223,14 +223,14 @@ impl Battle {
             return;
         }
         let hive = self.hive.as_ref().unwrap();
-        if !hive.researched(Evolution::FermentationChamber) {
+        if !hive.researched(Evolution::CultureChamber) {
             return;
         }
         let all_hatched = hive.spawned == hive.wave.len();
+        let last_stand = all_hatched && self.hostiles() == 0;
+        let now = f64::from(self.total_time);
         // Reassess the battlefield four times per second, and once before dawn.
-        if (self.time * 4.).floor() == ((self.time - step) * 4.).floor()
-            && !(all_hatched && self.hostiles() == 0)
-        {
+        if (now * 4.).floor() == ((now - step) * 4.).floor() && !last_stand {
             return;
         }
         let candidate = hive
@@ -244,7 +244,7 @@ impl Battle {
                     && hive.can_pay_culture(culture)
             })
             .filter_map(|culture| {
-                self.automated_culture_score(culture, all_hatched)
+                self.automated_culture_score(culture, all_hatched, last_stand)
                     .map(|score| (culture, score))
             })
             .max_by(|a, b| a.1.total_cmp(&b.1));
@@ -253,7 +253,12 @@ impl Battle {
         }
     }
 
-    fn automated_culture_score(&self, culture: Culture, all_hatched: bool) -> Option<f32> {
+    fn automated_culture_score(
+        &self,
+        culture: Culture,
+        all_hatched: bool,
+        last_stand: bool,
+    ) -> Option<f32> {
         let reactions = self.reactions(culture);
         let &(first, _) = reactions.first()?;
         match culture {
@@ -276,29 +281,18 @@ impl Battle {
                     .enemies
                     .iter()
                     .filter(|enemy| {
-                        enemy.available()
+                        enemy.inspectable()
+                            && (enemy.life < enemy.max_life
+                                || matches!(enemy.state, EnemyState::Attack { .. }))
                             && clouds
                                 .iter()
                                 .any(|pos| enemy.pos.distance_squared(*pos) <= CLOUD_RADIUS.powi(2))
                     })
                     .count();
-                score += sheltered as f32 * 0.6;
-                (score >= 3. || ((all_hatched || expiring) && score >= 1.)).then_some(score)
+                let total = score + sheltered as f32 * 0.6;
+                (total >= 3. || ((all_hatched || expiring) && score >= 1.)).then_some(total)
             }
-            Culture::Acid => {
-                let breaches = reactions.iter().any(|(_, reaction)| match reaction {
-                    Reaction::Acid(AcidTarget::Wall(tile)) => {
-                        self.wall_section(*tile).integrity < 0.25
-                    }
-                    Reaction::Acid(AcidTarget::Fence(panel)) => {
-                        self.fence.panel_integrity(*panel) < 0.25
-                    }
-                    _ => false,
-                });
-                let count = reactions.len();
-                (count >= 2 || breaches || all_hatched)
-                    .then_some(count as f32 * 2. + f32::from(breaches as u8))
-            }
+            Culture::Acid => self.automated_acid_score(&reactions, last_stand),
             Culture::Rebirth => {
                 let fallen = &self.enemies[first];
                 let cost = fallen.kind.breeding_cost();
@@ -334,11 +328,14 @@ impl Battle {
                 let engaged = reactions.iter().filter(|(i, _)| {
                     let enemy = &self.enemies[*i];
                     enemy.life >= enemy.max_life * 0.4
+                        && enemy.confusion.is_none()
                         && matches!(
                             enemy.state,
                             EnemyState::Attack { .. }
-                                | EnemyState::Breach { .. }
-                                | EnemyState::Assault { .. }
+                                | EnemyState::Assault {
+                                    attack: Some(_),
+                                    ..
+                                }
                         )
                 });
                 let (count, elite) = engaged.fold((0, false), |(count, elite), (i, _)| {
@@ -348,29 +345,88 @@ impl Battle {
                         elite || enemy.boss || enemy.kind.breeding_cost() >= 6,
                     )
                 });
-                (elite || count >= 3 || (all_hatched && count >= 2))
-                    .then_some(count as f32 + if elite { 2. } else { 0. })
+                // The health sacrifice applies to all active brood, even those out of reach.
+                (elite
+                    || (count * 2 >= reactions.len() && count >= if all_hatched { 2 } else { 3 }))
+                .then_some(count as f32 + if elite { 2. } else { 0. })
             }
             Culture::Rush => {
-                let moving = reactions.iter().filter(|(i, _)| {
+                let mut advancing = [0; WALL_SIDES.len()];
+                let mut elite_under_fire = false;
+                for (i, _) in &reactions {
                     let enemy = &self.enemies[*i];
-                    matches!(
-                        enemy.state,
-                        EnemyState::Advance | EnemyState::Breach { crossing: true, .. }
-                    )
-                });
-                let (count, elite) = moving.fold((0, false), |(count, elite), (i, _)| {
-                    let enemy = &self.enemies[*i];
-                    (
-                        count + 1,
-                        elite || enemy.boss || enemy.kind.breeding_cost() >= 6,
-                    )
-                });
-                (elite || count >= 4 || (all_hatched && count > 0))
-                    .then_some(count as f32 + if elite { 2. } else { 0. })
+                    if enemy.confusion.is_some() {
+                        continue;
+                    }
+                    let flank = match enemy.state {
+                        EnemyState::Advance => {
+                            let distance = enemy.pos.abs().max_element() - FORT;
+                            let speed = enemy.movement_speed(self.moat);
+                            // Look for brood closing on the wall with room to use the buff.
+                            if distance < speed * 0.6 || distance > speed * 4. {
+                                continue;
+                            }
+                            WallTile::at_position(enemy.pos).side()
+                        }
+                        EnemyState::Breach { tile, .. } => tile.side(),
+                        _ => continue,
+                    };
+                    advancing[flank] += 1;
+                    elite_under_fire |= (enemy.boss || enemy.kind.breeding_cost() >= 6)
+                        && (enemy.damage_flash > 0. || enemy.burn > 0.);
+                }
+                let largest_push = advancing.into_iter().max().unwrap_or(0);
+                (elite_under_fire || largest_push >= if all_hatched { 2 } else { 4 })
+                    .then_some(largest_push as f32 + if elite_under_fire { 2. } else { 0. })
             }
             Culture::Echo => None,
         }
+    }
+
+    fn automated_acid_score(
+        &self,
+        reactions: &[(usize, Reaction)],
+        last_stand: bool,
+    ) -> Option<f32> {
+        let mut hits_by_target = Vec::new();
+        for (_, reaction) in reactions {
+            let Reaction::Acid(target) = reaction else {
+                unreachable!();
+            };
+            if let Some((_, hits)) = hits_by_target.iter_mut().find(|(t, _)| t == target) {
+                *hits += 1;
+            } else {
+                hits_by_target.push((*target, 1));
+            }
+        }
+
+        let mut damage = 0.;
+        let mut exploitable_breach = false;
+        for (target, hits) in hits_by_target {
+            let (remaining, per_hit, center) = match target {
+                AcidTarget::Wall(tile) => (
+                    self.wall_section(tile).integrity,
+                    ACID_DAMAGE * self.material.protection() / self.section_capacity(),
+                    tile.center(),
+                ),
+                AcidTarget::Fence(panel) => (
+                    self.fence.panel_integrity(panel),
+                    ACID_DAMAGE / self.fence.panel_capacity(),
+                    panel.center(),
+                ),
+            };
+            let potential = per_hit * hits as f32;
+            // Stacked corpses cannot do more damage than the section has health.
+            damage += potential.min(remaining);
+            exploitable_breach |= potential >= remaining
+                && self.enemies.iter().any(|enemy| {
+                    enemy.inspectable()
+                        && !enemy.kind.flies()
+                        && enemy.pos.distance_squared(center) <= meters_to_world(18.).powi(2)
+                });
+        }
+        (exploitable_breach || damage >= 1.25 || last_stand)
+            .then_some(damage * 2. + if exploitable_breach { 2. } else { 0. })
     }
 
     pub(crate) fn culture_seconds_left(&self, culture: Culture) -> Option<f32> {
@@ -449,6 +505,11 @@ impl Battle {
         }
         if culture == Culture::Echo {
             hive.cultures.echo = true;
+        }
+        if self.solo_opponent() == Some(Side::Hive)
+            && let Some(report) = &mut self.night_history.current
+        {
+            report.automated_cultures.push(culture);
         }
         for (i, reaction) in reactions {
             let enemy = &mut self.enemies[i];
@@ -542,7 +603,7 @@ mod tests {
     use super::*;
     use crate::{
         combat::orders::PlayerOrder,
-        hive::{Order, Side},
+        hive::{AssaultPhase, Order, Side},
         platform::save,
     };
     use Culture::*;
@@ -579,11 +640,16 @@ mod tests {
         let mut selected = [false; Culture::ALL.len()];
         for night in [1, 4, 6, 8, 12] {
             for seed in 0..16 {
-                for (fence, electric) in [(false, false), (true, false), (true, true)] {
+                for (fence, powered, moat) in [
+                    (false, false, false),
+                    (true, false, false),
+                    (true, true, false),
+                    (false, false, true),
+                ] {
                     let mut hive = crate::hive::Hive::default();
                     hive.begin_automated_night(night, &mut fastrand::Rng::with_seed(seed));
-                    hive.prepare_automated_cultures(night, fence, electric);
-                    assert_eq!(hive.researched(Evolution::FermentationChamber), night >= 4);
+                    hive.prepare_automated_cultures(night, fence, powered, moat);
+                    assert_eq!(hive.researched(Evolution::CultureChamber), night >= 4);
                     if night < 4 {
                         continue;
                     }
@@ -592,6 +658,9 @@ mod tests {
                     assert_eq!(hive.cultures.knows(Rush), night >= 8);
                     let [first, second] = hive.cultures.prepared;
                     assert_ne!(first, second);
+                    if powered || moat {
+                        assert_eq!(second, Molt);
+                    }
                     for culture in [first, second] {
                         assert!(hive.cultures.knows(culture));
                         assert!(hive.spend_culture(culture));
@@ -627,6 +696,9 @@ mod tests {
         battle.tick_automated_cultures(0.25);
         assert!(!spent(&battle, Acid));
         remains(&mut battle, Kind::WoodAnt, pos, 0.);
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Acid));
+        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
         let wall = battle.wall;
         battle.tick_automated_cultures(0.25);
         assert!(spent(&battle, Acid));
@@ -669,6 +741,14 @@ mod tests {
         battle.tick_automated_cultures(0.25);
         assert!(!spent(&battle, Pact));
         for enemy in &mut battle.enemies {
+            enemy.state = EnemyState::Breach {
+                tile: WallTile::at_position(pos),
+                crossing: true,
+            };
+        }
+        battle.tick_automated_cultures(0.25);
+        assert!(!spent(&battle, Pact));
+        for enemy in &mut battle.enemies {
             enemy.state = EnemyState::Attack {
                 time: 0.,
                 landed: false,
@@ -685,11 +765,19 @@ mod tests {
         );
 
         let mut battle = automated_setup(Rush);
-        battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        let distance = FORT + meters_to_world(15.);
+        for direction in WALL_SIDES {
+            battle.spawn_enemy(
+                Kind::WoodAnt,
+                false,
+                direction * distance,
+                EnemyState::Advance,
+            );
+        }
         battle.tick_automated_cultures(0.25);
         assert!(!spent(&battle, Rush));
-        for _ in 0..3 {
-            battle.spawn_enemy(Kind::WoodAnt, false, pos, EnemyState::Advance);
+        for (i, enemy) in battle.enemies.iter_mut().enumerate() {
+            enemy.pos = Vec2::new(i as f32 * 25., distance);
         }
         battle.tick_automated_cultures(0.25);
         assert!(spent(&battle, Rush));
@@ -698,6 +786,31 @@ mod tests {
                 .enemies
                 .iter()
                 .all(|enemy| enemy.ability_state.rush_left == 5.)
+        );
+    }
+
+    #[test]
+    fn solo_outpost_reports_cultures_used_during_a_normal_night() {
+        let mut battle = Battle::siege(Side::Outpost);
+        let mut rng = fastrand::Rng::with_seed(1);
+        battle.night = 4;
+        battle.start_night_with_rng(&mut rng);
+        for _ in 0..2000 {
+            battle.tick(MAX_STEP);
+            if battle.phase != Phase::Night {
+                break;
+            }
+        }
+        let report = battle.night_reports().last().unwrap();
+        assert_eq!(report.night, 4);
+        assert_eq!(report.automated_cultures.len(), 2);
+        assert!(report.automated_cultures.contains(&Bloom));
+        assert!(report.automated_cultures.contains(&Molt));
+        let bytes = save::encode_binary("Solo Outpost", &battle).unwrap();
+        let restored = save::load_bytes(&bytes).unwrap();
+        assert_eq!(
+            restored.night_reports().last().unwrap().automated_cultures,
+            report.automated_cultures
         );
     }
 
@@ -748,7 +861,7 @@ mod tests {
         for project in [
             Evolution::EggStudies,
             Evolution::EssenceForaging,
-            Evolution::FermentationChamber,
+            Evolution::CultureChamber,
         ] {
             assert!(hive.apply(Order::Research(project), false, 0.));
         }
@@ -978,7 +1091,10 @@ mod tests {
             battle.start_night();
             assert!(cast(&mut battle, Echo));
             let side = crate::hive::Approach::West;
-            assert!(battle.issue(PlayerOrder::Hive(Order::Redirect(side))));
+            assert!(battle.issue(PlayerOrder::Hive(Order::RedirectWave(
+                AssaultPhase::Opening,
+                side
+            ))));
             battle.time = 40.;
             battle.spawn_hive_wave();
             assert_eq!(battle.enemies.len(), 2 * kind.purchase_hatch_count());

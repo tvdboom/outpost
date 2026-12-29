@@ -17,7 +17,7 @@ mod paths;
 mod water;
 
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-const FERMENTATION_FLOOR: Rect = Rect::from_min_max(pos2(0.37, 0.724), pos2(0.635, 0.91));
+const CULTURE_CHAMBER_FLOOR: Rect = Rect::from_min_max(pos2(0.37, 0.724), pos2(0.635, 0.91));
 const TERRAIN_LIGHT: u8 = 222;
 const HOVER_SHADOW: u8 = 170;
 const HOVER_GLOW: Color32 = Color32::from_rgb_additive(134, 116, 92);
@@ -251,13 +251,13 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         time,
     );
     let map = Map::new(vp, phase);
-    let unlocked = hive.researched(Evolution::FermentationChamber);
-    if !unlocked && ui.hive_chamber == Some(Chamber::Fermentation) {
+    let unlocked = hive.researched(Evolution::CultureChamber);
+    if !unlocked && ui.hive_chamber == Some(Chamber::Culture) {
         ui.hive_chamber = None;
     }
     let opened = animate_value(
         ctx,
-        Id::new("hive-fermentation-entrance"),
+        Id::new("hive-culture-chamber-entrance"),
         if unlocked { 1. } else { 0. },
         if unlocked { 0.85 } else { 0. },
         time,
@@ -287,9 +287,9 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         draw_cave_sides(&painter, vp, map.rect, texture, hovered.is_some());
     }
     if opened > 0.
-        && let Some(texture) = ui.hive_fermentation
+        && let Some(texture) = ui.hive_culture_chamber
     {
-        draw_fermentation(&painter, &map, texture, opened, hovered);
+        draw_culture_chamber(&painter, &map, texture, opened, hovered);
     }
     life::draw(&painter, &map, ui, hive, time, opened);
     if let Some(chamber) = hovered {
@@ -305,7 +305,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, ui: &mut Interface, hive: &Hiv
         || ui.hive_egg.is_some()
         || ui.hive_brood.is_some()
         || ui.hive_heavy.is_some()
-        || (opened > 0. && ui.hive_fermentation.is_some())
+        || (opened > 0. && ui.hive_culture_chamber.is_some())
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
@@ -316,13 +316,13 @@ fn chamber_interaction(
     vp: Rect,
     map: &Map,
     ui: &mut Interface,
-    fermentation: bool,
+    culture_chamber_open: bool,
 ) -> Option<Chamber> {
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let selected = ui.hive_chamber;
     let rooms: Vec<_> = Chamber::ALL
         .into_iter()
-        .filter(|&chamber| fermentation || chamber != Chamber::Fermentation)
+        .filter(|&chamber| culture_chamber_open || chamber != Chamber::Culture)
         .map(|chamber| (chamber, map.room_outline(chamber)))
         .collect();
     let chamber_at = |point| {
@@ -482,7 +482,7 @@ fn room_light(outline: &[Pos2], point: Pos2, feather: f32) -> f32 {
     smoothstep(0.5 + signed_edge / (2. * feather))
 }
 
-fn draw_fermentation(
+fn draw_culture_chamber(
     painter: &egui::Painter,
     map: &Map,
     texture: egui::TextureId,
@@ -497,7 +497,7 @@ fn draw_fermentation(
         let feather =
             smoothstep(uv.x.min(1. - uv.x) / 0.18) * smoothstep(uv.y.min(1. - uv.y) / 0.18);
         Vertex {
-            pos: map.position(FERMENTATION_FLOOR.lerp_inside(uv.to_vec2())),
+            pos: map.position(CULTURE_CHAMBER_FLOOR.lerp_inside(uv.to_vec2())),
             uv,
             color: Color32::from_gray(ambient).gamma_multiply(opacity * feather),
         }
@@ -505,7 +505,7 @@ fn draw_fermentation(
     paint_ground(
         painter,
         mesh,
-        (hovered == Some(Chamber::Fermentation)).then_some(|_| 1.),
+        (hovered == Some(Chamber::Culture)).then_some(|_| 1.),
     );
 }
 
@@ -603,14 +603,14 @@ mod tests {
     }
 
     #[test]
-    fn research_reveals_the_fermentation_floor_and_enables_the_chamber() {
+    fn research_reveals_the_culture_chamber_floor_and_enables_the_chamber() {
         let ctx = egui::Context::default();
         let vp = Rect::from_min_size(Pos2::ZERO, vec2(1300., 800.));
-        let fermentation_art = egui::TextureId::User(3);
+        let culture_chamber_art = egui::TextureId::User(3);
         let mut ui = Interface::default();
-        ui.hive_fermentation = Some(fermentation_art);
+        ui.hive_culture_chamber = Some(culture_chamber_art);
         let mut hive = Hive::default();
-        let pos = starting_room_center(vp, Chamber::Fermentation);
+        let pos = starting_room_center(vp, Chamber::Culture);
         let button = |pressed| Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -631,7 +631,7 @@ mod tests {
             output.textures_delta.clear();
             let revealed = output.shapes.iter().any(|shape| {
                 matches!(
-                    &shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == fermentation_art
+                    &shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == culture_chamber_art
                 )
             });
             (revealed, ui.hive_chamber)
@@ -645,13 +645,13 @@ mod tests {
         hive.dawn();
         assert!(hive.apply(Order::Research(Evolution::EggStudies), false, 0.));
         assert!(hive.apply(Order::Research(Evolution::EssenceForaging), false, 0.));
-        assert!(hive.apply(Order::Research(Evolution::FermentationChamber), false, 0.));
+        assert!(hive.apply(Order::Research(Evolution::CultureChamber), false, 0.));
         frame(0.3, vec![], &hive);
         assert_eq!(frame(1.3, vec![], &hive), (true, None));
         frame(1.4, vec![button(true)], &hive);
         assert_eq!(
             frame(1.5, vec![button(false)], &hive),
-            (true, Some(Chamber::Fermentation))
+            (true, Some(Chamber::Culture))
         );
         // Loading a fresh campaign must hide the floor and close the old selection immediately.
         assert_eq!(frame(1.6, vec![], &Hive::default()), (false, None));
@@ -673,7 +673,7 @@ mod tests {
         }
         for chamber in Chamber::ALL
             .into_iter()
-            .filter(|&chamber| chamber != Chamber::Fermentation)
+            .filter(|&chamber| chamber != Chamber::Culture)
         {
             let sizes = Stage::ALL.map(|stage| stage.room_bounds(chamber).area());
             assert!(

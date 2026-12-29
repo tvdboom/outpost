@@ -575,8 +575,8 @@ pub(crate) enum Order {
     Evolve(Kind),
     AddBrood(Hatch, u32),
     RemoveBrood(Kind, u32),
-    Redirect(Approach),
-    Surge,
+    RedirectWave(AssaultPhase, Approach),
+    ReleaseWave(AssaultPhase),
     Rally,
     UndoBroodPurchases,
     BarrierTactic(BarrierTactic),
@@ -708,6 +708,8 @@ pub(crate) struct Hive {
     pub(crate) solo_wave_tier: Option<u32>,
     pub spawned: usize,
     pub next_hatch: f64,
+    #[serde(default)]
+    pub(crate) legacy_wave_released: bool,
     pub charges: u8,
     pub rally_until: f64,
     #[serde(default)]
@@ -879,6 +881,7 @@ impl Default for Hive {
             solo_wave_tier: None,
             spawned: 0,
             next_hatch: 0.,
+            legacy_wave_released: false,
             charges: 0,
             rally_until: 0.,
             barrier_tactic: BarrierTactic::default(),
@@ -890,6 +893,7 @@ impl Default for Hive {
 
 impl Hive {
     pub(crate) const FIRST_HATCH: f64 = 0.75;
+    pub(crate) const NIGHT_ORDER_LIMIT: u8 = 2;
 
     pub(crate) fn starting_colony() -> Self {
         let mut hive = Self::default();
@@ -1181,27 +1185,12 @@ impl Hive {
                 }
                 true
             }
-            Order::Redirect(approach)
-                if night
-                    && self.charges > 0
-                    && self.spawned < self.wave.len()
-                    && self.wave[self.spawned].approach != approach =>
-            {
-                self.wave[self.spawned].approach = approach;
-                self.charges -= 1;
-                true
+            Order::RedirectWave(phase, approach) if night && phase == self.current_wave(time) => {
+                self.redirect_wave(phase, approach)
             }
-            Order::Surge if night && self.can_surge(time) => {
-                self.surge(time);
-                true
-            }
+            Order::ReleaseWave(phase) if night => self.release_wave(phase, time),
             Order::Rally if night && self.charges > 0 && self.rally_until <= time => {
-                let duration = if self.researched(RallyPheromones) {
-                    8.
-                } else {
-                    5.
-                };
-                self.rally_until = time + duration;
+                self.rally_until = time + self.rally_duration();
                 self.charges -= 1;
                 true
             }
@@ -1241,11 +1230,19 @@ impl Hive {
         self.legacy_breeding_bonus = 0;
         self.purchases.clear();
         let (wave, schedule) = self.schedule_assault();
-        self.start_wave(wave, 2, true);
+        self.start_wave(wave, Self::NIGHT_ORDER_LIMIT, true);
         if let Some(first) = schedule.first() {
             self.next_hatch = first.time;
         }
         self.assault_schedule = schedule;
+    }
+
+    pub(crate) fn rally_duration(&self) -> f64 {
+        if self.researched(RallyPheromones) {
+            8.
+        } else {
+            5.
+        }
     }
 
     fn start_wave(&mut self, wave: Vec<Hatch>, charges: u8, player_wave: bool) {
@@ -1259,6 +1256,7 @@ impl Hive {
         self.charges = charges;
         self.spawned = 0;
         self.next_hatch = Self::FIRST_HATCH;
+        self.legacy_wave_released = false;
         self.rally_until = 0.;
     }
 
@@ -1321,6 +1319,7 @@ impl Hive {
         self.cultures.reset_night();
         self.wave.clear();
         self.assault_schedule.clear();
+        self.legacy_wave_released = false;
         self.solo_wave_tier = None;
         self.spawned = 0;
     }
