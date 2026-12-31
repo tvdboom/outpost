@@ -627,6 +627,11 @@ impl Hive {
         ) || self.tactic_progress.unlocked & order.bit() != 0
     }
 
+    #[cfg(all(feature = "playtest", not(target_arch = "wasm32")))]
+    pub(crate) fn seed_assault_discoveries(&mut self, seed: u64) {
+        self.tactic_progress.seed = seed;
+    }
+
     pub(super) fn discover(&mut self, category: OrderCategory) -> bool {
         if self.essence() < TACTIC_DISCOVERY_COST {
             return false;

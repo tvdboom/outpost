@@ -1,3 +1,4 @@
+mod hive;
 mod output;
 mod strategy;
 
@@ -24,16 +25,19 @@ use strategy::Strategy;
 const DAY_SECONDS: f64 = 5.;
 const NIGHT_TIMEOUT: f64 = 240.;
 
-const HELP: &str = "+Outpost headless solo playtester
+const HELP: &str = "Outpost headless solo playtester
+  --side SIDE           outpost (default) or hive
   --games N              games per strategy (default 512)
-  --nights N             stop after clearing this many nights (default 20)
-  --seed N               first wave seed, increasing by one per game (default 1)
+  --nights N             maximum nights per campaign (default 20)
+  --seed N               first seed, increasing by one per game (default 1)
   --workers N            parallel workers (default up to 12)
-  --strategy NAME        stock, starter, perimeter, gunline, infantry, combined, fortress,
+  --strategy NAME        Outpost: stock, starter, perimeter, gunline, infantry, combined, fortress,
                          electric, logistics, salvage, all (default), variants, variant-N,
                          expeditions, combined-scout, combined-convoy, or combined-recon
+                         Hive: stock, swarm, siege, air, pincer, economy, culture, royal,
+                         scavenge, rush, air-rush, all (default), variants, or variant-N
   --hz N                 fixed combat frequency, at least 20 (default 20)
-  --out DIRECTORY        output directory for CSVs (default target/playtest)
+  --out DIRECTORY        CSV directory (default target/playtest or target/playtest-hive)
   --help                 print this help";
 
 struct Options {
@@ -42,7 +46,8 @@ struct Options {
     seed: u64,
     workers: usize,
     step: f64,
-    strategies: Vec<Strategy>,
+    side: Side,
+    strategy: String,
     output: PathBuf,
 }
 
@@ -54,8 +59,9 @@ impl Options {
             seed: 1,
             workers: thread::available_parallelism().map_or(1, |n| n.get().min(12)),
             step: MAX_STEP,
-            strategies: Strategy::ALL.to_vec(),
-            output: "target/playtest".into(),
+            side: Side::Outpost,
+            strategy: "all".into(),
+            output: PathBuf::new(),
         };
         let mut args = args;
         while let Some(flag) = args.next() {
@@ -63,6 +69,13 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("{flag} requires a value"))?;
             match flag.as_str() {
+                "--side" => {
+                    options.side = match value.as_str() {
+                        "outpost" => Side::Outpost,
+                        "hive" => Side::Hive,
+                        _ => return Err(format!("unknown side {value}")),
+                    };
+                }
                 "--games" => options.games = number(&flag, &value)?,
                 "--nights" => options.nights = number(&flag, &value)?,
                 "--seed" => options.seed = number(&flag, &value)?,
@@ -75,49 +88,52 @@ impl Options {
                         return Err(format!("--hz must be at least {}", 1. / MAX_STEP));
                     }
                 }
-                "--strategy" if value == "all" => options.strategies = Strategy::ALL.to_vec(),
-                "--strategy" if value == "variants" => {
-                    options.strategies = (0..Strategy::VARIANT_COUNT)
-                        .map(Strategy::Variant)
-                        .collect();
-                }
-                "--strategy" if value == "expeditions" => {
-                    options.strategies = Strategy::EXPEDITIONS.to_vec();
-                }
-                "--strategy" => {
-                    let strategy = if let Some(value) = value.strip_prefix("variant-") {
-                        let index: u16 = number(&flag, value)?;
-                        if index >= Strategy::VARIANT_COUNT {
-                            return Err(format!(
-                                "variant ID must be less than {}",
-                                Strategy::VARIANT_COUNT
-                            ));
-                        }
-                        Strategy::Variant(index)
-                    } else {
-                        Strategy::ALL
-                            .into_iter()
-                            .chain(Strategy::EXPEDITIONS)
-                            .find(|strategy| strategy.name() == value)
-                            .ok_or_else(|| format!("unknown strategy {value}"))?
-                    };
-                    options.strategies = vec![strategy];
-                }
+                "--strategy" => options.strategy = value,
                 _ => return Err(format!("unknown option {flag}")),
             }
         }
         if options.games == 0 || options.nights == 0 || options.workers == 0 {
             return Err("--games, --nights and --workers must be positive".into());
         }
-        if options
-            .games
-            .checked_mul(options.strategies.len())
-            .is_none()
-            || options.seed.checked_add(options.games as u64 - 1).is_none()
-        {
-            return Err("game count or seed range is too large".into());
+        if options.seed.checked_add(options.games as u64 - 1).is_none() {
+            return Err("seed range is too large".into());
+        }
+        if options.output.as_os_str().is_empty() {
+            options.output = match options.side {
+                Side::Outpost => "target/playtest".into(),
+                Side::Hive => "target/playtest-hive".into(),
+            };
         }
         Ok(options)
+    }
+}
+
+fn outpost_strategies(value: &str) -> Result<Vec<Strategy>, String> {
+    match value {
+        "all" => Ok(Strategy::ALL.to_vec()),
+        "variants" => Ok((0..Strategy::VARIANT_COUNT)
+            .map(Strategy::Variant)
+            .collect()),
+        "expeditions" => Ok(Strategy::EXPEDITIONS.to_vec()),
+        _ => {
+            let strategy = if let Some(value) = value.strip_prefix("variant-") {
+                let index: u16 = number("--strategy", value)?;
+                if index >= Strategy::VARIANT_COUNT {
+                    return Err(format!(
+                        "variant ID must be less than {}",
+                        Strategy::VARIANT_COUNT
+                    ));
+                }
+                Strategy::Variant(index)
+            } else {
+                Strategy::ALL
+                    .into_iter()
+                    .chain(Strategy::EXPEDITIONS)
+                    .find(|strategy| strategy.name() == value)
+                    .ok_or_else(|| format!("unknown strategy {value}"))?
+            };
+            Ok(vec![strategy])
+        }
     }
 }
 
@@ -134,8 +150,29 @@ pub(super) fn run(args: std::iter::Skip<Args>) -> Result<(), Box<dyn std::error:
         return Ok(());
     }
     let options = Options::parse(args.into_iter())?;
-    fs::create_dir_all(&options.output)?;
-    let total = options.games * options.strategies.len();
+    match options.side {
+        Side::Outpost => {
+            let strategies = outpost_strategies(&options.strategy)?;
+            let mut games = run_batch(&options, &strategies, play)?;
+            games.sort_unstable_by_key(|game| (game.strategy, game.seed));
+            fs::create_dir_all(&options.output)?;
+            output::write(&options, &games)?;
+        }
+        Side::Hive => hive::run(&options)?,
+    }
+    println!("Wrote CSV results to {}.", options.output.display());
+    Ok(())
+}
+
+fn run_batch<S: Copy + Sync, G: Send>(
+    options: &Options,
+    strategies: &[S],
+    play: impl Fn(S, u64, &Options) -> G + Sync,
+) -> Result<Vec<G>, String> {
+    let total = options
+        .games
+        .checked_mul(strategies.len())
+        .ok_or("game count is too large")?;
     let workers = options.workers.min(total);
     eprintln!(
         "Playing {total} games with {workers} workers (up to {} nights each).",
@@ -144,7 +181,7 @@ pub(super) fn run(args: std::iter::Skip<Args>) -> Result<(), Box<dyn std::error:
     let start = Instant::now();
     let next = AtomicUsize::new(0);
     let completed = AtomicUsize::new(0);
-    let mut results = thread::scope(|scope| {
+    Ok(thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
@@ -154,9 +191,9 @@ pub(super) fn run(args: std::iter::Skip<Args>) -> Result<(), Box<dyn std::error:
                         if job >= total {
                             return games;
                         }
-                        let strategy = options.strategies[job % options.strategies.len()];
-                        let seed = options.seed + (job / options.strategies.len()) as u64;
-                        games.push(play(strategy, seed, &options));
+                        let strategy = strategies[job % strategies.len()];
+                        let seed = options.seed + (job / strategies.len()) as u64;
+                        games.push(play(strategy, seed, options));
                         let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                         if done.is_multiple_of(250) || done == total {
                             eprintln!(
@@ -172,11 +209,7 @@ pub(super) fn run(args: std::iter::Skip<Args>) -> Result<(), Box<dyn std::error:
             .into_iter()
             .flat_map(|handle| handle.join().expect("playtest worker failed"))
             .collect::<Vec<_>>()
-    });
-    results.sort_unstable_by_key(|game| (game.strategy, game.seed));
-    output::write(&options, &results)?;
-    println!("Wrote CSV results to {}.", options.output.display());
-    Ok(())
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,7 +311,12 @@ fn play(strategy: Strategy, seed: u64, options: &Options) -> Game {
             options.step,
         );
         let finished = night.outcome != Outcome::Cleared;
-        if night.outcome == Outcome::Timeout && options.games == 1 && options.strategies.len() == 1
+        if night.outcome == Outcome::Timeout
+            && options.games == 1
+            && !matches!(
+                options.strategy.as_str(),
+                "all" | "variants" | "expeditions"
+            )
         {
             for enemy in &battle.enemies {
                 let state = match enemy.state {

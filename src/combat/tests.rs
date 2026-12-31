@@ -2408,6 +2408,33 @@ fn daylight_repair_rebuilds_an_open_wall_with_an_empty_mount() {
 }
 
 #[test]
+fn daylight_hover_finds_an_empty_weapon_mount_after_upgrading_to_metal() {
+    use crate::outposts::fort::{FortTarget, RepairTarget};
+
+    let mut battle = Battle::new(false);
+    battle.scrap = 250;
+    let slot = 0;
+    let mount = battle.mounts[slot];
+    let tile = mount.wall_tile().unwrap();
+    let repair = Some(FortTarget::Repair(RepairTarget::Wall(tile)));
+    battle.hit_wall(tile, tile.center(), 99.);
+    battle.tick_wall(WALL_COLLAPSE_TIME);
+    assert_eq!(FortTarget::at(&battle, mount.pos, false), repair);
+
+    assert!(battle.issue_fort(orders::FortOrder::UpgradeMaterial));
+    assert!(battle.material == Material::Metal);
+    assert!(battle.mount_supported(&mount));
+    assert!(mount.gun.is_none());
+    assert_eq!(
+        FortTarget::at(&battle, mount.pos, false),
+        Some(FortTarget::Mount(slot))
+    );
+
+    let wall_point = tile.center() + tile.tangent() * (WALL_TILE_WIDTH * 0.45);
+    assert_eq!(FortTarget::at(&battle, wall_point, false), repair);
+}
+
+#[test]
 fn repair_cards_show_wall_gate_and_fence_health_and_yield_to_weapons() {
     use bevy_egui::egui::{self, Pos2, epaint::ClippedShape, vec2};
 
@@ -6331,28 +6358,45 @@ fn the_starting_outpost_can_defend_against_the_first_night() {
 }
 
 #[test]
-fn the_solo_defender_builds_and_upgrades_weapons_without_a_daytime_economy() {
+fn the_solo_defender_mobilizes_and_rearms_without_a_daytime_economy() {
     use crate::hive::Side;
 
     let mut battle = Battle::siege(Side::Hive);
     battle.scrap = 0;
     let tile = WallTile::at_position(Vec2::Y * FORT);
-    for night in 1..=10 {
-        battle.ammo = 0;
+    let expected = [
+        (4, 450),
+        (5, 2_000),
+        (6, 1_600),
+        (8, 2_000),
+        (11, 1_600),
+        (13, 2_000),
+        (14, 1_600),
+        (14, 1_800),
+        (14, 900),
+        (14, 1_100),
+        (14, 550),
+    ];
+    for (index, (mounts, ammo)) in expected.into_iter().enumerate() {
+        let night = index + 1;
+        battle.ammo = if night.is_multiple_of(2) { 900 } else { 350 };
         battle.fuel = 0;
         battle.hit_wall(tile, tile.center(), 200.);
         battle.start_night();
 
         assert_eq!(battle.wall_section(tile).integrity, 1.);
         let weapons = battle.mounts.iter().filter(|mount| mount.gun.is_some());
-        assert_eq!(weapons.count(), (night.min(7) + 3) as usize);
-        assert_eq!(
-            battle.gun_level(Gun::MachineGun),
-            ((1 + (night - 1) / 2) as u8).min(MAX_GUN_LEVEL)
-        );
+        assert_eq!(weapons.clone().count(), mounts);
+        for gun in weapons.filter_map(|mount| mount.gun) {
+            assert_eq!(battle.gun_level(gun), MAX_GUN_LEVEL);
+        }
         assert_eq!(battle.fence.built, night >= 3);
         assert!(!battle.researched(Research::HeavyMachineGunBlueprints));
-        assert!(battle.ammo > 0 && battle.fuel > 0);
+        assert_eq!(battle.ammo, ammo);
+        if night >= 3 {
+            assert_eq!(battle.assigned(Job::Soldiers), battle.population);
+        }
+        assert!(battle.fuel > 0);
 
         let supplies = [battle.ammo, battle.fuel];
         let hive = battle.hive.as_mut().unwrap();
@@ -6362,7 +6406,7 @@ fn the_solo_defender_builds_and_upgrades_weapons_without_a_daytime_economy() {
         assert_eq!(battle.scrap, 0);
         assert_eq!(battle.research_points, 0);
         assert_eq!(battle.phase, Phase::Day);
-        assert_eq!(battle.night, night + 1);
+        assert_eq!(battle.night as usize, night + 1);
         assert_eq!(battle.winner(), None);
     }
 }
@@ -6406,7 +6450,7 @@ fn solo_defender_commits_to_past_assaults_and_leaves_the_switch_open() {
             1 => (1, 1),
             2 => (2, 1),
             3 => (3, 1),
-            _ => (1, 2),
+            _ => (2, 2),
         };
         assert_eq!(
             (
@@ -6421,7 +6465,7 @@ fn solo_defender_commits_to_past_assaults_and_leaves_the_switch_open() {
                 .iter()
                 .filter(|mount| mount.gun.is_some())
                 .count(),
-            night + 3
+            [4, 5, 6, 8][night - 1]
         );
         let mut snapshot = Vec::new();
         ciborium::into_writer(&battle, &mut snapshot).unwrap();

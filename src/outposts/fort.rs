@@ -276,7 +276,7 @@ impl FortTarget {
             .map(Self::Repair)
             .filter(|target| target.accessible(battle))
         {
-            return Self::weapon_at(battle, point).or(Some(target));
+            return Self::mount_at(battle, point, false).or(Some(target));
         }
         Self::mount_at(battle, point, false).or_else(|| {
             let in_bounds =

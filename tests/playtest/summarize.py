@@ -23,6 +23,38 @@ def percent(part, whole):
     return f"{100 * part / whole:.1f}%" if whole else "—"
 
 
+def print_hive(directory, checkpoints, curve_only):
+    rows = list(read(directory, "games.csv"))
+    print(f"{'Strategy':<14}{'Starts':>8}" + "".join(
+        f"By N{number}".rjust(8) for number in checkpoints
+    ) + f"{'Capped':>8}{'Timeout':>8}{'Med win':>8}")
+    for strategy, games in [*by_strategy(rows).items(), ("all", rows)]:
+        wins = [int(game["last_night"]) for game in games if game["outcome"] == "won"]
+        counts = Counter(game["outcome"] for game in games)
+        print(f"{strategy:<14}{len(games):>8}" + "".join(
+            percent(sum(night <= number for night in wins), len(games)).rjust(8)
+            for number in checkpoints
+        ) + f"{counts['capped']:>8}{counts['timeout']:>8}"
+            + (f"{median(wins):>8g}" if wins else "—".rjust(8)))
+
+    if not curve_only:
+        for strategy, nights in by_strategy(read(directory, "nights.csv")).items():
+            print(f"\n{strategy} | night outcomes (medians per assault)")
+            print("  Night  Reached     Won  Breached   Brood  Army cost  Workers  Orders  Casts")
+            by_night = defaultdict(list)
+            for row in nights:
+                by_night[int(row["night"])].append(row)
+            for number, attempts in sorted(by_night.items()):
+                reached = len(attempts)
+                wins = sum(row["outcome"] == "won" for row in attempts)
+                breaches = sum(int(row["breaches"]) > 0 for row in attempts)
+                medians = [median(int(row[key]) for row in attempts) for key in
+                           ("brood", "army_capacity", "workers", "night_orders", "culture_casts")]
+                print(f"  {number:>5}  {reached:>7}  {wins:>6}  {percent(breaches, reached):>8}"
+                      f"  {medians[0]:>6g}  {medians[1]:>9g}  {medians[2]:>7g}"
+                      f"  {medians[3]:>6g}  {medians[4]:>5g}")
+
+
 def print_curve(directory, checkpoints):
     rows = list(read(directory, "games.csv"))
     print("Strategy".ljust(14) + "".join(f"N{number:>2}".rjust(8) for number in checkpoints))
@@ -100,9 +132,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", nargs="?", type=Path, default=Path("target/playtest"))
     parser.add_argument("--checkpoints", nargs="+", type=int, default=[1, 2, 3, 5, 8, 12, 20])
-    parser.add_argument("--curve", action="store_true", help="show cumulative clear rates in one table")
+    parser.add_argument("--curve", action="store_true", help="show cumulative rates in one table")
     args = parser.parse_args()
-    if args.curve:
+    first = next(read(args.directory, "games.csv"), None)
+    if first and "nights_cleared" not in first:
+        print_hive(args.directory, args.checkpoints, args.curve)
+    elif args.curve:
         print_curve(args.directory, args.checkpoints)
     else:
         print_summary(args.directory, args.checkpoints)

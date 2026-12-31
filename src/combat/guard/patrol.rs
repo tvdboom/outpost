@@ -30,6 +30,7 @@ impl Battle {
     pub(in crate::combat) fn begin_day_patrol(&mut self) {
         self.reset_guard_defense();
         for guard in &mut self.guards {
+            guard.health = guard.max_health();
             if matches!(guard.deployment, Some(Deployment::TakingPost)) {
                 guard.deployment = None;
             }
@@ -293,9 +294,13 @@ mod tests {
     fn dawn_reuses_the_garrison_and_dusk_deploys_from_current_positions() {
         let mut battle = Battle::new(false);
         battle.population = 32;
+        battle.mark_researched(Research::Marines);
         battle.start_night();
         for _ in 0..220 {
             battle.tick_guards(0.05);
+        }
+        for guard in &mut battle.guards {
+            guard.health *= 0.5;
         }
         let positions: Vec<_> = battle.guards.iter().map(|guard| guard.pos).collect();
         battle.time = battle.duration;
@@ -310,6 +315,12 @@ mod tests {
                 .iter()
                 .zip(positions)
                 .all(|(guard, pos)| guard.pos == pos)
+        );
+        assert!(
+            battle
+                .guards
+                .iter()
+                .all(|guard| guard.health_fraction() == 1.)
         );
         let patrol_size = battle.day_patrol_size() as usize;
         assert!(patrol_size < battle.guards.len());

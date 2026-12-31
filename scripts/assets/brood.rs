@@ -382,7 +382,7 @@ fn bark_ripper_bite(tile: &FloatImage, rig: &Rig, progress: f32, size: u32) -> R
         .windows(2)
         .find_map(|keys| {
             let [(a, v), (b, w)] = [keys[0], keys[1]];
-            (progress <= b).then(|| v + (w - v) * (progress - a) / (b - a))
+            (progress <= b).then_some(v + (w - v) * (progress - a) / (b - a))
         })
         .unwrap_or(0.);
     RgbaImage::from_fn(size, size, |col, row| {

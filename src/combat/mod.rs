@@ -1640,9 +1640,31 @@ impl Battle {
     }
 
     fn prepare_defender(&mut self) {
+        if self.night >= 3 {
+            for job in [
+                Job::Expeditions,
+                Job::Research,
+                Job::Engineering,
+                Job::Armory,
+            ] {
+                self.assign(job, 0);
+            }
+        }
         self.restore_wall_sections(WallTile::all());
-        self.ammo = 1_000;
+        // Shipments shrink on Nights 8–10. Unspent ammunition stays in reserve.
+        const DEFENDER_AMMO_RESERVE: u32 = 2_000;
+        const DEFENDER_AMMO_DELIVERY: u32 = 1_250;
+        let delivery = DEFENDER_AMMO_DELIVERY - 350 * self.night.saturating_sub(7).min(3);
+        self.ammo = match self.night {
+            1 => 450,
+            2 => DEFENDER_AMMO_RESERVE,
+            _ => self
+                .ammo
+                .saturating_add(delivery)
+                .min(DEFENDER_AMMO_RESERVE),
+        };
         self.fuel = 200;
+        self.gun_levels.insert(Gun::MachineGun, MAX_GUN_LEVEL);
 
         for slot in (1..self.mounts.len().min(WALL_MOUNT_COUNT)).step_by(WALL_MOUNTS_PER_SIDE) {
             if self.mounts[slot].gun.is_none() {
@@ -1670,11 +1692,15 @@ impl Battle {
         }
         let reinforcements = [
             (2, slots[0], Gun::HeavyMachineGun),
-            (3, slots[1], Gun::Cannon),
+            (3, slots[1], Gun::HeavyMachineGun),
             (4, slots[2], Gun::HeavyMachineGun),
-            (5, slots[3], Gun::Cannon),
+            (4, slots[3], Gun::HeavyMachineGun),
+            (5, slots[4], Gun::Cannon),
+            (5, slots[6], Gun::HeavyMachineGun),
+            (5, WALL_MOUNT_COUNT + 1, Gun::Artillery),
             (6, WALL_MOUNT_COUNT, Gun::Mortar),
-            (7, slots[4], Gun::Turret),
+            (6, slots[7], Gun::HeavyMachineGun),
+            (7, slots[5], Gun::Turret),
         ];
         for slot in slots {
             if !reinforcements
@@ -1686,7 +1712,6 @@ impl Battle {
                 *mount = Mount::new(mount.pos, mount.outward, None);
             }
         }
-        self.set_defender_gun_level(Gun::MachineGun, 1);
         for (first_night, slot, gun) in reinforcements {
             if self.night < first_night {
                 break;
@@ -1698,7 +1723,7 @@ impl Battle {
             {
                 self.fit_weapon(slot, gun);
             }
-            self.set_defender_gun_level(gun, first_night);
+            self.gun_levels.insert(gun, MAX_GUN_LEVEL);
         }
         for mount in &mut self.mounts {
             if mount.gun == Some(Gun::HeavyMachineGun) {
@@ -1712,13 +1737,6 @@ impl Battle {
         if self.night >= 3 && !self.fence.built {
             self.raise_fence();
         }
-    }
-
-    fn set_defender_gun_level(&mut self, gun: Gun, first_night: u32) {
-        let level =
-            (1 + self.night.saturating_sub(first_night) / 2).min(u32::from(MAX_GUN_LEVEL)) as u8;
-        let current = self.gun_levels.entry(gun).or_insert(level);
-        *current = (*current).max(level);
     }
 
     pub fn new(practice: bool) -> Self {
@@ -1823,6 +1841,15 @@ impl Battle {
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
         (self.random >> 40) as f32 / 16_777_216.0
+    }
+
+    #[cfg(all(feature = "playtest", not(target_arch = "wasm32")))]
+    pub(crate) fn seed_hive_playtest(&mut self, seed: u64) {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        self.random = rng.u64(1..);
+        if let Some(hive) = &mut self.hive {
+            hive.seed_assault_discoveries(rng.u64(..));
+        }
     }
 
     pub(crate) fn expedition_return_day(&self, route: Route) -> u32 {

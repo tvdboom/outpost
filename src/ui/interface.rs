@@ -792,6 +792,7 @@ impl Interface {
                     | FortTarget::Speaker(_)
                     | FortTarget::WallBuild(_)
                     | FortTarget::Watchtower(_)
+                    | FortTarget::Repair(_)
                     | FortTarget::Trap(_)
             )
         ) {
@@ -1705,7 +1706,7 @@ fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
         (Some(trap), Some(point)) => battle.can_place_trap(trap, point),
         (Some(_), None) => false,
         (None, _) => match ui.hovered.filter(|target| target.accessible(battle)) {
-            Some(FortTarget::Site(_) | FortTarget::Repair(_)) => true,
+            Some(FortTarget::Site(_)) => true,
             Some(FortTarget::Trap(id)) => {
                 battle.phase == Phase::Day
                     && battle.trap(id).is_some_and(|trap| trap.kind.is_barrier())
@@ -1716,7 +1717,8 @@ fn map_target_available(battle: &Battle, ui: &Interface) -> bool {
                 | FortTarget::WallBuild(_)
                 | FortTarget::Watchtower(_)
                 | FortTarget::Searchlight(_)
-                | FortTarget::Speaker(_),
+                | FortTarget::Speaker(_)
+                | FortTarget::Repair(_),
             )
             | None => false,
         },

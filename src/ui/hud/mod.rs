@@ -5087,6 +5087,7 @@ fn hive_and_spectators_inspect_current_weapon_settings_without_editing_them() {
             let gun = Gun::MachineGun;
             let slot = 0;
             let spec = battle.gun_spec(gun);
+            let level = format!("Level {}", battle.gun_level(gun));
             let mount = &mut battle.mounts[slot];
             mount.gun = Some(gun);
             FiringSetting::Speed(3.).apply(mount, gun, &spec);
@@ -5161,7 +5162,7 @@ fn hive_and_spectators_inspect_current_weapon_settings_without_editing_them() {
             let current = "3 shots/sec";
             for name in [
                 spec.name,
-                "Level 1",
+                &level,
                 spec.role,
                 "Firing speed",
                 current,

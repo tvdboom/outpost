@@ -176,8 +176,8 @@ fn card(
         } else {
             format!("{} Evolution Points, {} Essence", spec.points, spec.essence)
         };
-        let status_text = status.as_ref().map_or_else(
-            || if complete { "Researched" } else { "Available" },
+        let status_text = status.as_ref().map_or(
+            if complete { "Researched" } else { "Available" },
             PurchaseBlocker::reason,
         );
         egui::WidgetInfo::labeled(

@@ -97,3 +97,46 @@ balance, and difficulty beyond the nights reached need separate evidence.
 - `enemies.csv` and `weapons.csv` aggregate the game's Night Report across seeds,
   including defeated and timed-out games. Enemy rows show game appearances, kills,
   and credited damage and casualties. Weapon damage includes infantry and traps.
+
+## Solo Hive campaigns
+
+`--side hive` starts the normal player colony against the solo Outpost AI.
+The Hive policies use the game's purchase, research, workforce, wave planning,
+scavenging, and combat orders. They can act twice per simulated second at night.
+Seeds control combat randomness and assault discoveries and choose a starting
+attack direction for policies that set one. Use the same seeds when comparing
+balance changes.
+
+```sh
+cargo run --locked --release --features playtest --bin outpost -- --playtest --side hive --games 500 --nights 18 --seed 610001 --out target/playtest-hive
+python tests/playtest/summarize.py target/playtest-hive --curve --checkpoints 1 4 6 8 9 10 11 12 14 18
+```
+
+| Policy | Approach |
+|---|---|
+| Stock | Sends the five starting brood each night without spending resources. |
+| Rush | Mutates silt widows immediately and packs them into one wave and tunnel. |
+| Air rush | Unlocks and mutates cinder lances immediately and concentrates the attack. |
+| Swarm | Breeds light ground brood, then researches faster and larger waves. |
+| Siege | Works toward armored and burrowing brood and moves away from the reinforced side. |
+| Air | Spreads flying brood across the four tunnels and progresses to heavy fliers. |
+| Pincer | Sends mixed ground and flying brood through opposing tunnels. |
+| Economy | Grows the colony and expands the Hatchery before buying heavier brood. |
+| Culture | Saves resin for Acid Burst and Rebirth and uses Rally during the attack. |
+| Royal | Works toward a crown tarantula and attacks away from the reinforced side. |
+| Scavenge | Sends crews for supplies and discoveries while building a mixed army. |
+
+`--strategy variants` plays 128 combinations of eight research and brood
+builds, four tunnel patterns, two night command policies, and two worker growth
+priorities. For example, `--games 32` plays 4,096 campaigns. To replay a
+specific game, set `--strategy variant-N` with its variant number, `--games 1`,
+and its seed and frequency. The default Hive output directory is
+`target/playtest-hive`. See the [solo Hive balance results](HIVE_BALANCE.md)
+for the measured win curves.
+
+- `games.csv` records each campaign's first victory, the night cap, or a timeout
+  after 240 simulated seconds in one assault. The base game continues through
+  dawns until the Hive wins.
+- `nights.csv` records the size and breeding cost of the deployed army, colony
+  population, remaining Outpost population and ammunition, fort integrity,
+  breaches, night orders, and culture casts.

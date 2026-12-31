@@ -22,7 +22,7 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
         vp.center() + vec2(offset.x, -offset.y)
     };
     let target = match ui.selected {
-        Some(FortTarget::Repair(target)) => Some(target),
+        Some(FortTarget::Repair(target)) if ui.touch_input => Some(target),
         None if !ui.touch_input => match ui.hovered {
             Some(FortTarget::Repair(target)) => Some(target),
             None => ui.repair_popover.and_then(|(target, panel)| {
@@ -71,7 +71,6 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
     } else {
         (integrity * 100.).round().clamp(1., 99.) as u32
     };
-    let selected = ui.selected == Some(FortTarget::Repair(target));
     let affordable = battle.scrap >= cost;
     let button_height = if ui.touch_input {
         mobile::TAP_HEIGHT
@@ -195,17 +194,8 @@ pub(super) fn draw(ctx: &egui::Context, vp: Rect, battle: &mut Battle, ui: &mut 
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(label)
                                 .clicked();
-                        let close = selected
-                            && icon_button(
-                                view,
-                                Glyph::Close,
-                                "Close",
-                                if ui.touch_input {
-                                    mobile::TAP_HEIGHT
-                                } else {
-                                    23.
-                                },
-                            );
+                        let close = ui.touch_input
+                            && icon_button(view, Glyph::Close, "Close", mobile::TAP_HEIGHT);
                         (repair, close)
                     })
                     .inner

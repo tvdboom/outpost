@@ -17,9 +17,9 @@ use bevy_egui::{EguiContexts, egui};
 
 use crate::{
     combat::{
-        Battle, Enemy, EnemyLeap, EnemyState, FORT, FORT_SCALE, FxKind, Gun, HOME, LAND_HALF,
-        MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE, MOUNT_WEAPON_SCALE, Mount,
-        Phase, Shot, TrapKind, WALL_COLLAPSE_TIME, moat_clearance,
+        Battle, Enemy, EnemyLeap, EnemySize, EnemyState, FORT, FORT_SCALE, FxKind, Gun, HOME,
+        LAND_HALF, MISSILE_LAUNCHER_SPRITE, MORTAR_SPRITE, MOUNT_RECOIL_DISTANCE,
+        MOUNT_WEAPON_SCALE, Mount, Phase, Shot, TrapKind, WALL_COLLAPSE_TIME, moat_clearance,
     },
     hive::Side,
     outposts::fort::{
@@ -47,9 +47,11 @@ mod wall_fracture;
 mod woodland;
 
 const MOUNT_MARKER_ZOOM: f32 = 1.40;
-// Keep the marker above the platform (5.1) and below walking soldiers.
+const MOUNT_PLATFORM_DEPTH: f32 = 5.1;
+// Keep the marker above the platform and below walking soldiers.
 const MOUNT_MARKER_DEPTH: f32 = 5.12;
 const MOUNT_BASE_GROUP: u8 = 37;
+const MOUNT_BASE_DEPTH: f32 = 5.2;
 const MOUNT_WEAPON_DEPTH: f32 = 6.;
 // Below soldiers even as they pass through the armory doors.
 const CORPSE_DEPTH: f32 = 1.;
@@ -679,12 +681,13 @@ fn activate_map(battle: &mut Battle, ui: &mut Interface, world: Vec2, touch: boo
                 FortTarget::at(battle, world, ui.show_parked_jeep(battle))
             };
             let selected = target.filter(|target| match target {
-                FortTarget::Site(_) | FortTarget::Repair(_) => true,
+                FortTarget::Site(_) => true,
                 FortTarget::Antenna
                 | FortTarget::WallBuild(_)
                 | FortTarget::Watchtower(_)
                 | FortTarget::Searchlight(_)
                 | FortTarget::Speaker(_)
+                | FortTarget::Repair(_)
                 | FortTarget::Trap(_) => touch,
                 FortTarget::Mount(_) => false,
             });
@@ -805,7 +808,7 @@ impl Painter<'_, '_, '_> {
     ) -> f32 {
         if matches!(enemy.state, EnemyState::Dead(_)) {
             z = CORPSE_DEPTH + enemy_depth(enemy.pos.y);
-        } else if z <= MOUNT_WEAPON_DEPTH && !self.armed_mount_bounds.is_empty() {
+        } else if !self.armed_mount_bounds.is_empty() {
             let bounds = sprite_bounds(pos, sprite.custom_size.unwrap(), angle);
             if self
                 .armed_mount_bounds
@@ -813,7 +816,12 @@ impl Painter<'_, '_, '_> {
                 .any(|mount| !mount.intersect(bounds).is_empty())
             {
                 // Keep the normal scenery depth until the brood reaches an armed mount.
-                z = MOUNT_WEAPON_DEPTH + 0.1 + enemy_depth(pos.y);
+                let offset = enemy_depth(pos.y);
+                z = if enemy.kind.size_class(enemy.boss) >= EnemySize::Large {
+                    z.max(MOUNT_WEAPON_DEPTH + 0.1 + offset)
+                } else {
+                    (MOUNT_PLATFORM_DEPTH + MOUNT_BASE_DEPTH) * 0.5 + offset * 0.5
+                };
             }
         }
         self.sprite(9, enemy.id, sprite, pos, z, angle);
@@ -1265,7 +1273,7 @@ pub fn draw_world(
             &art.mount,
             platform_size,
             pos,
-            5.1,
+            MOUNT_PLATFORM_DEPTH,
             platform_angle,
             platform_color,
         );
@@ -1298,13 +1306,16 @@ pub fn draw_world(
                     Gun::Missile => (Vec2::splat(43.), Vec2::ZERO),
                     _ => (weapon_size, pivot_offset),
                 };
+                let base_pos = pos + Vec2::from_angle(platform_angle).rotate(base_offset);
+                p.armed_mount_bounds
+                    .push(sprite_bounds(base_pos, base_size, platform_angle));
                 p.image(
                     MOUNT_BASE_GROUP,
                     id,
                     &layers.base,
                     base_size,
-                    pos + Vec2::from_angle(platform_angle).rotate(base_offset),
-                    5.2,
+                    base_pos,
+                    MOUNT_BASE_DEPTH,
                     platform_angle,
                     detail,
                 );
@@ -1616,7 +1627,7 @@ mod tests {
     }
 
     #[test]
-    fn ground_brood_draws_in_front_of_overlapping_armed_mounts() {
+    fn overlapping_brood_draws_above_the_platform_and_layers_by_size() {
         use bevy::asset::{AssetApp, AssetPlugin};
         use bevy_kira_audio::AudioSource;
 
@@ -1629,15 +1640,16 @@ mod tests {
             .iter()
             .position(|mount| mount.outward == Vec2::X && mount.gun.is_some())
             .unwrap();
+        for mount in &mut battle.mounts {
+            mount.gun = None;
+        }
         let mount = &mut battle.mounts[mount_index];
         mount.gun = Some(Gun::Flamethrower);
         mount.aim = Vec2::X;
         let near_mount = mount.pos + Vec2::X * 28.;
         let enemy = &mut battle.enemies[0];
-        enemy.kind = Kind::WoodAnt;
         enemy.state = EnemyState::Advance;
         enemy.facing = Vec2::NEG_X;
-        enemy.pos = near_mount;
         let id = enemy.id;
 
         let mut app = App::new();
@@ -1658,22 +1670,49 @@ mod tests {
             let entity = world.resource::<DrawCache>().entities[&key];
             world.get::<Transform>(entity).unwrap().translation.z
         };
-        app.update();
-        let weapon_depth = depth(&app, (6, mount_index as u64));
-        let body_depth = depth(&app, (9, id));
-        assert!(body_depth > weapon_depth);
-        assert!(depth(&app, (8, id * 2)) < depth(&app, (5, mount_index as u64 * 2)));
+        let mount_id = mount_index as u64;
+        for (kind, boss, size) in [
+            (Kind::DustMite, false, EnemySize::Tiny),
+            (Kind::WoodAnt, false, EnemySize::Small),
+            (Kind::FireWasp, false, EnemySize::Small),
+            (Kind::RedScorpion, false, EnemySize::Medium),
+            (Kind::RedScorpion, true, EnemySize::Large),
+            (Kind::CrownTarantula, false, EnemySize::Huge),
+        ] {
+            assert_eq!(kind.size_class(boss), size);
+            {
+                let mut battle = app.world_mut().resource_mut::<Battle>();
+                battle.mounts[mount_index].gun = Some(Gun::Flamethrower);
+                let enemy = &mut battle.enemies[0];
+                enemy.kind = kind;
+                enemy.boss = boss;
+                enemy.pos = near_mount;
+            }
+            app.update();
+            let body = depth(&app, (9, id));
+            let platform = depth(&app, (5, mount_id * 2));
+            assert!(platform < body, "{kind:?} ({size:?})");
+            assert!(depth(&app, (8, id * 2)) < platform, "{kind:?} ({size:?})");
+            if size >= EnemySize::Large {
+                assert!(depth(&app, (6, mount_id)) < body, "{kind:?} ({size:?})");
+            } else {
+                assert!(
+                    body < depth(&app, (MOUNT_BASE_GROUP, mount_id)),
+                    "{kind:?} ({size:?})"
+                );
+            }
 
-        app.world_mut().resource_mut::<Battle>().enemies[0].pos = near_mount + Vec2::X * 110.;
-        app.update();
-        let ground_depth = depth(&app, (9, id));
-        assert!(ground_depth < weapon_depth);
+            app.world_mut().resource_mut::<Battle>().enemies[0].pos = near_mount + Vec2::X * 220.;
+            app.update();
+            let regular_depth = depth(&app, (9, id));
+            assert_ne!(body, regular_depth, "{kind:?} ({size:?})");
 
-        let mut battle = app.world_mut().resource_mut::<Battle>();
-        battle.enemies[0].pos = near_mount;
-        battle.mounts[mount_index].gun = None;
-        app.update();
-        assert_eq!(depth(&app, (9, id)), ground_depth);
+            let mut battle = app.world_mut().resource_mut::<Battle>();
+            battle.enemies[0].pos = near_mount;
+            battle.mounts[mount_index].gun = None;
+            app.update();
+            assert_eq!(depth(&app, (9, id)), regular_depth, "{kind:?} ({size:?})");
+        }
     }
 
     #[test]
@@ -1731,7 +1770,7 @@ mod tests {
             }
             app.update();
             let soldier_depth = depth(&app, (42, soldier as u64));
-            assert!(depth(&app, (9, id)) > soldier_depth, "{kind:?}");
+            let living_depth = depth(&app, (9, id));
 
             {
                 let mut battle = app.world_mut().resource_mut::<Battle>();
@@ -1742,6 +1781,7 @@ mod tests {
             app.update();
             let corpse_depth = depth(&app, (9, id));
             assert!(corpse_depth < soldier_depth, "{kind:?}");
+            assert!(corpse_depth < living_depth, "{kind:?}");
             assert!(depth(&app, (8, id * 2)) < corpse_depth, "{kind:?}");
         }
     }
@@ -2220,17 +2260,20 @@ mod tests {
     }
 
     #[test]
-    fn equipment_details_follow_hover_and_only_select_on_touch() {
-        use crate::combat::WallEquipment;
+    fn equipment_and_repair_details_follow_hover_and_only_select_on_touch() {
+        use crate::combat::{FENCE, FencePanel, WallEquipment};
+        use crate::outposts::fort::RepairTarget;
         use bevy::{input::mouse::MouseButtonInput, window::CursorMoved};
 
         let mut app = camera_app();
         let mut tiles = WallEquipment::tiles();
         let light_tile = tiles.next().unwrap();
         let tower_tile = tiles.next().unwrap();
+        let fence_panel = FencePanel::at_contact(Vec2::X * FENCE);
         {
             let mut battle = app.world_mut().resource_mut::<Battle>();
             battle.scrap = 200;
+            battle.fence.built = true;
             battle.mark_researched(Research::SearchlightDesign);
             battle.mark_researched(Research::GuardTowers);
             battle.mark_researched(Research::BroadcastAntenna);
@@ -2273,11 +2316,17 @@ mod tests {
                 FortTarget::Watchtower(tower_tile),
                 WallEquipment::Watchtower.position(tower_tile),
             ),
+            (
+                FortTarget::Repair(RepairTarget::Fence(fence_panel)),
+                fence_panel.center(),
+            ),
         ] {
             point_at(&mut app, position, false);
             assert_eq!(app.world().resource::<Interface>().hovered, Some(target));
             point_at(&mut app, position, true);
-            assert!(app.world().resource::<Interface>().selected.is_none());
+            let ui = app.world().resource::<Interface>();
+            assert_eq!(ui.hovered, Some(target));
+            assert!(ui.selected.is_none());
             point_at(&mut app, Vec2::ZERO, false);
             let ui = app.world().resource::<Interface>();
             assert_ne!(ui.hovered, Some(target));
